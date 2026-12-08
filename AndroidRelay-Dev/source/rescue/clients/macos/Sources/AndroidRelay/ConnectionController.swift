@@ -1,0 +1,1322 @@
+import AndroidRelayCore
+import AppKit
+import Combine
+import Foundation
+
+struct ADBConnectionSnapshot {
+    let device: AndroidDevice
+    let executableURL: URL
+}
+
+struct HelperADBDeviceSnapshot: Sendable {
+    let executableURL: URL?
+    let device: AndroidDevice?
+    let devicesAreStale: Bool
+    let targetVerification: String
+    let connectionGeneration: String
+    let mainDeviceID: String?
+    init(executableURL: URL?, device: AndroidDevice?, devicesAreStale: Bool,
+         targetVerification: String, connectionGeneration: String = "fixture",
+         mainDeviceID: String? = nil) {
+        self.executableURL = executableURL; self.device = device
+        self.devicesAreStale = devicesAreStale; self.targetVerification = targetVerification
+        self.connectionGeneration = connectionGeneration; self.mainDeviceID = mainDeviceID
+    }
+}
+
+@MainActor
+final class ConnectionController: ObservableObject {
+    @Published private(set) var tools = ToolDiscovery.snapshot()
+    @Published private(set) var devices: [AndroidDevice] = []
+    @Published private(set) var devicesAreStale = false
+    @Published private(set) var adbServerFailure: ADBServerStartupGate.Failure?
+    @Published private(set) var unsupportedADBNetwork = false
+    let adbRecovery: ADBRecoveryStore
+    private let adbWatcher = ADBServiceWatcher()
+    var usbUnavailableToADB: Bool {
+        let known = (mainSerials ?? []).union(mainDeviceID.flatMap { adbRecovery.record(deviceID: $0)?.serial }.map { [$0] } ?? [])
+        let listed = Set(devices.filter { $0.transport == .usb }.map(\.serial))
+        return !usbMonitor.adbSerials.intersection(known).subtracting(listed).isEmpty
+    }
+    private var missingDevices: [String: Date] = [:]
+    private var deviceLossTask: Task<Void, Never>?
+    private var savedEndpointCursor = 0
+    private var endpointFailures: [String: (count: Int, retryAt: Date, attemptedAt: Date)] = [:]
+    private var retryCandidates = Set<String>()
+    private var deviceLoadTask: Task<Void, Never>?
+    @Published var selectedDeviceID: String?
+    @Published var endpointInput: String {
+        didSet { defaults.set(endpointInput, forKey: Self.endpointKey) }
+    }
+    @Published var autoReconnectEnabled: Bool {
+        didSet {
+            defaults.set(autoReconnectEnabled, forKey: Self.autoReconnectKey)
+            if autoReconnectEnabled { requestConnectionCheck() }
+        }
+    }
+    var helperPolicyTransitionPending: Bool {
+        reconnectTask != nil || reconnecting || connectionCheckPending || deviceRefreshTask != nil || deviceRefreshPending || !usbRecoveryTasks.isEmpty
+    }
+    func helperAwaitPolicyResources() async {
+        let retirement = localBridgeRetirement, usb = usbRecoveryTasks.values.map(\.task)
+        await retirement?.value
+        for task in usb { await task.value }
+    }
+
+    private let activity: ActivityCenter
+    private let runner: any CommandRunning
+    private let defaults: UserDefaults
+    private var deviceFallbackTask: Task<Void, Never>?
+    private var deviceFallbackAttempts = 0
+    private var deviceRefreshTask: Task<Void, Never>?
+    private var usbRecoveryTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+    private var usbRetryTask: Task<Void, Never>?
+    private let verificationNow: @MainActor () -> TimeInterval
+    private var rejectedUSB = Set<String>()
+    private var incompatibleUSBUntil: [String: TimeInterval] = [:]
+    private var usbRecoveryAttempts = 0
+    var onLocalRoutesChanged: (() -> Void)?
+    var hasUsableUSBRoute: () -> Bool = { false }
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnectTaskID = UUID()
+    private var endpointRetryTask: Task<Void, Never>?
+    private var connectionCheckPending = false
+    private var deviceRefreshPending = false
+    private var monitoring = false
+    private let usbMonitor: any USBDeviceObserving
+    private let deviceTrackerFactory: ((URL) -> ADBDeviceTracker)?
+    private var deviceWatchTask: Task<Void, Never>?
+    private var deviceTracker: ADBDeviceTracker?
+    private var terminationObservation: AnyCancellable?
+    private var stopped = false
+    private var localBridgeRetirement: Task<Void, Never>?
+    private var mainSerials: Set<String>?
+    private var verifiedUSBSerials = Set<String>()
+    private var verifiedBonjourRoutes: [String: String] = [:]
+    private var verifiedBonjourEndpoints: [String: NetworkEndpoint] = [:]
+    private func verifiedNetworkEndpoint(_ serial: String) -> NetworkEndpoint? {
+        if let bridge = localBridges[serial] { return bridge.upstream }
+        if serial.hasSuffix("._adb-tls-connect._tcp") { return verifiedBonjourEndpoints[serial] }
+        return NetworkEndpoint.parse(serial)
+    }
+    private func rememberBonjourRoute(_ serial: String, service: String, endpoint: NetworkEndpoint?) {
+        verifiedBonjourRoutes[serial] = service
+        if let endpoint {
+            verifiedBonjourRoutes[service] = service
+            verifiedBonjourEndpoints[service] = endpoint
+        }
+    }
+    private func authenticatedBonjourService(_ serial: String, service: String,
+                                             discovery: [ADBDiscoveredService]?) -> ADBDiscoveredService? {
+        let matches = discovery?.filter { $0.name == service && $0.type == "_adb-tls-connect._tcp" } ?? []
+        if serial == service { return matches.count == 1 ? matches[0] : nil }
+        return matches.first { $0.endpoint.description == serial }
+    }
+    private var verifiedPairedEndpoints = Set<String>()
+    private var temporarySerial: String?
+    private let temporaryEndpoints = TemporaryADBEndpointOwner()
+    private var temporaryEndpointLease: TemporaryADBEndpointLease?
+    var onVerifiedWirelessRoute: ((String, String) async throws -> Void)?
+    var onVerifiedUSBRoute: ((String, String) async throws -> Void)?
+    var onVerifiedUSBRouteLost: ((String) -> Void)?
+    var onWirelessSetupCompleted: ((String) async throws -> Void)?
+    private var mainDeviceID: String?
+    private(set) var phoneAuthorizationRequired = false
+    var currentMainDeviceID: String? { mainDeviceID }
+    func helperBonjourServices() async throws -> [ADBDiscoveredService] {
+        guard let discovery=runner.adbServiceDiscovery else { throw HelperError.unavailable }
+        return await discovery.services()
+    }
+    private var wirelessPort: UInt16 = ConnectionEnginePolicy.Discovery.wirelessPort
+    private var wirelessBootstrapEnabled = false
+    @Published private(set) var legacyTCPIPAllowed = false
+    var localTransportWarning: String? {
+        guard selectedDevice?.transport == .network,
+          selectedDevice?.serial.hasSuffix("._adb-tls-connect._tcp") != true,
+          selectedDevice.map({ !isVerifiedTLSRoute($0.serial) }) == true else { return nil }
+        return L10n.render("기존 Wi-Fi ADB는 화면 영상을 암호화하지 않아요. 폰 데이터는 보안 세션으로 보호돼요.")
+    }
+    func setLegacyTCPIPAllowed(_ allowed: Bool) {
+        guard allowed != legacyTCPIPAllowed else { return }
+        mainGeneration = UUID()
+        legacyTCPIPAllowed = allowed
+        defaults.set(allowed, forKey: "connection.allowLegacyTCPIP.v2")
+        if !allowed { clearLocalBridges() }
+        normalizeSelection()
+    }
+    private var mainGeneration = UUID()
+    private var advertisedEndpoint: NetworkEndpoint?
+    private var reconnecting = false
+    private var reconnectPending = false
+    private var automaticRouting = false
+    private var localRoutingPermitted = true
+    private var connectionPermitted = true
+    private var heldPhones = Set<String>()
+    private var phoneHeld: Bool { mainDeviceID.map(heldPhones.contains) ?? false }
+    func setPhoneHeld(_ held: Bool) {
+        guard let device = mainDeviceID, held != phoneHeld else { return }
+        if held { heldPhones.insert(device) } else { heldPhones.remove(device) }
+        mainGeneration = UUID()
+        usbRecoveryTasks.values.forEach { $0.task.cancel() }; usbRecoveryTasks.removeAll()
+        usbRetryTask?.cancel(); usbRetryTask = nil
+        endpointRetryTask?.cancel(); endpointRetryTask = nil
+        deviceFallbackTask?.cancel(); deviceFallbackTask = nil
+        reconnectTask?.cancel(); reconnectTask = nil; connectionCheckPending = false
+        if !held { requestConnectionCheck() }
+    }
+    private let isOnAttachedLAN: (NetworkEndpoint) -> Bool
+    private let isOnAttachedWiFi: (NetworkEndpoint) -> Bool
+    private let screenRequested: () -> Bool
+    private let monitorSleep: @Sendable (Duration) async throws -> Void
+    private struct LocalBridge {
+        let upstream: NetworkEndpoint
+        let deviceID: String
+        let tlsService: String?
+        var knownWireless = false
+        let bridge: any LocalADBBridging
+    }
+    private var localBridges: [String: LocalBridge] = [:]
+    var localBridgeFactory: (NetworkEndpoint, @escaping @Sendable (UUID) async -> Void) -> any LocalADBBridging = {
+        LocalADBTunnel(upstream: $0, onStopped: $1)
+    }
+    func isLocalBridge(_ serial: String) -> Bool { localBridges[serial]?.deviceID == mainDeviceID && mainDeviceID != nil }
+    private func isKnownWirelessBridge(_ serial: String) -> Bool { isLocalBridge(serial) && localBridges[serial]?.knownWireless == true }
+    func isVerifiedTLSRoute(_ serial: String) -> Bool {
+        if let local = localBridges[serial] {
+            return local.deviceID == mainDeviceID && local.tlsService != nil && verifiedBonjourRoutes[serial] == local.tlsService
+        }
+        return verifiedBonjourRoutes[serial] != nil
+    }
+    private func clearLocalBridges() {
+        let aliases = Set(localBridges.keys)
+        let previous = localBridges.values.map(\.bridge)
+        localBridges.removeAll()
+        for alias in aliases { verifiedBonjourRoutes[alias] = nil }
+        devices.removeAll { aliases.contains($0.serial) }
+        normalizeSelection()
+        let earlier = localBridgeRetirement
+        let adb = tool(.adb).executableURL, runner = runner
+        localBridgeRetirement = Task {
+            await earlier?.value
+            for bridge in previous { await bridge.stop() }
+            if let adb {
+                for alias in aliases {
+                    _ = try? await runner.run(executableURL: adb, arguments: ["disconnect", alias])
+                }
+            }
+        }
+    }
+
+    func setMainDevice(serials: [String], deviceID: String? = nil, adbPort: UInt16 = ConnectionEnginePolicy.Discovery.wirelessPort,
+                       wirelessBootstrapEnabled: Bool = false) {
+        mainGeneration = UUID()
+        reconnectTask?.cancel(); reconnectTask = nil; connectionCheckPending = false
+        usbRecoveryTasks.values.forEach { $0.task.cancel() }; usbRecoveryTasks.removeAll()
+        usbRetryTask?.cancel(); usbRetryTask = nil
+        endpointRetryTask?.cancel(); endpointRetryTask = nil
+        endpointFailures.removeAll()
+        retryCandidates.removeAll(); unsupportedADBNetwork = false
+        savedEndpointCursor = 0
+        clearLocalBridges()
+        verifiedUSBSerials.removeAll()
+        rejectedUSB.removeAll(); incompatibleUSBUntil.removeAll(); usbRecoveryAttempts = 0
+        verifiedBonjourRoutes.removeAll(); verifiedBonjourEndpoints.removeAll()
+        verifiedPairedEndpoints.removeAll()
+        mainDeviceID = deviceID
+        phoneAuthorizationRequired = deviceID.map { defaults.bool(forKey: "androidRelay.phoneAdb." + $0) } ?? false
+        wirelessPort = adbPort
+        self.wirelessBootstrapEnabled = wirelessBootstrapEnabled
+        advertisedEndpoint = nil
+        mainSerials = Set(serials.filter(PairedDevice.isPersistentADBRoute))
+        temporarySerial = nil
+        temporaryEndpointLease = nil
+        endpointInput = serials.first(where: PairedDevice.isPersistentNetworkADBRoute) ?? ""
+        selectedDeviceID = nil
+        normalizeSelection()
+        ProductDiagnostics.shared.recordStartup(.localRoute,
+            deviceID == nil && mainSerials?.isEmpty != false ? .mainMissing : .ready)
+        requestConnectionCheck()
+    }
+
+    func updateMainRoutes(serials: [String], deviceID: String?, wirelessBootstrapEnabled: Bool = false) {
+        guard deviceID == mainDeviceID else { return }
+        let next = Set(serials.filter(PairedDevice.isPersistentADBRoute))
+        let changed = mainSerials != next
+        mainSerials = next
+        verifiedUSBSerials.formIntersection(mainSerials ?? [])
+        self.wirelessBootstrapEnabled = wirelessBootstrapEnabled
+        endpointInput = serials.first(where: PairedDevice.isPersistentNetworkADBRoute) ?? ""
+        normalizeSelection()
+        if changed { onLocalRoutesChanged?() }
+    }
+
+    func applyTransportPolicy(_ policy: ProductPolicy) {
+        let permitsLocal = policy.connectionPermitted && (policy.automaticTransport || policy.connectionMode == .local)
+        guard automaticRouting != policy.automaticTransport || connectionPermitted != policy.connectionPermitted
+            || localRoutingPermitted != permitsLocal else { return }
+        automaticRouting = policy.automaticTransport
+        localRoutingPermitted = permitsLocal
+        connectionPermitted = policy.connectionPermitted
+        if !connectionPermitted || !localRoutingPermitted { clearLocalBridges() }
+        requestConnectionCheck()
+    }
+
+    func observeLocalEndpoint(_ serial: String?, deviceID: String) {
+        guard deviceID == mainDeviceID else { return }
+        let next = serial.flatMap { NetworkEndpoint.parse($0) }
+            .flatMap { PairedDevice.isPersistentNetworkADBRoute($0.description) ? $0 : nil }
+        let changed = next != advertisedEndpoint
+        advertisedEndpoint = next
+        if changed, let next, isOnAttachedLAN(next) {
+            endpointFailures[next.description] = nil
+            requestConnectionCheck()
+        }
+    }
+
+    func observePhoneAuthorization(_ paired: Bool?, deviceID: String) {
+        guard deviceID == mainDeviceID, paired == true, !phoneAuthorizationRequired else { return }
+        phoneAuthorizationRequired = true
+        verifiedUSBSerials.removeAll()
+        verifiedBonjourRoutes.removeAll(); verifiedBonjourEndpoints.removeAll()
+        verifiedPairedEndpoints.removeAll()
+        defaults.set(true, forKey: "androidRelay.phoneAdb." + deviceID)
+        advertisedEndpoint = nil
+        clearLocalBridges()
+        normalizeSelection()
+        requestConnectionCheck()
+    }
+
+    func retireUnresponsiveLocalBridge(_ serial: String) {
+        guard let old = localBridges.removeValue(forKey: serial) else { return }
+        let route = old.tlsService ?? old.upstream.description
+        let count = min((endpointFailures[route]?.count ?? 0) + 1, 6)
+        endpointFailures[route] = (count, Date().addingTimeInterval(min(30, pow(2, Double(count)))), Date())
+        verifiedBonjourRoutes[serial] = nil
+        devices.removeAll { $0.serial == serial }
+        normalizeSelection()
+        let adbURL = tool(.adb).executableURL
+        Task {
+            await old.bridge.stop()
+            if let adbURL { _ = try? await runner.run(executableURL: adbURL, arguments: ["disconnect", serial]) }
+        }
+    }
+
+    private func belongsToMain(_ device: AndroidDevice) -> Bool {
+        guard permitsTransport(device) else { return false }
+        if phoneAuthorizationRequired, RelayIdentity.current.allowsSetupTransport(device.transport) {
+            return verifiedUSBSerials.contains(device.serial)
+        }
+        return verifiedUSBSerials.contains(device.serial) || mainSerials == nil || mainSerials!.contains(device.serial) || temporarySerial == device.serial || verifiedBonjourRoutes[device.serial] != nil || isLocalBridge(device.serial)
+    }
+
+    private func permitsTransport(_ device: AndroidDevice) -> Bool {
+        guard localRoutingPermitted else { return false }
+        if device.transport == .network, !device.serial.hasSuffix("._adb-tls-connect._tcp"),
+           NetworkEndpoint.parse(device.serial)?.port == 5555,
+           phoneAuthorizationRequired || !legacyTCPIPAllowed { return false }
+        return device.transport == .usb || !device.serial.contains(":") || device.serial.hasSuffix("._adb-tls-connect._tcp")
+          || temporaryEndpoints.permits(device.serial, generation: mainGeneration) || verifiedBonjourRoutes[device.serial] != nil || verifiedPairedEndpoints.contains(device.serial) || isKnownWirelessBridge(device.serial) || legacyTCPIPAllowed
+    }
+
+    func isMainLocalDevice(_ device: AndroidDevice) -> Bool {
+        device.isReady && belongsToMain(device) && (PairedDevice.isPersistentADBRoute(device.serial) || isLocalBridge(device.serial))
+    }
+
+    func pairingSnapshot(serial: String) -> ADBConnectionSnapshot? {
+        guard let device = devices.first(where: { $0.serial == serial && $0.isReady }),
+              PairedDevice.isPersistentADBRoute(serial), let url = tool(.adb).executableURL else { return nil }
+        return ADBConnectionSnapshot(device: device, executableURL: url)
+    }
+
+    func useTemporaryEndpoint(_ endpoint: NetworkEndpoint) {
+        guard endpoint.host == "127.0.0.1" else { return }
+        let current = temporaryEndpoints.current(endpoint)
+        temporaryEndpointLease = current?.mainGeneration == mainGeneration ? current : acquireTemporaryEndpoint(endpoint)
+        temporarySerial = endpoint.description
+    }
+
+    func clearTemporaryEndpoint() {
+        temporarySerial = nil
+        temporaryEndpointLease = nil
+        normalizeSelection()
+    }
+
+    func connectTemporaryEndpoint(_ endpoint: NetworkEndpoint) async throws {
+        guard endpoint.host == "127.0.0.1", temporarySerial == endpoint.description,
+              let lease = temporaryEndpointLease, temporaryEndpoints.owns(lease), lease.mainGeneration == mainGeneration,
+              let adbURL = tool(.adb).executableURL else {
+            throw ConnectionInputError.invalidEndpoint
+        }
+        let client = ADBClient(executableURL: adbURL, runner: runner)
+        try await temporaryEndpoints.connect(lease, currentGeneration: { [weak self] in self?.mainGeneration == lease.mainGeneration }) {
+            _ = try await client.connect(to: endpoint)
+        }
+        await loadTemporaryDevices(adbURL: adbURL) { [self] in
+            temporaryEndpointLease == lease && temporaryEndpoints.owns(lease) && mainGeneration == lease.mainGeneration
+        }
+        guard temporaryEndpointLease == lease, temporaryEndpoints.owns(lease), lease.mainGeneration == mainGeneration else { throw CancellationError() }
+        guard let device = devices.first(where: { $0.serial == endpoint.description && $0.isReady }) else {
+            throw ProductError.notConnected
+        }
+        selectedDeviceID = device.id
+    }
+
+    func disconnectTemporaryEndpoint(_ endpoint: NetworkEndpoint) async {
+        guard let lease = temporaryEndpoints.current(endpoint) else { return }
+        await disconnectTemporaryEndpoint(lease)
+    }
+
+    func acquireTemporaryEndpoint(_ endpoint: NetworkEndpoint) -> TemporaryADBEndpointLease {
+        temporaryEndpoints.acquire(endpoint, generation: mainGeneration)
+    }
+
+    func revokeTemporaryEndpoint(_ lease: TemporaryADBEndpointLease) { temporaryEndpoints.revoke(lease) }
+
+    func disconnectTemporaryEndpoint(_ lease: TemporaryADBEndpointLease) async {
+        guard lease.endpoint.host == "127.0.0.1", let adbURL = tool(.adb).executableURL else { return }
+        await temporaryEndpoints.disconnect(lease) { [self] exactOwner in
+            _ = try? await runner.run(executableURL: adbURL, arguments: ["disconnect", lease.endpoint.description])
+            guard exactOwner() else { return }
+            if temporaryEndpointLease == lease { clearTemporaryEndpoint() }
+            await loadTemporaryDevices(adbURL: adbURL) { [self] in
+                exactOwner() && mainGeneration == lease.mainGeneration && temporaryEndpointLease == nil
+            }
+        }
+    }
+
+    func connectAuxiliaryEndpoint(_ endpoint: NetworkEndpoint) async throws {
+        let current = temporaryEndpoints.current(endpoint)
+        let lease = current?.mainGeneration == mainGeneration ? current! : acquireTemporaryEndpoint(endpoint)
+        try await connectAuxiliaryEndpoint(lease)
+    }
+
+    func connectAuxiliaryEndpoint(_ lease: TemporaryADBEndpointLease) async throws {
+        guard lease.endpoint.host == "127.0.0.1", let adbURL = tool(.adb).executableURL else {
+            throw ConnectionInputError.invalidEndpoint
+        }
+        let bootstrapRunner: any CommandRunning = phoneAuthorizationRequired && runner is LiveCommandRunner
+            ? LiveCommandRunner(timeout: ConnectionEnginePolicy.Discovery.bootstrapTimeout) : runner
+        try await temporaryEndpoints.connect(lease, currentGeneration: { [weak self] in self?.mainGeneration == lease.mainGeneration }) {
+            let client = ADBClient(executableURL: adbURL, runner: bootstrapRunner)
+            _ = try await client.connect(to: lease.endpoint)
+            guard try await client.devices().contains(where: { $0.serial == lease.endpoint.description && $0.isReady }) else {
+                throw ProductError.notConnected
+            }
+        }
+    }
+
+    private func loadTemporaryDevices(adbURL: URL, current: @escaping @MainActor () -> Bool) async {
+        guard current() else { return }
+        do {
+            let next = try await ADBClient(executableURL: adbURL, runner: runner).devices()
+            guard current() else { return }
+            applyDeviceList(next)
+        } catch { if current() { deviceListFailed(error) } }
+    }
+
+    private static let endpointKey = "androidRelay.wifiEndpoint"
+    private static let autoReconnectKey = "androidRelay.autoReconnect"
+
+    init(activity: ActivityCenter, runner: any CommandRunning = LiveCommandRunner(timeout: ConnectionEnginePolicy.Discovery.commandTimeout),
+         restrictToMain: Bool = false, startImmediately: Bool = true, defaults: UserDefaults = .standard,
+         monitorSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+         usbMonitor: any USBDeviceObserving = USBDeviceMonitor(),
+         deviceTrackerFactory: ((URL) -> ADBDeviceTracker)? = nil,
+         isOnAttachedLAN: @escaping (NetworkEndpoint) -> Bool = LocalADBRoute.isOnAttachedLAN,
+         isOnAttachedWiFi: @escaping (NetworkEndpoint) -> Bool = LocalADBRoute.isOnAttachedWiFi,
+         screenRequested: @escaping () -> Bool = { RelayResourceContext.shared.activity.mirrorOpen },
+         notificationCenter: NotificationCenter = .default,
+         verificationNow: @escaping @MainActor () -> TimeInterval = V2MonotonicClock.now) {
+        self.verificationNow = verificationNow
+        self.activity = activity
+        self.runner = runner
+        self.defaults = defaults
+        adbRecovery = ADBRecoveryStore(defaults: defaults)
+        legacyTCPIPAllowed = defaults.bool(forKey: "connection.allowLegacyTCPIP.v2")
+        self.isOnAttachedLAN = isOnAttachedLAN
+        self.isOnAttachedWiFi = isOnAttachedWiFi
+        self.screenRequested = screenRequested
+        self.monitorSleep = monitorSleep
+        self.usbMonitor = usbMonitor
+        self.deviceTrackerFactory = deviceTrackerFactory
+        mainSerials = restrictToMain ? [] : nil
+        endpointInput = defaults.string(forKey: Self.endpointKey) ?? ""
+        autoReconnectEnabled = defaults.object(forKey: Self.autoReconnectKey) as? Bool ?? true
+        terminationObservation = notificationCenter.publisher(for: NSApplication.willTerminateNotification)
+            .sink { [weak self] _ in self?.stop() }
+        if startImmediately { start() }
+    }
+
+    func replaceDeviceTracker(_ tracker: ADBDeviceTracker?) {
+        guard !stopped else { tracker?.stop(); return }
+        guard deviceTracker !== tracker else { return }
+        deviceTracker?.stop()
+        deviceTracker = tracker
+    }
+
+    func stop() {
+        stopped = true
+        monitoring = false
+        connectionCheckPending = false; deviceRefreshPending = false
+        usbMonitor.stop()
+        adbWatcher.stop()
+        mainGeneration = UUID()
+        clearLocalBridges()
+        deviceLossTask?.cancel(); deviceLossTask = nil
+        deviceWatchTask?.cancel(); deviceWatchTask = nil
+        deviceFallbackTask?.cancel();
+        deviceRefreshTask?.cancel(); usbRecoveryTasks.values.forEach { $0.task.cancel() }; usbRetryTask?.cancel()
+        reconnectTask?.cancel(); reconnectTask = nil
+        endpointRetryTask?.cancel(); endpointRetryTask = nil
+        deviceTracker?.stop(); deviceTracker = nil
+    }
+
+    deinit {
+        usbMonitor.stop()
+        deviceLossTask?.cancel()
+        deviceWatchTask?.cancel()
+        deviceFallbackTask?.cancel();
+        deviceRefreshTask?.cancel(); usbRecoveryTasks.values.forEach { $0.task.cancel() }; usbRetryTask?.cancel()
+        reconnectTask?.cancel()
+        endpointRetryTask?.cancel()
+        deviceTracker?.stop()
+    }
+
+    var selectedDevice: AndroidDevice? {
+        devices.first { $0.id == selectedDeviceID && belongsToMain($0) }
+    }
+
+    var screenEnginesReady: Bool {
+        tool(.scrcpy).isAvailable
+    }
+
+    var adbSnapshot: ADBConnectionSnapshot? {
+        guard let device = selectedDevice, device.isReady, permitsTransport(device),
+              let executableURL = tool(.adb).executableURL else { return nil }
+        return ADBConnectionSnapshot(device: device, executableURL: executableURL)
+    }
+
+    func isMainWiFiRoute(_ serial: String) -> Bool {
+        if let local = localBridges[serial], local.deviceID == mainDeviceID {
+            return devices.contains { $0.serial == serial && $0.isReady } && isOnAttachedWiFi(local.upstream)
+        }
+        guard PairedDevice.isPersistentNetworkADBRoute(serial),
+              let endpoint = verifiedNetworkEndpoint(serial),
+              devices.contains(where: { $0.serial == serial && $0.transport == .network && isMainLocalDevice($0) })
+        else { return false }
+        return isOnAttachedWiFi(endpoint)
+    }
+
+    func protectionSnapshot(fallbackSerial: String) async -> ADBConnectionSnapshot? {
+        guard let adbURL = tool(.adb).executableURL else { return nil }
+        if let device = devices.first(where: { $0.serial == fallbackSerial && $0.isReady && belongsToMain($0) }) {
+            return ADBConnectionSnapshot(device: device, executableURL: adbURL)
+        }
+        let token = mainGeneration
+        if let identity = mainDeviceID {
+            for device in devices where isMainLocalDevice(device) && device.transport == .network {
+                guard let endpoint = verifiedNetworkEndpoint(device.serial),
+                      isOnAttachedLAN(endpoint) else { continue }
+                let status = try? await ADBClient(executableURL: adbURL, runner: runner)
+                    .product(ProductRequest(action: "status", target: identity), serial: device.serial) as ProductStatus
+                guard token == mainGeneration else { return nil }
+                if status?.deviceID == identity {
+                    return ADBConnectionSnapshot(device: device, executableURL: adbURL)
+                }
+            }
+        }
+        guard token == mainGeneration,
+              let device = devices.first(where: { $0.serial == fallbackSerial && $0.isReady && belongsToMain($0) }) else { return nil }
+        return ADBConnectionSnapshot(device: device, executableURL: adbURL)
+    }
+
+    var localRecoverySnapshot: ADBConnectionSnapshot? {
+        guard let url = tool(.adb).executableURL,
+              let device = devices.filter(isMainLocalDevice)
+                .first else { return nil }
+        return ADBConnectionSnapshot(device: device, executableURL: url)
+    }
+
+    func selectProvenLocalRoute(serial: String) {
+        guard let device = devices.first(where: { $0.serial == serial && isMainLocalDevice($0) }) else { return }
+        if selectedDeviceID != device.id { selectedDeviceID = device.id }
+    }
+
+    func tool(_ kind: ExternalTool) -> ToolState {
+        tools.first { $0.kind == kind } ?? ToolState(kind: kind, executableURL: nil)
+    }
+
+    func helperADBDeviceSnapshot() -> HelperADBDeviceSnapshot {
+        let device = selectedDevice
+        let verification: String
+        if mainDeviceID == nil || device == nil { verification = "noTarget" }
+        else if let device, verifiedUSBSerials.contains(device.serial)
+            || verifiedBonjourRoutes[device.serial] != nil || verifiedPairedEndpoints.contains(device.serial)
+            || isLocalBridge(device.serial) { verification = "verifiedCached" }
+        else { verification = "notVerified" }
+        return .init(executableURL: tool(.adb).executableURL, device: device,
+                     devicesAreStale: devicesAreStale, targetVerification: verification,
+                     connectionGeneration: mainGeneration.uuidString.lowercased(),
+                     mainDeviceID: mainDeviceID)
+    }
+
+    func refresh() async {
+        let nextTools: [ToolState]
+        do { nextTools = try await BackgroundWork.run { ToolDiscovery.snapshot() } }
+        catch { return }
+        guard !Task.isCancelled, !stopped else { return }
+        if tools != nextTools { tools = nextTools }
+        guard let adbURL = tool(.adb).executableURL else {
+            if !devices.isEmpty { devices = [] }
+            activity.update(L10n.render("ADB 설치가 필요해요"))
+            return
+        }
+        await loadDevices(adbURL: adbURL)
+    }
+
+    func connectPairedEndpoint(_ endpoint: NetworkEndpoint, connectRunner: (any CommandRunning)? = nil) async throws -> String {
+        guard !stopped, !phoneHeld, localRoutingPermitted,
+              let identity = mainDeviceID, let adb = tool(.adb).executableURL else { throw ProductError.notConnected }
+        guard !phoneAuthorizationRequired || endpoint.port != 5555 else { throw ConnectionEngineError.insecureProvisioning }
+        let generation = mainGeneration
+        let serial = try await ADBClient(executableURL: adb, runner: connectRunner ?? runner).connectKnownWireless(endpoint: endpoint, deviceID: identity)
+        try Task.checkCancellation()
+        guard generation == mainGeneration else { throw ProductError.changedDevice }
+        try await rememberVerifiedEndpoint(endpoint, deviceID: identity)
+        guard generation == mainGeneration else { throw ProductError.changedDevice }
+        await loadDevices(adbURL: adb, afterPendingRead: true)
+        guard generation == mainGeneration, pairingSnapshot(serial: serial) != nil else { throw ProductError.notConnected }
+        return serial
+    }
+
+    func connectEndpoint() async {
+        guard let endpoint = NetworkEndpoint.parse(endpointInput) else {
+            activity.report(ConnectionInputError.invalidEndpoint)
+            return
+        }
+        guard let adbURL = tool(.adb).executableURL else {
+            activity.report(ConnectionInputError.adbUnavailable)
+            return
+        }
+        let generation = mainGeneration
+        await activity.perform(L10n.render("ADB로 \(endpoint.description)에 연결 중")) {
+            let client = ADBClient(executableURL: adbURL, runner: self.runner)
+            if self.mainDeviceID != nil {
+                _ = try await self.connectPairedEndpoint(endpoint)
+                return
+            }
+            if let serial = try await client.wirelessTLSService(endpoint: endpoint) {
+                try await client.connectWirelessTLS(service: serial)
+                guard generation == self.mainGeneration else { throw ProductError.changedDevice }
+                await self.loadDevices(adbURL: adbURL)
+                return
+            }
+            guard self.legacyTCPIPAllowed else { throw ConnectionEngineError.insecureProvisioning }
+            let output = try await client.connect(to: endpoint)
+            guard generation == self.mainGeneration else { throw ProductError.changedDevice }
+            self.activity.update(output.isEmpty ? L10n.render("ADB 연결 완료") : output)
+            await self.loadDevices(adbURL: adbURL)
+        }
+    }
+
+    func enableWirelessMode() async {
+        guard let device = selectedDevice, device.transport == .usb else {
+            activity.report(ConnectionInputError.usbDeviceRequired)
+            return
+        }
+        guard let adbURL = tool(.adb).executableURL else {
+            activity.report(ConnectionInputError.adbUnavailable)
+            return
+        }
+        await activity.perform(L10n.render("\(device.displayName)의 Wi-Fi 자동 연결을 준비하는 중")) {
+            try await self.configureWireless(device: device, adbURL: adbURL)
+        }
+    }
+
+    private func start() {
+        monitoring = true
+        if runner is LiveCommandRunner {
+            adbWatcher.start { [weak self] in self?.wirelessServicesChanged() }
+        }
+        do {
+            try usbMonitor.start { [weak self] in
+                Task { @MainActor [weak self] in self?.physicalUSBChanged() }
+            }
+        } catch { activity.report(error) }
+        scheduleDeviceFallback()
+        ProductDiagnostics.shared.recordStartup(.localRoute, .scheduled)
+        let sleep = monitorSleep
+        deviceWatchTask = Task { [weak self] in
+            ProductDiagnostics.shared.recordStartup(.localRoute, .began)
+            var retry = ConnectionEnginePolicy.Discovery.initialRetrySeconds
+            while !Task.isCancelled {
+                guard self != nil else { return }
+                let nextTools: [ToolState]
+                do { nextTools = try await BackgroundWork.run { ToolDiscovery.snapshot() } }
+                catch { return }
+                guard !Task.isCancelled, self?.stopped == false else { return }
+                if self?.tools != nextTools { self?.tools = nextTools }
+                if self?.runner is LiveCommandRunner || self?.deviceTrackerFactory != nil,
+                   let adbURL = self?.tool(.adb).executableURL {
+                    let tracker = self?.deviceTrackerFactory?(adbURL) ?? ADBDeviceTracker(executableURL: adbURL)
+                    self?.replaceDeviceTracker(tracker)
+                    do {
+                        var receivedSnapshot = false
+                        for try await next in tracker.updates {
+                            if Task.isCancelled || self == nil { break }
+                            let changed = self?.applyDeviceList(next) == true
+                            if changed || !receivedSnapshot { self?.requestConnectionCheck() }
+                            receivedSnapshot = true
+                            retry = ConnectionEnginePolicy.Discovery.initialRetrySeconds
+                        }
+                    } catch { if !Task.isCancelled { self?.deviceListFailed(error) } }
+                    tracker.stop()
+                    if self?.deviceTracker === tracker { self?.replaceDeviceTracker(nil) }
+                    guard !Task.isCancelled, self != nil else { return }
+                    do { try await sleep(.seconds(retry)) } catch { return }
+                    retry = min(ConnectionEnginePolicy.Discovery.maximumRetrySeconds,
+                                retry * ConnectionEnginePolicy.Discovery.retryMultiplier)
+                } else {
+                    await self?.refresh()
+                    self?.requestConnectionCheck()
+                    return
+                }
+            }
+        }
+    }
+
+    private func physicalUSBChanged() {
+        deviceFallbackTask?.cancel(); deviceFallbackTask = nil; deviceFallbackAttempts = 0
+        requestConnectionCheck(refreshDevices: true)
+    }
+    private func scheduleDeviceFallback() {
+        guard monitoring, !stopped, !phoneHeld, connectionPermitted, !hasUsableUSBRoute(),
+              usbMonitor.adbInterfaceCount > devices.filter({ $0.transport == .usb && $0.isReady }).count else {
+            deviceFallbackTask?.cancel(); deviceFallbackTask = nil; deviceFallbackAttempts = 0
+            return
+        }
+        guard deviceFallbackTask == nil else { return }
+        let delay = TransportProbeSchedule.delay(afterFailure: deviceFallbackAttempts), sleep = monitorSleep
+        deviceFallbackAttempts += 1
+        deviceFallbackTask = Task { [weak self] in
+            do { try await sleep(.seconds(delay)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.deviceFallbackTask = nil
+            guard self?.hasUsableUSBRoute() == false else { return }
+            self?.requestConnectionCheck(refreshDevices: true)
+        }
+    }
+
+    private func requestConnectionCheck(refreshDevices: Bool = false) {
+        guard monitoring, !stopped else { return }
+        if refreshDevices {
+            deviceRefreshPending = true
+            guard deviceRefreshTask == nil else { return }
+            deviceRefreshTask = Task { [weak self] in
+                while !Task.isCancelled, self?.deviceRefreshPending == true {
+                    self?.deviceRefreshPending = false
+                    await self?.refresh()
+                    self?.requestConnectionCheck()
+                }
+                self?.deviceRefreshTask = nil
+            }
+            return
+        }
+        guard !phoneHeld else { return }
+        requestUSBRecovery()
+        connectionCheckPending = true
+        guard reconnectTask == nil else { return }
+        let id = UUID(); reconnectTaskID = id
+        reconnectTask = Task { [weak self] in
+            while !Task.isCancelled, self?.connectionCheckPending == true {
+                self?.connectionCheckPending = false
+                await self?.reconnectSavedEndpointIfNeeded()
+            }
+            if self?.reconnectTaskID == id { self?.reconnectTask = nil }
+        }
+    }
+
+    private var hasUnverifiedUSB: Bool {
+        mainDeviceID != nil && !hasUsableUSBRoute() && devices.contains {
+            $0.isReady && RelayIdentity.current.allowsSetupTransport($0.transport) && !belongsToMain($0) && !rejectedUSB.contains($0.serial)
+        }
+    }
+    private func requestUSBRecovery() {
+        usbRetryTask?.cancel(); usbRetryTask = nil
+        let ready = Set(devices.filter { $0.isReady && RelayIdentity.current.allowsSetupTransport($0.transport) }.map(\.serial))
+        for serial in Array(usbRecoveryTasks.keys) where !ready.contains(serial) {
+            usbRecoveryTasks.removeValue(forKey: serial)?.task.cancel()
+        }
+        guard monitoring, !stopped, !phoneHeld, connectionPermitted, localRoutingPermitted, hasUnverifiedUSB,
+              let url = tool(.adb).executableURL else { return }
+        for serial in ready where usbRecoveryTasks[serial] == nil && !rejectedUSB.contains(serial)
+            && (incompatibleUSBUntil[serial] ?? 0) <= verificationNow() {
+            let id = UUID(), generation = mainGeneration
+            let task = Task { [weak self] in
+                guard let self else { return }
+                _ = await self.recoverUnregisteredUSB(client: ADBClient(executableURL: url, runner: self.runner),
+                    generation: generation, serial: serial)
+                guard self.usbRecoveryTasks[serial]?.id == id else { return }
+                self.usbRecoveryTasks[serial] = nil
+                self.scheduleUSBRetry()
+            }
+            usbRecoveryTasks[serial] = (id, task)
+        }
+        if usbRecoveryTasks.isEmpty { scheduleUSBRetry() }
+    }
+    private func scheduleUSBRetry() {
+        guard monitoring, !stopped, !phoneHeld, connectionPermitted, hasUnverifiedUSB else { usbRecoveryAttempts = 0; return }
+        guard usbRetryTask == nil else { return }
+        let eligible = devices.filter { $0.isReady && RelayIdentity.current.allowsSetupTransport($0.transport)
+            && !belongsToMain($0) && !rejectedUSB.contains($0.serial) }
+        let waits = eligible.map { max(0, (incompatibleUSBUntil[$0.serial] ?? 0) - verificationNow()) }
+        let delay = waits.min().flatMap { $0 > 0 ? $0 : nil } ?? TransportProbeSchedule.delay(afterFailure: usbRecoveryAttempts)
+        usbRecoveryAttempts += 1
+        let sleep = monitorSleep
+        usbRetryTask = Task { [weak self] in
+            do { try await sleep(.seconds(delay)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.requestUSBRecovery()
+        }
+    }
+
+    private func loadDevices(adbURL: URL, afterPendingRead: Bool = false) async {
+        if let pending = deviceLoadTask {
+            await pending.value
+            if afterPendingRead { await loadDevices(adbURL: adbURL) }
+            return
+        }
+        let task = Task {
+            defer { deviceLoadTask = nil }
+            do {
+                let next = try await ADBClient(executableURL: adbURL, runner: runner).devices()
+                applyDeviceList(next)
+            } catch { deviceListFailed(error) }
+        }
+        deviceLoadTask = task
+        await task.value
+    }
+
+    @discardableResult
+    private func applyDeviceList(_ snapshot: [AndroidDevice]) -> Bool {
+        let wasStale = devicesAreStale
+        if adbServerFailure != nil { adbServerFailure = nil }
+        deviceLossTask?.cancel(); deviceLossTask = nil
+        let next = snapshot
+        if let id = mainDeviceID, snapshot.contains(where: {
+            $0.authorization == .unauthorized && ((mainSerials ?? []).contains($0.serial)
+                || verifiedUSBSerials.contains($0.serial) || verifiedBonjourRoutes[$0.serial] != nil
+                || adbRecovery.record(deviceID: id)?.routes.contains($0.serial) == true)
+        }) { adbRecovery.authorizationLost(deviceID: id) }
+        let now = Date()
+        for old in devices where old.isReady && old.transport == .network {
+            let observed = snapshot.first { $0.serial == old.serial }
+            if observed == nil || observed?.authorization == .offline {
+                missingDevices[old.serial] = missingDevices[old.serial] ?? now
+            } else { missingDevices[old.serial] = nil }
+        }
+        missingDevices = missingDevices.filter { serial, since in
+            let observed = next.first { $0.serial == serial }
+            return now.timeIntervalSince(since) < 3 && (observed == nil || observed?.authorization == .offline)
+        }
+        if let since = missingDevices.values.min() {
+            deviceLossTask = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(max(0, 3 - now.timeIntervalSince(since)))) } catch { return }
+                guard let self else { return }
+                if applyDeviceList(devices) { requestConnectionCheck() }
+            }
+        }
+        let routeGeneration = mainGeneration, routeDeviceID = mainDeviceID
+        let previousUSB = Set(devices.filter { $0.isReady && RelayIdentity.current.allowsSetupTransport($0.transport) && belongsToMain($0) }.map(\.serial))
+        let remainingUSB = Set(next.filter { $0.isReady && RelayIdentity.current.allowsSetupTransport($0.transport) }.map(\.serial))
+        let lostVerifiedUSB = !previousUSB.subtracting(remainingUSB).isEmpty
+        if devicesAreStale { devicesAreStale = false }
+        verifiedUSBSerials.formIntersection(next.filter { $0.isReady && RelayIdentity.current.allowsSetupTransport($0.transport) }.map(\.serial))
+        let ready = Set(next.filter(\.isReady).map(\.serial)).union(missingDevices.keys)
+        rejectedUSB.formIntersection(ready)
+        incompatibleUSBUntil = incompatibleUSBUntil.filter { ready.contains($0.key) }
+        for alias in localBridges.keys.filter({ !ready.contains($0) }) { retireUnresponsiveLocalBridge(alias) }
+        let liveServices = Set(verifiedBonjourRoutes.filter { ready.contains($0.key) }.values)
+        verifiedBonjourRoutes = verifiedBonjourRoutes.filter { ready.contains($0.key) || ($0.key == $0.value && liveServices.contains($0.value)) }
+        verifiedBonjourEndpoints = verifiedBonjourEndpoints.filter { liveServices.contains($0.key) }
+        verifiedPairedEndpoints.formIntersection(ready)
+        let changed = wasStale || devices != next
+        if devices != next { devices = next }
+        normalizeSelection()
+        if changed { onLocalRoutesChanged?() }
+        activity.update(devices.isEmpty ? L10n.render("연결된 Android 없음") : L10n.render("장치 \(devices.count)대 감지"))
+        if lostVerifiedUSB, !stopped, connectionPermitted, localRoutingPermitted,
+           routeGeneration == mainGeneration, let routeDeviceID, routeDeviceID == mainDeviceID {
+            onVerifiedUSBRouteLost?(routeDeviceID)
+        }
+        scheduleDeviceFallback()
+        return changed
+    }
+
+    private func deviceListFailed(_ error: Error) {
+        let failure = error as? ADBServerStartupGate.Failure
+        if adbServerFailure != failure { adbServerFailure = failure }
+        if !devicesAreStale { devicesAreStale = true }
+        scheduleDeviceFallback()
+        activity.report(error)
+    }
+
+    private func normalizeSelection() {
+        if mainDeviceID != nil, selectedDevice?.transport != .usb,
+           let usb = devices.first(where: { $0.transport == .usb && isMainLocalDevice($0) }) {
+            if selectedDeviceID != usb.id { selectedDeviceID = usb.id }
+            return
+        }
+        if selectedDeviceID == nil || !devices.contains(where: { $0.id == selectedDeviceID && $0.isReady && belongsToMain($0) }) {
+            let next = devices
+                .filter { $0.isReady && belongsToMain($0) }
+                .first?.id
+            if selectedDeviceID != next { selectedDeviceID = next }
+        }
+    }
+
+    private func configureWireless(device: AndroidDevice, adbURL: URL) async throws {
+        let generation = mainGeneration
+        let client = ADBClient(executableURL: adbURL, runner: runner)
+        let identity: ProductStatus = try await client.product(ProductRequest(action: "status", target: mainDeviceID ?? ""), serial: device.serial)
+        guard generation == mainGeneration, mainDeviceID == nil || identity.deviceID == mainDeviceID else {
+            throw ProductError.changedDevice
+        }
+        if let tls = try await client.wirelessTLSService(serial: device.serial) {
+            let discovery = await client.discoveredWirelessServices()
+            let actual = try await client.connectKnownWireless(service: tls, deviceID: identity.deviceID, discovered: discovery)
+            guard generation == mainGeneration else { throw ProductError.changedDevice }
+            try await onVerifiedWirelessRoute?(identity.deviceID, tls)
+            guard generation == mainGeneration else { throw ProductError.changedDevice }
+            let announcement = authenticatedBonjourService(actual, service: tls, discovery: discovery)
+            rememberBonjourRoute(actual, service: tls, endpoint: announcement?.endpoint)
+            applyDeviceList(try await client.devices())
+            selectedDeviceID = (devices.first(where: { $0.serial == actual && $0.isReady })
+                ?? announcement.flatMap { _ in devices.first(where: { $0.serial == tls && $0.isReady }) })?.id
+            return
+        }
+        guard legacyTCPIPAllowed else { throw ConnectionEngineError.insecureProvisioning }
+        let endpoint = try await client.wirelessEndpoint(serial: device.serial, port: wirelessPort)
+        _ = try await client.enableTCPIP(serial: device.serial, port: endpoint.port, allowUnencrypted: legacyTCPIPAllowed)
+        try await Task.sleep(for: .milliseconds(ConnectionEnginePolicy.Discovery.listenerSettleMilliseconds))
+        _ = try await client.connect(to: endpoint)
+        let verified: ProductStatus = try await client.product(ProductRequest(action: "status", target: identity.deviceID), serial: endpoint.description)
+        guard generation == mainGeneration, verified.deviceID == identity.deviceID else { throw ProductError.changedDevice }
+        try await rememberVerifiedEndpoint(endpoint, deviceID: identity.deviceID)
+        try await onWirelessSetupCompleted?(identity.deviceID)
+        wirelessBootstrapEnabled = true
+        autoReconnectEnabled = true
+        applyDeviceList(try await client.devices())
+        selectedDeviceID = devices.first(where: { $0.serial == endpoint.description && $0.isReady })?.id ?? device.id
+        activity.update(L10n.render("Wi-Fi 자동 연결 완료, \(endpoint.description)"))
+    }
+
+    func wirelessNetworkChanged() {
+        endpointFailures.removeAll()
+        endpointRetryTask?.cancel(); endpointRetryTask = nil
+        requestConnectionCheck()
+    }
+
+    func wirelessServicesChanged() {
+        guard mainDeviceID != nil else { return }
+        wirelessNetworkChanged()
+    }
+    func authenticatedPathChanged() { requestConnectionCheck() }
+
+    func observeAuthenticatedADBRoute(serial: String?, deviceID: String) {
+        guard deviceID == mainDeviceID, let serial,
+              let device = devices.first(where: { $0.serial == serial && $0.isReady }),
+              PairedDevice.isPersistentADBRoute(serial), !isLocalBridge(serial) else { return }
+        adbRecovery.verified(deviceID: deviceID, serial: serial, transport: device.transport)
+    }
+
+    func reconnectSavedEndpointIfNeeded() async {
+        guard !stopped, !phoneHeld, connectionPermitted, localRoutingPermitted,
+              let adbURL = tool(.adb).executableURL else { return }
+        if reconnecting { reconnectPending = true; return }
+        reconnecting = true
+        defer {
+            reconnecting = false
+            if reconnectPending {
+                reconnectPending = false
+                Task { [weak self] in await self?.reconnectSavedEndpointIfNeeded() }
+            } else { scheduleFailedEndpointRetry() }
+        }
+        let generation = mainGeneration
+        let client = ADBClient(executableURL: adbURL, runner: runner)
+        if !monitoring, await recoverUnregisteredUSB(client: client, generation: generation) { return }
+        guard autoReconnectEnabled || automaticRouting else { return }
+        if mainDeviceID == nil, (!legacyTCPIPAllowed || phoneAuthorizationRequired),
+           hasUsableUSBRoute() || devices.contains(where: { $0.transport == .usb && isMainLocalDevice($0) }) { return }
+        let savedRoutes = (mainSerials ?? []).union(mainDeviceID.flatMap { adbRecovery.record(deviceID: $0) }?.routes ?? [])
+        retryCandidates.removeAll()
+        var tlsRoutes = savedRoutes.filter { $0.hasSuffix("._adb-tls-connect._tcp") }.sorted()
+        let discovered = runner.adbServiceDiscovery == nil ? nil : await client.discoveredWirelessServices()
+        guard reconnectStillAllowed(generation) else { return }
+        let savedHosts = Set(savedRoutes.compactMap { NetworkEndpoint.parse($0)?.host })
+        var matchedEndpointLAN: [String: Bool] = [:]
+        func isSavedCandidate(_ record: ADBDiscoveredService) -> Bool {
+            if savedRoutes.contains(where: { record.matches(serial: $0) }) { return true }
+            guard mainDeviceID != nil, record.type == "_adb-tls-connect._tcp",
+                  savedHosts.contains(record.endpoint.host) else { return false }
+            if let attached = matchedEndpointLAN[record.endpoint.description] { return attached }
+            let attached = isOnAttachedLAN(record.endpoint)
+            matchedEndpointLAN[record.endpoint.description] = attached
+            return attached
+        }
+        let matched = discovered?.filter(isSavedCandidate) ?? []
+        unsupportedADBNetwork = matched.contains { !$0.supportsConnection } && !matched.contains { $0.supportsConnection }
+        let discovery = discovered?.filter(\.supportsConnection)
+        if let discovery {
+            verifiedBonjourEndpoints = verifiedBonjourEndpoints.filter { service, endpoint in
+                let matches = discovery.filter { $0.name == service && $0.type == "_adb-tls-connect._tcp" }
+                return matches.count == 1 && matches[0].endpoint == endpoint
+            }
+            let fresh = matched.filter(\.supportsConnection).map(\.name)
+            tlsRoutes = Array(Set(fresh)).sorted()
+            endpointFailures = endpointFailures.filter { route, _ in
+                !route.hasSuffix("._adb-tls-connect._tcp") || tlsRoutes.contains(route)
+            }
+        }
+        retryCandidates.formUnion(tlsRoutes)
+        for service in tlsRoutes.prefix(3) {
+            let announcedEndpoints = discovery?.filter { $0.name == service && $0.type == "_adb-tls-connect._tcp" }.map(\.endpoint)
+            if devices.contains(where: {
+                guard $0.isReady && ($0.serial == service || verifiedBonjourRoutes[$0.serial] == service) else { return false }
+                guard let announcedEndpoints else { return true }
+                guard announcedEndpoints.count == 1 else { return false }
+                return (verifiedNetworkEndpoint($0.serial)) == announcedEndpoints[0]
+            }) { continue }
+            guard reconnectStillAllowed(generation) else { return }
+            if Date() < (endpointFailures[service]?.retryAt ?? .distantPast) { continue }
+            do {
+                let actual: String
+                if let identity = mainDeviceID {
+                    actual = try await client.connectKnownWireless(service: service, deviceID: identity, discovered: discovery)
+                    guard reconnectStillAllowed(generation) else { throw ProductError.changedDevice }
+                    if !savedRoutes.contains(service) { try await onVerifiedWirelessRoute?(identity, service) }
+                    guard reconnectStillAllowed(generation) else { throw ProductError.changedDevice }
+                } else {
+                    try await client.connectWirelessTLS(service: service); actual = service
+                }
+                let refreshed = try await client.devices()
+                guard reconnectStillAllowed(generation) else { return }
+                let announcement = authenticatedBonjourService(actual, service: service, discovery: discovery)
+                guard let listed = refreshed.first(where: { $0.serial == actual && $0.isReady })
+                    ?? announcement.flatMap({ _ in refreshed.first(where: { $0.serial == service && $0.isReady }) })
+                else { throw ProductError.notConnected }
+                rememberBonjourRoute(actual, service: service, endpoint: announcement?.endpoint)
+                applyDeviceList(refreshed)
+                if selectedDevice?.transport != .usb { selectProvenLocalRoute(serial: listed.serial) }
+                if let identity = mainDeviceID {
+                    adbRecovery.verified(deviceID: identity, serial: actual, transport: .network,
+                        service: announcement)
+                }
+                endpointFailures[service] = nil
+                return
+            } catch {
+                guard reconnectStillAllowed(generation) else { return }
+                let matches = (discovery ?? []).filter { $0.name == service && $0.type == "_adb-tls-connect._tcp" }
+                if error.localizedDescription.contains("No route to host"), matches.count == 1,
+                   let record = matches.first,
+                   matched.contains(record),
+                   LocalADBRoute.isPrivateAddress(record.endpoint.host), isOnAttachedLAN(record.endpoint),
+                   await connectThroughLocalBridge(record.endpoint, client: client, generation: generation, tlsService: service, discoveredService: record) { return }
+                guard reconnectStillAllowed(generation) else { return }
+                let count = min((endpointFailures[service]?.count ?? 0) + 1, ConnectionEnginePolicy.Discovery.maximumFailureCount)
+                endpointFailures[service] = (count, Date().addingTimeInterval(min(5, 0.5 * pow(2, Double(count - 1)))), Date())
+            }
+        }
+        if let identity = mainDeviceID {
+            let reported = advertisedEndpoint.map { [$0] } ?? []
+            let endpoints = (reported + savedRoutes.sorted().compactMap { NetworkEndpoint.parse($0) })
+                .filter { $0.port != 5555 && isOnAttachedLAN($0) }
+                .reduce(into: [NetworkEndpoint]()) { if !$0.contains($1) { $0.append($1) } }
+            retryCandidates.formUnion(endpoints.map(\.description))
+            let start = endpoints.isEmpty ? 0 : savedEndpointCursor % endpoints.count
+            let candidates = (0..<min(3, endpoints.count)).map { endpoints[(start + $0) % endpoints.count] }
+            savedEndpointCursor = endpoints.isEmpty ? 0 : (start + candidates.count) % endpoints.count
+            for endpoint in candidates {
+                guard reconnectStillAllowed(generation) else { return }
+                let serial = endpoint.description
+                if devices.contains(where: {
+                    ($0.serial == serial || verifiedNetworkEndpoint($0.serial) == endpoint)
+                        && $0.isReady && belongsToMain($0)
+                }) { continue }
+                if Date() < (endpointFailures[serial]?.retryAt ?? .distantPast) { continue }
+                do {
+                    _ = try await client.connectKnownWireless(endpoint: endpoint, deviceID: identity)
+                    guard reconnectStillAllowed(generation) else { return }
+                    try await rememberVerifiedEndpoint(endpoint, deviceID: identity)
+                    let refreshed = try await client.devices()
+                    guard reconnectStillAllowed(generation) else { return }
+                    applyDeviceList(refreshed)
+                    endpointFailures[serial] = nil
+                    return
+                } catch {
+                    guard reconnectStillAllowed(generation) else { return }
+                    if error.localizedDescription.contains("No route to host"),
+                       await connectThroughLocalBridge(endpoint, client: client, generation: generation, knownWireless: true) { return }
+                    guard reconnectStillAllowed(generation) else { return }
+                    let count = min((endpointFailures[serial]?.count ?? 0) + 1, ConnectionEnginePolicy.Discovery.maximumFailureCount)
+                    endpointFailures[serial] = (count, Date().addingTimeInterval(min(5, 0.5 * pow(2, Double(count - 1)))), Date())
+                }
+            }
+        }
+        guard localRoutingPermitted, legacyTCPIPAllowed, !phoneAuthorizationRequired else { return }
+        if !devicesAreStale, devices.contains(where: {
+            isMainLocalDevice($0) && $0.transport == .network
+                && (verifiedNetworkEndpoint($0.serial)).map(isOnAttachedLAN) == true
+        }) { return }
+        if let usb = devices.first(where: { $0.isReady && $0.transport == .usb && belongsToMain($0) }),
+           let endpoint = try? await client.wirelessEndpoint(serial: usb.serial, port: wirelessPort), generation == mainGeneration {
+            advertisedEndpoint = endpoint
+            if automaticRouting, wirelessBootstrapEnabled, legacyTCPIPAllowed, let mainDeviceID {
+                do {
+                    let port = try await runner.run(executableURL: adbURL,
+                        arguments: ["-s", usb.serial, "shell", "getprop", "service.adb.tcp.port"])
+                    guard generation == mainGeneration else { return }
+                    if port.exitCode == 0,
+                       port.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines) != String(wirelessPort) {
+                        let identity: ProductStatus = try await client.product(
+                            ProductRequest(action: "status", target: mainDeviceID), serial: usb.serial)
+                        guard generation == mainGeneration, identity.deviceID == mainDeviceID else { return }
+                        _ = try await client.enableTCPIP(serial: usb.serial, port: wirelessPort, allowUnencrypted: legacyTCPIPAllowed)
+                        try await Task.sleep(for: .milliseconds(ConnectionEnginePolicy.Discovery.listenerSettleMilliseconds))
+                    }
+                } catch { return }
+            }
+        }
+        guard reconnectStillAllowed(generation) else { return }
+        let saved = (mainSerials ?? []).filter(PairedDevice.isPersistentNetworkADBRoute)
+            .sorted().compactMap { NetworkEndpoint.parse($0) }
+        var seen = Set<String>()
+        let candidates = ([advertisedEndpoint, NetworkEndpoint.parse(endpointInput)].compactMap { $0 } + saved)
+            .filter { candidate in
+                guard seen.insert(candidate.description).inserted,
+                      PairedDevice.isPersistentNetworkADBRoute(candidate.description) else { return false }
+                return isOnAttachedLAN(candidate)
+                    && (Date() >= (endpointFailures[candidate.description]?.retryAt ?? .distantPast)
+                        || (screenRequested() && Date().timeIntervalSince(endpointFailures[candidate.description]?.attemptedAt ?? .distantPast) >= ConnectionEnginePolicy.Discovery.screenRetrySeconds))
+                    && !devices.contains { $0.serial == candidate.description && $0.isReady && belongsToMain($0) }
+            }
+        for endpoint in candidates {
+            guard reconnectStillAllowed(generation) else { return }
+            do {
+                _ = try await client.connect(to: endpoint)
+                guard reconnectStillAllowed(generation) else { return }
+                if let mainDeviceID {
+                    let status: ProductStatus = try await client.product(
+                        ProductRequest(action: "status", target: mainDeviceID), serial: endpoint.description)
+                    guard reconnectStillAllowed(generation) else { return }
+                    guard status.deviceID == mainDeviceID else { throw ProductError.changedDevice }
+                    try await rememberVerifiedEndpoint(endpoint, deviceID: mainDeviceID)
+                } else if let mainSerials, !mainSerials.contains(endpoint.description) { continue }
+                let refreshed = try await client.devices()
+                guard reconnectStillAllowed(generation) else { return }
+                applyDeviceList(refreshed)
+                endpointFailures[endpoint.description] = nil
+                selectReconnectedDevice(endpoint)
+                return
+            } catch {
+                guard reconnectStillAllowed(generation) else { return }
+                if error.localizedDescription.contains("No route to host"),
+                   await connectThroughLocalBridge(endpoint, client: client, generation: generation) { return }
+                let count = min((endpointFailures[endpoint.description]?.count ?? 0) + 1, ConnectionEnginePolicy.Discovery.maximumFailureCount)
+                let delay = min(ConnectionEnginePolicy.Discovery.maximumEndpointRetrySeconds,
+                    ConnectionEnginePolicy.Discovery.reconnectSeconds * pow(ConnectionEnginePolicy.Discovery.retryMultiplier, Double(count)))
+                endpointFailures[endpoint.description] = (count, Date().addingTimeInterval(delay), Date())
+            }
+        }
+        if !candidates.isEmpty, devices.allSatisfy({ !$0.isReady }) {
+            activity.update(L10n.render("Wi-Fi 자동 재연결 대기 중"))
+        }
+    }
+
+    private func scheduleFailedEndpointRetry() {
+        endpointRetryTask?.cancel(); endpointRetryTask = nil
+        guard monitoring, !stopped, !phoneHeld, connectionPermitted,
+              autoReconnectEnabled || automaticRouting,
+              !hasUsableUSBRoute(),
+              !devices.contains(where: { $0.transport == .usb && isMainLocalDevice($0) }) else { return }
+        let routes = (mainSerials ?? []).union([endpointInput, advertisedEndpoint?.description ?? ""])
+            .union(mainDeviceID.flatMap { adbRecovery.record(deviceID: $0) }?.routes ?? [])
+            .union(retryCandidates)
+        let retryAt = endpointFailures.filter { route, _ in
+            guard routes.contains(route) else { return false }
+            if route.hasSuffix("._adb-tls-connect._tcp") { return true }
+            guard localRoutingPermitted, let endpoint = NetworkEndpoint.parse(route), isOnAttachedLAN(endpoint) else { return false }
+            return (mainDeviceID != nil && (mainSerials?.contains(route) == true || retryCandidates.contains(route)) && endpoint.port != 5555)
+                || (legacyTCPIPAllowed && !phoneAuthorizationRequired)
+        }.values.map(\.retryAt).min()
+        if retryAt == nil, devices.contains(where: { $0.transport == .network && isMainLocalDevice($0) }) { return }
+        let hasHints = mainDeviceID.flatMap { adbRecovery.record(deviceID: $0) } != nil
+        guard let retryAt = retryAt ?? (hasHints && localRoutingPermitted ? Date().addingTimeInterval(30) : nil) else { return }
+        let generation = mainGeneration, sleep = monitorSleep
+        endpointRetryTask = Task { [weak self] in
+            do { try await sleep(.seconds(max(0, retryAt.timeIntervalSinceNow))) } catch { return }
+            guard !Task.isCancelled, self?.mainGeneration == generation else { return }
+            self?.endpointRetryTask = nil
+            self?.requestConnectionCheck()
+        }
+    }
+
+    private func reconnectStillAllowed(_ generation: UUID) -> Bool {
+        !phoneHeld && generation == mainGeneration && connectionPermitted && localRoutingPermitted
+            && (autoReconnectEnabled || automaticRouting)
+    }
+
+    private func connectThroughLocalBridge(_ upstream: NetworkEndpoint, client: ADBClient, generation: UUID,
+                                          tlsService: String? = nil, discoveredService: ADBDiscoveredService? = nil,
+                                          knownWireless: Bool = false) async -> Bool {
+        let known = knownWireless && upstream.port != 5555 && PairedDevice.isPersistentNetworkADBRoute(upstream.description)
+        guard reconnectStillAllowed(generation), let identity = mainDeviceID,
+              isOnAttachedLAN(upstream), LocalADBRoute.isPrivateAddress(upstream.host),
+              tlsService != nil || known || legacyTCPIPAllowed else { return false }
+        let bridge = localBridgeFactory(upstream) { [weak self] id in await self?.localBridgeStopped(id) }
+        var endpoint: NetworkEndpoint?
+        do {
+            let local = try await bridge.start(); endpoint = local
+            guard reconnectStillAllowed(generation) else { throw CancellationError() }
+            _ = try await client.connect(to: local)
+            let status: ProductStatus = try await client.product(ProductRequest(action: "status", target: identity),
+                serial: local.description, timeout: ConnectionEnginePolicy.Discovery.bootstrapTimeout)
+            guard reconnectStillAllowed(generation), status.deviceID == identity else { throw ProductError.changedDevice }
+            let refreshed = try await client.devices()
+            guard await bridge.isAlive, reconnectStillAllowed(generation),
+                  refreshed.contains(where: { $0.serial == local.description && $0.isReady })
+            else { throw ProductError.notConnected }
+            if let tlsService {
+                try await onVerifiedWirelessRoute?(identity, tlsService)
+            } else {
+                try await onVerifiedWirelessRoute?(identity, upstream.description)
+            }
+            guard await bridge.isAlive, reconnectStillAllowed(generation) else { throw ProductError.changedDevice }
+            if let tlsService { rememberBonjourRoute(local.description, service: tlsService, endpoint: upstream) }
+            else { mainSerials?.insert(upstream.description); endpointInput = upstream.description }
+            localBridges[local.description] = LocalBridge(upstream: upstream, deviceID: identity, tlsService: tlsService,
+                                                          knownWireless: tlsService == nil && known, bridge: bridge)
+            adbRecovery.verified(deviceID: identity, serial: upstream.description,
+                transport: .network, service: discoveredService)
+            endpointFailures[upstream.description] = nil
+            if let tlsService { endpointFailures[tlsService] = nil }
+            applyDeviceList(refreshed)
+            selectReconnectedDevice(local)
+            Task { await ProductDiagnostics.shared.record("connection.localLANBridge") }
+            return true
+        } catch {
+            await bridge.stop()
+            if let endpoint, let adbURL = tool(.adb).executableURL {
+                _ = try? await runner.run(executableURL: adbURL, arguments: ["disconnect", endpoint.description])
+            }
+            return false
+        }
+    }
+
+    private func localBridgeStopped(_ id: UUID) async {
+        guard let entry = localBridges.first(where: { $0.value.bridge.id == id }) else { return }
+        localBridges.removeValue(forKey: entry.key)
+        verifiedBonjourRoutes[entry.key] = nil
+        devices.removeAll { $0.serial == entry.key }
+        normalizeSelection()
+        if let adbURL = tool(.adb).executableURL {
+            _ = try? await runner.run(executableURL: adbURL, arguments: ["disconnect", entry.key])
+        }
+        requestConnectionCheck()
+    }
+
+    private func rememberVerifiedEndpoint(_ endpoint: NetworkEndpoint, deviceID: String) async throws {
+        let generation = mainGeneration
+        guard mainDeviceID == deviceID else { throw ProductError.changedDevice }
+        try await onVerifiedWirelessRoute?(deviceID, endpoint.description)
+        guard mainGeneration == generation, mainDeviceID == deviceID else { throw ProductError.changedDevice }
+        verifiedPairedEndpoints.insert(endpoint.description)
+        mainSerials?.insert(endpoint.description)
+        endpointInput = endpoint.description
+        adbRecovery.verified(deviceID: deviceID, serial: endpoint.description, transport: .network)
+    }
+
+    private func recoverUnregisteredUSB(client: ADBClient, generation: UUID, serial: String? = nil) async -> Bool {
+        guard !phoneHeld, !devicesAreStale, let identity = mainDeviceID, let persist = onVerifiedUSBRoute else { return false }
+        let candidates = devices.filter {
+            $0.isReady && RelayIdentity.current.allowsSetupTransport($0.transport) && PairedDevice.isPersistentADBRoute($0.serial)
+                && (serial == nil || serial == $0.serial) && !belongsToMain($0) && !rejectedUSB.contains($0.serial)
+                && (incompatibleUSBUntil[$0.serial] ?? 0) <= verificationNow()
+        }.sorted { $0.serial < $1.serial }
+        return await withTaskGroup(of: (AndroidDevice, Result<ProductStatus, Error>).self) { group in
+            defer { group.cancelAll() }
+            for candidate in candidates {
+                group.addTask {
+                    do {
+                        let status: ProductStatus = try await client.product(
+                            ProductRequest(action: "status", target: identity), serial: candidate.serial)
+                        return (candidate, .success(status))
+                    } catch { return (candidate, .failure(error)) }
+                }
+            }
+            for await (candidate, result) in group {
+                let status: ProductStatus
+                switch result {
+                case .success(let value): status = value
+                case .failure(let error):
+                    ProductDiagnostics.shared.recordFailure(error, connectionStage: .usbRecovery)
+                    guard generation == mainGeneration else { return false }
+                    switch ConnectionFailure.classify(error) {
+                    case .unsupported: incompatibleUSBUntil[candidate.serial] = verificationNow() + 30
+                    case .authentication: rejectedUSB.insert(candidate.serial)
+                    default: break
+                    }
+                    continue
+                }
+                guard !stopped, !Task.isCancelled, !devicesAreStale, generation == mainGeneration, connectionPermitted, localRoutingPermitted,
+                      mainDeviceID == identity else { return false }
+                guard status.deviceID == identity else { rejectedUSB.insert(candidate.serial); continue }
+                guard devices.contains(where: {
+                    $0.serial == candidate.serial && $0.isReady && RelayIdentity.current.allowsSetupTransport($0.transport)
+                        && PairedDevice.isPersistentADBRoute($0.serial) && !belongsToMain($0)
+                }) else { return false }
+                incompatibleUSBUntil[candidate.serial] = nil
+                verifiedUSBSerials.insert(candidate.serial)
+                do {
+                    try await persist(identity, candidate.serial)
+                } catch {
+                    if generation == mainGeneration { verifiedUSBSerials.remove(candidate.serial) }
+                    return false
+                }
+                guard !stopped, !Task.isCancelled, !devicesAreStale, generation == mainGeneration, connectionPermitted, localRoutingPermitted,
+                      mainDeviceID == identity,
+                      devices.contains(where: { $0.serial == candidate.serial && $0.isReady && RelayIdentity.current.allowsSetupTransport($0.transport) })
+                else { return false }
+                mainSerials?.insert(candidate.serial)
+                verifiedUSBSerials.insert(candidate.serial)
+                normalizeSelection()
+                adbRecovery.verified(deviceID: identity, serial: candidate.serial, transport: .usb)
+                onLocalRoutesChanged?()
+                activity.update(L10n.render("USB 연결 확인됨, \(candidate.displayName)"))
+                return true
+            }
+            return false
+        }
+    }
+
+    private func selectReconnectedDevice(_ endpoint: NetworkEndpoint) {
+        guard let device = devices.first(where: { $0.serial == endpoint.description && $0.isReady }) else { return }
+        if selectedDevice?.isReady != true { selectedDeviceID = device.id }
+        activity.update(L10n.render("Wi-Fi 자동 재연결됨, \(endpoint.description)"))
+    }
+}
+
+private enum ConnectionInputError: LocalizedError {
+    case invalidEndpoint
+    case adbUnavailable
+    case usbDeviceRequired
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidEndpoint: L10n.render("주소 형식이 올바르지 않아요. 예: 192.168.0.12:5555")
+        case .adbUnavailable: L10n.render("ADB를 찾지 못했어요.")
+        case .usbDeviceRequired: L10n.render("USB로 연결된 장치를 먼저 선택하세요.")
+        }
+    }
+}
+import Combine

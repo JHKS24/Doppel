@@ -1,0 +1,24 @@
+<resources>
+    <style name="Theme.AndroidRelay" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">?android:attr/colorBackground</item>
+        <item name="android:navigationBarColor">?android:attr/colorBackground</item>
+        <item name="android:colorAccent">#78A6FF</item>
+        <item name="android:colorControlActivated">#78A6FF</item>
+        <item name="android:colorControlHighlight">#2878A6FF</item>
+        <item name="android:textColorHighlight">#4678A6FF</item>
+        <item name="android:buttonStyle">@style/Widget.AndroidRelay.Button</item>
+        <item name="android:borderlessButtonStyle">@style/Widget.AndroidRelay.Button.Borderless</item>
+    </style>
+    <style name="Theme.AndroidRelay.Transparent" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorAccent">#00A5D5</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+    </style>
+</resources>

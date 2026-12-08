@@ -1,0 +1,1585 @@
+import AndroidRelayCore
+import AppKit
+import Combine
+import CryptoKit
+import Foundation
+import Network
+
+enum ProductScreenRoute: Equatable {
+  case local(serial: String)
+  case internet
+  case nativeLAN(routeID: UUID)
+}
+
+private final class HelperConnectionLoss: @unchecked Sendable {
+  private let lock = NSLock()
+  private var lost = false
+  func observe(_ carrier: PathManager.Carrier?) { if carrier == nil { lock.withLock { lost = true } } }
+  var observed: Bool { lock.withLock { lost } }
+}
+
+@MainActor private final class HelperConnectionVerification {
+  let paths: PathManager
+  let loss = HelperConnectionLoss()
+  let observer: UUID
+  var resources: Task<Void, Never>?
+  var resourcesFinished = false
+  var request: Task<Void, Never>?
+  var confirmed: (expected: SettingBundle, revision: Int64, carrier: UUID, generation: UUID)?
+  init(paths: PathManager) {
+    self.paths = paths
+    let loss = loss
+    observer = paths.observe { loss.observe($0) }
+  }
+  func finish() { paths.removeObserver(observer); resources?.cancel(); request?.cancel() }
+}
+
+@MainActor final class ProductService: ProductObservable {
+    nonisolated(unsafe) let objectWillChange = ObservableObjectPublisher()
+    let uiPublication = ProductUIPublication()
+  @ProductPublished private(set) var status: ProductStatus?
+  private var resumePermissionByDevice: [String: Bool] = [:]
+  @ProductPublished private(set) var nativePhoneResumeAllowed: Bool?
+  var authenticatedAllowMacResume: Bool? {
+    if let device = mainDeviceID,
+       let allowed = physicalRouteRegistry.authenticatedPhoneResumeAllowed(deviceID: device) { return allowed }
+    return nativePhoneResumeAllowed ?? mainDeviceID.flatMap { resumePermissionByDevice[$0] }
+  }
+  @ProductPublished private(set) var connectivity: ConnectionHealth.State = .lost {
+    didSet {
+      if oldValue != connectivity, connectivity == .degraded {
+        RelayRuntimeMetrics.shared.record("connection.degradedEntered")
+      } else if oldValue == .degraded, connectivity == .connected {
+        RelayRuntimeMetrics.shared.record("connection.degradedRecovered")
+      }
+    }
+  }
+  @ProductPublished private(set) var identityEpoch = 0
+  var consecutiveHealthFailures: Int { 0 }
+  @ProductPublished private(set) var phase = ConnectionPhase.searching {
+    didSet {
+      if oldValue != phase {
+        diagnostics.recordConnectionPhase(phase)
+      }
+    }
+  }
+  @ProductPublished private(set) var activeTransport: ProductConnectionMode = .local
+  @ProductPublished private(set) var screenRoute: ProductScreenRoute?
+  @ProductPublished private(set) var phoneFilePickerAvailability: PhoneFilePickerAvailability = .unavailable(.notConnected)
+  @ProductPublished private(set) var adbFeatureStates: [ADBDependentFeature: ADBFeatureAvailability] = [:]
+  @ProductPublished private(set) var debuggingState: PhoneConnectionDebugging.State?
+  @ProductPublished private(set) var debuggingBusy = false
+  @ProductPublished private(set) var debuggingFailure: String?
+  @ProductPublished private(set) var mirrorADBEnableFailure: PhoneADBUserEnable.Reason?
+  var mirrorADBAvailability: ADBFeatureAvailability { adbFeatureStates[.legacyMirroring] ?? adbAvailability(for: .legacyMirroring) }
+  @ProductPublished var problem: String?
+  private var problemAction: String?
+  @ProductPublished private(set) var connectionIssue: ConnectionEngineError?
+  let preferences: ProductPreferences
+  let sessionRole: PhoneSessionRole
+  let connection: ConnectionController
+  private var generation = UUID() {
+    didSet { phonePermissionRequests.cancel(); mirrorADBEnableFailure = nil }
+  }
+  private var helperConnectionVerifications: [String: HelperConnectionVerification] = [:]
+  let phonePermissionRequests = PhonePermissionRequestController()
+  private var polling: Task<Void, Never>?
+  private let monitorSleep: @Sendable (Duration) async throws -> Void
+  private let monitoringEnabled: Bool
+  private var cancelPhoneHoldObservation: (@Sendable () -> Void)?
+  private var observedUSBSerials = Set<String>()
+  private var checkingPhoneHold = false
+  var phoneHeld: Bool { mainDeviceID.map { physicalRouteRegistry.isPhoneHeld(deviceID: $0) } ?? false }
+  var phoneOff: Bool { mainDeviceID.map { physicalRouteRegistry.isPhoneOff(deviceID: $0) } ?? false }
+  private var bridgeChanges: Task<Void, Never>?
+  private var bridgeCallObserver: Task<UUID, Never>?
+  private let localBridge: LocalBridgePool
+  private let physicalRouteRegistry: RelaySessionRegistry
+  private let physicalRouteOwner: @Sendable (URL, String) async throws -> UUID
+  let nativeLAN: NativeLANController
+  private let nativeEnabled: Bool
+  var nativeEndpoint: NativeLANController.Endpoint? { nativeLAN.endpoint }
+  @ProductPublished private(set) var reachabilityMessage: String?
+  private var networkHasSignal = false
+  private var hotspotRoute = PhoneHotspotRoutePolicy()
+  private let hotspotLink: ([String]) -> PhoneHotspotRoutePolicy.LinkSnapshot?
+  private var wakeObserver: NotificationLifecycleObservers?
+  private var monitor: NWPathMonitor?
+  private var stopped = false {
+    didSet { mobileData?.setClipboardReceptionSuspended(stopped) }
+  }
+  var sessionReady: (@MainActor () -> Void)?
+  var onCarrierChange: (@MainActor () -> Void)?
+  var onPhoneHoldChanged: (@MainActor (Bool) -> Void)?
+
+  private var pausedUntil = Date.distantPast
+  private var pauseExpiry: Task<Void, Never>?
+  private var localStatus: ProductStatus?
+  private var localStatusSerial: String?
+  private var deviceSubscription: AnyCancellable?
+  private var pickerRouteSubscription: AnyCancellable?
+  private var pickerPolicySubscription: AnyCancellable?
+  private(set) var paths: PathManager?
+  private var pathObservation: UUID?
+  private var carrierOpenings: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+  var session: RelaySessionContext? { mainDeviceID.flatMap { physicalRouteRegistry.currentSession(deviceID: $0) } }
+  private let diagnostics: ProductDiagnostics
+  private let runner: any CommandRunning
+  private let readDisplayState: (URL, String) async throws -> MirrorDisplayState?
+  private let probeRunner: any CommandRunning
+  private let now: () -> Date
+  private let fileStream: any ADBFileStreaming
+  private let pauseSleep: @Sendable (Duration) async throws -> Void
+  private let permissionUtilityTransport: (any PhoneUtilityRequestTransport)?
+  var onIdentityChange: (() -> Void)?
+  var onCallObservation: ((ProductCallState, Date) -> Void)?
+  var onPlaybackRouteChange: (() -> Void)?
+  weak var mobileData: MobileDataController? {
+    didSet {
+      mobileData?.automaticReadOwner = self
+      mobileData?.setClipboardReceptionSuspended(stopped)
+      mobileData?.onPeerSessionRecovery = { [weak self] in
+        await self?.refreshSession(initiatedByUser: false)
+      }
+      applyCarrierPolicy(preferences.policy)
+    }
+  }
+  private let automaticReadSleep: @MainActor (TimeInterval) async throws -> Void
+  lazy var automaticReads = AutomaticReadCoordinator(isReady: { [weak self] in
+    guard let self else { return false }
+    return activeTransport == .mobileData ? mobileData?.automaticReadsAreReady == true : isConnected && connectivity == .connected
+  }, recover: { [weak self] in
+    guard let self, !stopped, preferences.policy.connectionPermitted else { throw ProductError.notConnected }
+    if activeTransport == .mobileData {
+      guard let mobileData else { throw ProductError.notConnected }
+      try await mobileData.recoverAutomaticReadiness()
+    } else {
+      await refresh(force: true)
+      guard isConnected, connectivity == .connected else { throw ConnectionEngineError.waiting }
+    }
+  }, sleep: automaticReadSleep)
+  func transportDiagnostics() async -> [String: String] {
+    var value = paths?.diagnostics ?? ["route": "disconnected"]
+    value["phoneNetwork"] = status?.network ?? "unknown"
+    value["internetScreenTunnelActive"] = mobileData?.isScreenTunnelActive == true ? "true" : "false"
+    return value
+  }
+  private(set) var mainDeviceID: String?
+  func setMainDevice(_ id: String?) {
+    guard mainDeviceID != id else { return }
+    connectionIntentToken = UUID()
+    connectionIntentTask?.cancel(); connectionIntentTask = nil
+    pendingConnectionDebugEnable = false; userRequestedPhoneResume = false
+    debuggingState = nil; debuggingFailure = nil
+    if let paths, let pathObservation { paths.removeObserver(pathObservation) }
+    mainDeviceID = id
+    hotspotRoute = PhoneHotspotRoutePolicy()
+    if preferences.policy.connectionPermitted { stopped = false }
+    connection.setPhoneHeld(phoneHeld)
+    paths = id.map { physicalRouteRegistry.pathManager(deviceID: $0) }
+    applyCarrierPolicy(preferences.policy)
+    pathObservation = paths?.observe { [weak self] carrier in
+      Task { @MainActor in
+        guard let self else { return }
+        self.publishCurrentPath()
+        self.connection.authenticatedPathChanged()
+        ProductDiagnostics.shared.recordRing(code: 9_340_000 + Int64(carrier.map { $0.kind.rawValue + 1 } ?? 0), .mac)
+        if carrier != nil { self.onCarrierChange?() }
+        await self.refresh(force: true)
+      }
+    }
+    problemAction = nil
+    publishProblem(nil)
+    nativeLAN.configure(deviceID: id, enabled: nativeEnabled && sessionRole == .owner && !stopped && preferences.policy.connectionPermitted &&
+      (preferences.policy.automaticTransport || preferences.policy.connectionMode == .local))
+    connectionIssue = nil
+    wakeAttempt = UUID(); wakeOutcome = nil
+    presentationRefreshPending = true
+    lastPhonePresentation = nil
+    identityEpoch += 1
+    RelayRuntimeMetrics.shared.record("connection.identityChanged")
+    onIdentityChange?()
+    invalidate()
+    publishPhase(!preferences.policy.connectionEnabled ? .disconnected :
+      !preferences.policy.connectionPermitted || Date() < pausedUntil ? .paused : .searching)
+    if phoneHeld { phoneHoldChanged() } else { startPolling() }
+  }
+  private let fileTransferJournal: FileTransferJournal
+  init(connection: ConnectionController, preferences: ProductPreferences,
+       runner: any CommandRunning = LiveCommandRunner(), startMonitoring: Bool = true, sessionRole: PhoneSessionRole = .owner,
+       fileStream: any ADBFileStreaming = ADBFileStream(),
+       fileTransferJournal: FileTransferJournal = .application,
+       probeRunner: (any CommandRunning)? = nil,
+       macControlHandler: (any MacControlRequestHandling)? = nil,
+       monitorSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+       pauseSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+       permissionUtilityTransport: (any PhoneUtilityRequestTransport)? = nil,
+       localBridge: LocalBridgePool = .shared,
+       nativeLAN: NativeLANController? = nil,
+       physicalRouteRegistry: RelaySessionRegistry = .shared,
+       physicalRouteOwner: (@Sendable (URL, String) async throws -> UUID)? = nil,
+       diagnostics: ProductDiagnostics = .shared,
+       automaticReadSleep: @escaping @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+       readDisplayState: @escaping (URL, String) async throws -> MirrorDisplayState? = MirrorScreenPower.read,
+       hotspotLink: @escaping ([String]) -> PhoneHotspotRoutePolicy.LinkSnapshot? = PhoneHotspotRoutePolicy.inspect,
+       now: @escaping () -> Date = Date.init) {
+    self.connection = connection
+    self.monitorSleep = monitorSleep
+    self.monitoringEnabled = startMonitoring && sessionRole == .owner
+    self.localBridge = localBridge
+    self.physicalRouteRegistry = physicalRouteRegistry
+    self.physicalRouteOwner = physicalRouteOwner ?? { try await localBridge.physicalRouteOwner(adbURL: $0, serial: $1) }
+    self.nativeLAN = nativeLAN ?? NativeLANController(control: startMonitoring ? macControlHandler : nil)
+    self.nativeEnabled = startMonitoring || nativeLAN != nil
+    self.diagnostics = diagnostics
+    self.automaticReadSleep = automaticReadSleep
+    self.preferences = preferences
+    self.sessionRole = sessionRole
+    self.runner = runner
+    self.readDisplayState = readDisplayState
+    self.probeRunner = probeRunner ?? runner
+    self.now = now
+    self.hotspotLink = hotspotLink
+    self.fileStream = fileStream
+    self.fileTransferJournal = fileTransferJournal
+    self.pauseSleep = pauseSleep
+    self.permissionUtilityTransport = permissionUtilityTransport
+    pausedUntil = Date(timeIntervalSince1970: preferences.policy.pauseUntilEpochSeconds)
+    schedulePauseExpiry()
+    publishTransport(preferences.policy.connectionMode)
+    connection.onVerifiedUSBRouteLost = { [weak self] deviceID in
+      guard let self, self.sessionRole == .owner, self.mainDeviceID == deviceID else { return }
+      self.nativeLAN.verifiedUSBRouteLost()
+    }
+    connection.onLocalRoutesChanged = { [weak self] in
+      guard let self else { return }
+      let ready = Set(self.connection.devices.filter {
+        $0.isReady && $0.transport == .usb && self.connection.isMainLocalDevice($0)
+      }.map(\.serial))
+      let attached = ready.subtracting(self.observedUSBSerials)
+      self.observedUSBSerials = ready
+      Task { @MainActor [weak self] in
+        if !attached.isEmpty { await self?.recheckPhoneHold(serials: attached.sorted()) }
+        await self?.refresh(force: true)
+      }
+    }
+    connection.hasUsableUSBRoute = { [weak self] in self?.paths?.current?.kind == .usb }
+    deviceSubscription = connection.$devices.sink { [weak self] _ in
+      Task { @MainActor [weak self] in await self?.refresh(force: true) }
+    }
+    pickerPolicySubscription = preferences.$policy.sink { [weak self] policy in
+      guard let self else { return }
+      if !self.preferences.policy.connectionPermitted, policy.connectionPermitted {
+        self.stopped = false
+        self.pausedUntil = .distantPast
+        self.pauseExpiry?.cancel(); self.pauseExpiry = nil
+        Task { @MainActor [weak self] in self?.startPolling() }
+      }
+      self.applyCarrierPolicy(policy)
+      self.updatePhoneFilePickerAvailability(policy: policy)
+      self.nativeLAN.configure(deviceID: self.mainDeviceID, enabled: self.nativeEnabled && self.sessionRole == .owner && !self.stopped &&
+        policy.connectionPermitted && (policy.automaticTransport || policy.connectionMode == .local))
+    }
+    pickerRouteSubscription = connection.objectWillChange.sink { [weak self] in
+      Task { @MainActor [weak self] in self?.updatePhoneFilePickerAvailability(); self?.updateADBFeatureStates() }
+    }
+    bridgeCallObserver = Task { [weak self] in
+      await localBridge.setAuthenticatedPeerCloseObserver { [weak self] notice in
+        await self?.receiveAuthenticatedLocalClose(notice)
+      }
+      return await localBridge.observeCalls { [weak self] observation in
+        await self?.applyLocalCallObservation(observation)
+      }
+    }
+    self.nativeLAN.onAuthenticatedPeerClose = { [weak self] notice in
+      await self?.receiveAuthenticatedLocalClose(notice)
+    }
+    self.nativeLAN.onChange = { [weak self] endpoint in
+      guard let self else { return }
+      self.nativeChanged(endpoint)
+    }
+    self.nativeLAN.onCall = { [weak self] state, date in
+      guard let self, case .nativeLAN = self.screenRoute, self.allows(.calls) else { return }
+      self.onCallObservation?(state, date)
+    }
+    cancelPhoneHoldObservation = physicalRouteRegistry.observePhoneHold { [weak self] device, _ in
+      Task { @MainActor in
+        guard let self, self.mainDeviceID == device else { return }
+        self.phoneHoldChanged()
+      }
+    }
+    guard startMonitoring, sessionRole == .owner else { return }
+    Task { await localBridge.setMacControlHandler(macControlHandler) }
+    let monitor = NWPathMonitor()
+    self.monitor = monitor
+    monitor.pathUpdateHandler = { [weak self] path in Task { @MainActor in
+      self?.networkHasSignal = path.status == .satisfied
+      if self?.isExpensiveNetwork != path.isExpensive { self?.isExpensiveNetwork = path.isExpensive }
+      self?.connection.wirelessNetworkChanged()
+      self?.nativeLAN.networkChanged(available: path.status == .satisfied &&
+        (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)))
+      self?.refreshHotspotRoute()
+      self?.paths?.probeNow()
+      self?.onPlaybackRouteChange?()
+      await self?.refresh()
+    } }
+    monitor.start(queue: DispatchQueue(label: "local.androidrelay.network"))
+    let wakeToken = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
+      object: nil, queue: .main) { [weak self] _ in
+        Task { @MainActor in
+          self?.connection.wirelessNetworkChanged()
+          await self?.connection.refresh()
+          self?.nativeLAN.networkChanged()
+          self?.paths?.probeNow()
+          await self?.refresh(force: true)
+        }
+      }
+    let activeToken = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+      object: nil, queue: .main) { [weak self] _ in
+        Task { @MainActor in self?.nativeLAN.permissionMayHaveChanged() }
+      }
+    wakeObserver = NotificationLifecycleObservers([
+      { NSWorkspace.shared.notificationCenter.removeObserver(wakeToken) },
+      { NotificationCenter.default.removeObserver(activeToken) }
+    ])
+    bridgeChanges = Task { [weak self, localBridge = self.localBridge] in
+      for await serial in await localBridge.changes() {
+        guard let self else { return }
+        if self.connection.devices.contains(where: { $0.serial == serial && self.connection.isMainLocalDevice($0) }) {
+          await self.refresh(watch: true)
+        }
+      }
+    }
+    startPolling()
+  }
+  private func startPolling() {
+    guard monitoringEnabled, polling == nil, !phoneHeld, !stopped, preferences.policy.connectionPermitted else { return }
+    let sleep = monitorSleep
+    polling = Task { [weak self] in
+      while !Task.isCancelled {
+        guard self != nil, self?.phoneHeld == false else { return }
+        if self?.preferences.policy.automaticTransport == true || self?.preferences.policy.connectionMode == .local
+          || self?.mobileData?.pairedLocalOnly == true { await self?.refresh(watch: true) }
+        do { try await sleep(.seconds(self?.isConnected == true ? 30 : 2)) } catch { return }
+      }
+    }
+  }
+  private var heldUSBRecheck: Task<Void, Never>?
+  private func startHeldUSBRecheck() {
+    guard monitoringEnabled, heldUSBRecheck == nil, phoneHeld, !phoneOff, sessionRole == .owner else { return }
+    let sleep = monitorSleep
+    heldUSBRecheck = Task { [weak self] in
+      while !Task.isCancelled {
+        do { try await sleep(.seconds(30)) } catch { return }
+        guard let self else { return }
+        guard phoneHeld, !phoneOff, !stopped, preferences.policy.connectionPermitted else { heldUSBRecheck = nil; return }
+        let serials = connection.devices.filter { $0.isReady && $0.transport == .usb && connection.isMainLocalDevice($0) }.map(\.serial)
+        await recheckPhoneHold(serials: serials)
+      }
+    }
+  }
+  private func phoneHoldChanged() {
+    connection.setPhoneHeld(phoneHeld)
+    onPhoneHoldChanged?(phoneHeld)
+    if phoneHeld {
+      applyCarrierPolicy(preferences.policy)
+      if let device = mainDeviceID,
+         let allowed = physicalRouteRegistry.authenticatedPhoneResumeAllowed(deviceID: device) {
+        resumePermissionByDevice[device] = allowed
+      }
+      polling?.cancel(); polling = nil
+      carrierOpenings.values.forEach { $0.task.cancel() }; carrierOpenings.removeAll()
+      if !stopped { mobileData?.start() }
+      invalidate(); publishPhase(.paused)
+      startHeldUSBRecheck()
+      resumePhoneForPendingUserRequest()
+    } else {
+      heldUSBRecheck?.cancel(); heldUSBRecheck = nil
+      startPolling()
+      Task { @MainActor [weak self] in await self?.refresh(force: true) }
+    }
+  }
+  deinit {
+    connectionIntentTask?.cancel()
+    heldUSBRecheck?.cancel()
+    cancelPhoneHoldObservation?()
+    pauseExpiry?.cancel()
+    polling?.cancel()
+    bridgeChanges?.cancel()
+    if let registration = bridgeCallObserver {
+      let pool = localBridge
+      Task { await pool.removeCallObserver(registration.value) }
+    }
+    carrierOpenings.values.forEach { $0.task.cancel() }
+    monitor?.cancel()
+    let native = nativeLAN
+    Task { @MainActor in native.stop() }
+  }
+  private func applyLocalCallObservation(_ observation: LocalCallObservation) {
+    guard isConnected, allows(.calls), observation.deviceID == mainDeviceID,
+          connection.devices.contains(where: { $0.serial == observation.serial && connection.isMainLocalDevice($0) }) else { return }
+    do {
+      if let state = try observation.accept() { onCallObservation?(state, observation.observedAt) }
+    } catch {
+      RelayRuntimeMetrics.shared.record("bridge.invalidCallObservation")
+    }
+  }
+  @ProductPublished private(set) var isExpensiveNetwork = false
+  var backgroundRefreshInterval: TimeInterval {
+    let power = RelayPowerPolicy(isInteractive: status?.isInteractive, isMetered: status?.isMetered,
+      isCharging: status?.isCharging)
+    return power.localHeartbeat
+  }
+  var isConnected: Bool {
+    preferences.policy.connectionPermitted && phase == .connected && status != nil
+      && status?.deviceID == mainDeviceID
+  }
+  var phoneMediaOwnerKey: String? { allows(.files) ? session?.channel.authenticatedSessionID : nil }
+  var deviceName: String { status?.name ?? connection.selectedDevice?.displayName ?? L10n.render("폰") }
+  var notificationUpdatesPaused: Bool { activeTransport == .mobileData && status?.notificationUpdatesPaused == true }
+  var playbackRoute: ProductScreenRoute? { isConnected ? screenRoute : nil }
+  func allows(_ feature: ProductFeature) -> Bool {
+    guard preferences.policy.connectionPermitted, isConnected, preferences.policy.permits(feature),
+      status?.policy[feature.rawValue] == true
+    else { return false }
+    switch feature {
+    case .messages: return status?.messagesReady == true
+    case .calls: return true
+    case .notifications: return status?.notificationsReady == true
+    default: return true
+    }
+  }
+  private var connectionIntentToken = UUID()
+  private var pendingConnectionDebugEnable = false
+  private var userRequestedPhoneResume = false
+  private var connectionIntentTask: Task<Void, Never>?
+  private var liftingPhoneHold = false
+  private var phoneResumeCandidates: [AndroidDevice] {
+    connection.devices.filter { $0.isReady && ($0.transport == .usb || connection.isMainLocalDevice($0)) }
+      .filter { PairedDevice.isPersistentADBRoute($0.serial) }
+      .sorted { ($0.transport == .usb ? 0 : 1, $0.serial) < ($1.transport == .usb ? 0 : 1, $1.serial) }
+  }
+  var phoneHoldLiftAvailable: Bool {
+    !liftingPhoneHold && mainDeviceID.map { physicalRouteRegistry.hasPairing(deviceID: $0) } == true
+      && (nativeLAN.heldResumeAllowed == true || (connection.tool(.adb).executableURL != nil && !phoneResumeCandidates.isEmpty))
+  }
+  func liftPhoneHold() async {
+    guard phoneHoldLiftAvailable, let device = mainDeviceID else { return }
+    let intent = connectionIntentToken
+    liftingPhoneHold = true
+    defer { liftingPhoneHold = false }
+    var failure: Error = ProductError.notConnected
+    if nativeLAN.heldResumeAllowed == true {
+      do {
+        try await nativeLAN.liftPhoneHold()
+        guard connectionIntentToken == intent, mainDeviceID == device, !Task.isCancelled else { return }
+        publishProblem(nil); await reconnect(); return
+      } catch { failure = error }
+    }
+    guard let adb = connection.tool(.adb).executableURL else { publishProblem(failure.localizedDescription); return }
+    for candidate in phoneResumeCandidates {
+      guard connectionIntentToken == intent, mainDeviceID == device, !Task.isCancelled else { return }
+      do {
+        try await localBridge.liftPhoneHold(adbURL: adb, serial: candidate.serial, deviceID: device)
+        guard connectionIntentToken == intent, mainDeviceID == device, !Task.isCancelled else { return }
+        publishProblem(nil)
+        await reconnect()
+        return
+      } catch { failure = error }
+    }
+    if connectionIntentToken == intent, mainDeviceID == device { publishProblem(failure.localizedDescription) }
+  }
+  func reconnect() async {
+    connectionIntentToken = UUID()
+    connectionIntentTask?.cancel(); connectionIntentTask = nil
+    pendingConnectionDebugEnable = true
+    userRequestedPhoneResume = true
+    await refreshSession(initiatedByUser: true)
+    if phoneHeld { await liftPhoneHold() }
+    sendPendingConnectionDebugEnable()
+  }
+  private func sendPendingConnectionDebugEnable() {
+    guard pendingConnectionDebugEnable, !stopped, preferences.policy.connectionPermitted,
+          let context = session, context.ready, !context.phoneHold, let device = mainDeviceID else { return }
+    pendingConnectionDebugEnable = false
+    userRequestedPhoneResume = false
+    guard context.channel.negotiatedCapabilities.contains(PhoneConnectionDebugging.capability) else { return }
+    let token = connectionIntentToken
+    connectionIntentTask = Task { [weak self] in
+      guard let self, token == connectionIntentToken, !Task.isCancelled else { return }
+      _ = try? await context.request(ProductRequest(action: PhoneConnectionDebugging.action,
+        parameters: PhoneConnectionDebugging.parameters(enabled: true), target: device), timeout: 2)
+      if token == connectionIntentToken { connectionIntentTask = nil }
+    }
+  }
+  private func resumePhoneForPendingUserRequest() {
+    guard userRequestedPhoneResume, !stopped, preferences.policy.connectionPermitted,
+          phoneHeld, !phoneOff, phoneHoldLiftAvailable else { return }
+    Task { [weak self] in
+      guard let self, userRequestedPhoneResume, !stopped else { return }
+      await liftPhoneHold()
+    }
+  }
+  func recoverAfterAuthenticatedPeerClose(isCurrent: @MainActor () -> Bool) async {
+    guard isCurrent() else { return }
+    await refreshSession(initiatedByUser: false)
+  }
+  private func receiveAuthenticatedLocalClose(_ notice: LocalSessionCloseNotice) async {
+    let epoch = generation, device = mainDeviceID, route = screenRoute
+    await recoverAfterAuthenticatedPeerClose {
+      notice.isCurrent() && physicalRouteRegistry.isCurrentAuthority(notice.context)
+        && generation == epoch && mainDeviceID == device && screenRoute == route
+        && device != nil && notice.context.credentials.device.deviceID == device
+    }
+  }
+  func applyHelperReconnect() async throws {
+    guard preferences.isAuthority,preferences.policy.connectionPermitted,!stopped,!phoneHeld,!phoneOff else { throw HelperError.unavailable }
+    await refreshSession(initiatedByUser:false)
+  }
+  func applyHelperConnectionResume() async throws {
+    guard preferences.isAuthority else { throw HelperError.unavailable }
+    pauseExpiry?.cancel();pauseExpiry=nil
+    connectionIntentTask?.cancel();connectionIntentTask=nil
+    pendingConnectionDebugEnable=false;userRequestedPhoneResume=false
+    preferences.setConnection(enabled:true);stopped=false;pausedUntil = .distantPast
+    await refreshSession(initiatedByUser:false)
+  }
+  func helperPeerLiveness() -> HelperPeerLiveness {
+    let live = !(paths?.available.isEmpty ?? true)
+    return HelperPeerLiveness(binding:mainDeviceID ?? "",live:live,intended:!stopped && preferences.policy.connectionPermitted && !phoneHeld && !phoneOff)
+  }
+  func helperBeginConnectionVerification(_ operation: String) {
+    helperEndConnectionVerification(operation)
+    if let paths { helperConnectionVerifications[operation] = HelperConnectionVerification(paths: paths) }
+  }
+  func helperEndConnectionVerification(_ operation: String) {
+    helperConnectionVerifications.removeValue(forKey: operation)?.finish()
+  }
+  private func helperConnectionPolicyMatches(_ expected: SettingBundle) -> Bool {
+    if expected.groupID == "mac.autoReconnect" { return expected.values["value"].bool == connection.autoReconnectEnabled }
+    return (try? preferences.helperBundle("mac.routing")) == expected
+  }
+  func helperConnectionObservation(_ operation: String, expected: SettingBundle) -> HelperRecoveryObservation {
+    guard let verification = helperConnectionVerifications[operation], verification.paths === paths else { return .init(state:.pending) }
+    if let confirmed = verification.confirmed, confirmed.expected == expected,
+       confirmed.revision == preferences.policy.revision, confirmed.carrier == paths?.current?.id,
+       confirmed.generation == generation, helperConnectionPolicyMatches(expected) {
+      if verification.loss.observed { return .init(state:.failed("connectionLost")) }
+      return .init(state:.passed,details:.object(["policyTransitionComplete":.bool(true),"statusAfterCommit":.bool(true)]))
+    }
+    guard verification.resourcesFinished else {
+      if verification.resources == nil {
+        verification.resources = Task { [weak verification, connection] in
+          await connection.helperAwaitPolicyResources()
+          guard !Task.isCancelled else { return }
+          verification?.resourcesFinished = true
+        }
+      }
+      return .init(state:.pending)
+    }
+    guard !connection.helperPolicyTransitionPending else { return .init(state:.pending) }
+    if verification.loss.observed { return .init(state:.failed("connectionLost")) }
+    guard helperConnectionPolicyMatches(expected) else { return .init(state:.pending) }
+    guard verification.request == nil, let session, session.ready, let carrier = paths?.current,
+          let device = mainDeviceID else { return .init(state:.pending) }
+    let epoch = generation, revision = preferences.policy.revision
+    verification.request = Task { [weak self, weak verification] in
+      guard let self, let verification else { return }
+      do {
+        let reply = try await session.request(ProductRequest(action:"status",parameters:MacPeerStatus.parameters(authenticatedV2:true),target:device),timeout:5)
+        let status = try reply.decode(ProductStatus.self)
+        guard !Task.isCancelled, generation == epoch, preferences.policy.revision == revision,
+              helperConnectionVerifications[operation] === verification, self.session === session,
+              paths?.current?.id == carrier.id, status.deviceID == device, session.ready,
+              helperConnectionPolicyMatches(expected), !verification.loss.observed else { return }
+        verification.confirmed = (expected, revision, carrier.id, epoch)
+      } catch {  }
+    }
+    return .init(state:.pending)
+  }
+  func helperDiagnostics() async throws -> HelperJSON { try await diagnostics.helperSnapshot() }
+  func helperScreenProgress() async throws -> ScreenProgressSample? {
+    try JSONDecoder().decode(ScreenProgressExport.self, from: await diagnostics.exportScreenProgress()).main
+  }
+  private func refreshSession(initiatedByUser: Bool) async {
+    if initiatedByUser { preferences.setConnection(enabled: true); stopped = false; pausedUntil = .distantPast }
+    if initiatedByUser, phoneHeld {
+      await connection.refresh()
+      await recheckPhoneHold(serials: phoneResumeCandidates.filter(connection.isMainLocalDevice).map(\.serial), initiatedByUser: true)
+    }
+    guard preferences.policy.connectionPermitted, !stopped else { return }
+    if phoneHeld { mobileData?.start(); return }
+    startPolling()
+    if initiatedByUser { mobileData?.retry() } else { mobileData?.start() }
+    await connection.refresh()
+    await refresh(force: true)
+    sessionReady?()
+  }
+  private func recheckPhoneHold(serials: [String], initiatedByUser: Bool = false) async {
+    guard !checkingPhoneHold, phoneHeld, (!phoneOff || initiatedByUser), sessionRole == .owner,
+          preferences.policy.connectionPermitted, !stopped, let device = mainDeviceID,
+          let serial = serials.first(where: { serial in
+            connection.devices.contains { $0.serial == serial && connection.isMainLocalDevice($0) }
+          }), let adb = connection.tool(.adb).executableURL else { return }
+    checkingPhoneHold = true
+    defer { checkingPhoneHold = false }
+    do {
+      _ = try await localBridge.gatewayConnection(adbURL: adb, serial: serial, timeout: 3, freshBootstrap: true, target: device)
+    } catch {
+      if mainDeviceID == device, !(error is PhoneHoldError) { diagnostics.recordFailure(error) }
+    }
+  }
+  func disconnect() {
+    connectionIntentToken = UUID()
+    let token = connectionIntentToken
+    pendingConnectionDebugEnable = false; userRequestedPhoneResume = false
+    connectionIntentTask?.cancel(); connectionIntentTask = nil
+    let context = session
+    preferences.persistDisconnectIntent()
+    polling?.cancel(); polling = nil
+    stopped = true
+    invalidate()
+    publishPhase(.disconnected)
+    guard let context, context.ready, !context.phoneHold, let device = mainDeviceID,
+          context.channel.negotiatedCapabilities.contains(PhoneConnectionDebugging.capability) else {
+      finishDisconnect(); return
+    }
+    connectionIntentTask = Task { [weak self] in
+      _ = try? await context.request(ProductRequest(action: PhoneConnectionDebugging.action,
+        parameters: PhoneConnectionDebugging.parameters(enabled: false), target: device), timeout: 2)
+      guard let self, token == connectionIntentToken, !Task.isCancelled else { return }
+      connectionIntentTask = nil
+      finishDisconnect()
+    }
+  }
+  private func finishDisconnect() {
+    heldUSBRecheck?.cancel(); heldUSBRecheck = nil
+    pauseExpiry?.cancel(); pauseExpiry = nil
+    mobileData?.stop()
+    nativeLAN.stop()
+    if let mainDeviceID { physicalRouteRegistry.retire(deviceID: mainDeviceID) }
+    preferences.setConnection(enabled: false)
+    stopped = true
+    invalidate()
+    publishPhase(.disconnected)
+  }
+  func pause() {
+    connectionIntentToken = UUID()
+    pendingConnectionDebugEnable = false; userRequestedPhoneResume = false
+    connectionIntentTask?.cancel(); connectionIntentTask = nil
+    polling?.cancel(); polling = nil
+    heldUSBRecheck?.cancel(); heldUSBRecheck = nil
+    carrierOpenings.values.forEach { $0.task.cancel() }; carrierOpenings.removeAll()
+    nativeLAN.stop()
+    if let mainDeviceID { physicalRouteRegistry.retire(deviceID: mainDeviceID) }
+    pausedUntil = now().addingTimeInterval(ConnectionEnginePolicy.Status.pauseSeconds)
+    preferences.setConnection(enabled: true, pausedUntil: pausedUntil.timeIntervalSince1970)
+    paths?.setAllowedKinds([])
+    invalidate()
+    publishPhase(.paused)
+    mobileData?.stop()
+    schedulePauseExpiry()
+  }
+  private func schedulePauseExpiry() {
+    pauseExpiry?.cancel()
+    guard pausedUntil.timeIntervalSince1970 > 0 else { return }
+    let deadline = pausedUntil
+    let pauseSleep = pauseSleep
+    pauseExpiry = Task { [weak self] in
+      while !Task.isCancelled {
+        guard self?.pausedUntil == deadline, let current = self?.now() else { return }
+        let remaining = deadline.timeIntervalSince(current)
+        if remaining > 0 {
+          do { try await pauseSleep(.seconds(min(remaining, 60))) } catch { return }
+          continue
+        }
+        guard let self else { return }
+        self.preferences.reload()
+        guard self.preferences.policy.connectionEnabled,
+          self.preferences.policy.pauseUntilEpochSeconds == deadline.timeIntervalSince1970 else { return }
+        self.preferences.setConnection(enabled: true)
+        self.pausedUntil = .distantPast
+        self.startPolling(); self.mobileData?.start()
+        await self.refresh(force: true)
+        return
+      }
+    }
+  }
+  private func invalidate() {
+    reachabilityMessage = nil
+    automaticReads.reset()
+    generation = UUID()
+    publishStatus(nil)
+    localStatus = nil
+    localStatusSerial = nil
+    publishScreenRoute(nil)
+    if connectivity != .lost { connectivity = .lost }
+  }
+  private var refreshing = false
+  private var refreshPending = false
+  private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
+  private var presentationRefreshPending = true
+  private var lastPhonePresentation: (deviceID: String, revision: Int64)?
+  func refreshPresentation() async {
+    if activeTransport == .mobileData, mobileData?.state.isConnected == true {
+      await mobileData?.refreshPresentation()
+    } else {
+      presentationRefreshPending = true
+      if refreshing { refreshPending = true; return }
+      await refresh(force: true)
+    }
+  }
+  func refresh(watch: Bool = false, force: Bool = false, waitForFreshStatus: Bool = false) async {
+    _ = await refreshStatus(watch: watch, force: force, waitForFreshStatus: waitForFreshStatus)
+  }
+  private func refreshStatus(watch: Bool = false, force: Bool = false, waitForFreshStatus: Bool = false) async -> Bool {
+    guard sessionRole == .owner, !stopped,
+      preferences.policy.connectionPermitted, !phoneHeld, let device = mainDeviceID else { return false }
+    nativeLAN.configure(deviceID: device, enabled: nativeEnabled &&
+      (preferences.policy.automaticTransport || preferences.policy.connectionMode == .local))
+    mobileData?.start()
+    let candidates = connection.devices.filter(connection.isMainLocalDevice)
+    let readyUSB = Set(connection.devices.filter { RelayIdentity.current.allowsSetupTransport($0.transport) && $0.isReady }.map(\.serial))
+    for carrier in paths?.available ?? [] where carrier.kind == .usb && !readyUSB.contains(carrier.serial ?? "") {
+      paths?.down(carrier.id)
+    }
+    for serial in carrierOpenings.keys where !candidates.contains(where: { $0.serial == serial }) {
+      carrierOpenings.removeValue(forKey: serial)?.task.cancel()
+    }
+    if let adb = connection.tool(.adb).executableURL {
+      for candidate in candidates where carrierOpenings[candidate.serial] == nil {
+        let serial = candidate.serial, openingGeneration = generation, openingID = UUID()
+        let opening = Task { [weak self, localBridge] in
+          defer {
+            if self?.carrierOpenings[serial]?.id == openingID { self?.carrierOpenings[serial] = nil }
+          }
+          var attempt = 0
+          while !Task.isCancelled, self?.mainDeviceID == device,
+            self?.preferences.policy.connectionPermitted == true, self?.stopped == false, self?.phoneHeld == false,
+            self?.connection.devices.contains(where: { $0.serial == serial && self?.connection.isMainLocalDevice($0) == true }) == true {
+            do {
+              _ = try await localBridge.gatewayConnection(adbURL: adb, serial: serial, timeout: 2, target: device)
+              self?.publishCurrentPath()
+              return
+            } catch {
+              if let self, self.generation == openingGeneration, self.mainDeviceID == device,
+                self.session?.ready != true,
+                let issue = error as? ConnectionEngineError {
+                self.connectionIssue = issue
+                self.publishProblem(issue.localizedDescription)
+              }
+              if error is PhoneHoldError || ConnectionFailure.classify(error).isPermanent { return }
+              do { try await Task.sleep(for: .seconds(TransportProbeSchedule.delay(afterFailure: attempt))) }
+              catch { return }
+              attempt += 1
+            }
+          }
+        }
+        carrierOpenings[serial] = (openingID, opening)
+      }
+    }
+    publishCurrentPath()
+    if refreshing {
+      if waitForFreshStatus {
+        await withCheckedContinuation { refreshWaiters.append($0) }
+        guard !Task.isCancelled else { return false }
+        return await refreshStatus(force: force, waitForFreshStatus: true)
+      } else { refreshPending = refreshPending || force }
+      return false
+    }
+    guard let session, paths?.current != nil else { return false }
+    let refreshGeneration = generation
+    refreshing = true
+    defer {
+      refreshing = false
+      let waiters = refreshWaiters; refreshWaiters.removeAll()
+      waiters.forEach { $0.resume() }
+      if refreshPending {
+        refreshPending = false
+        Task { [weak self] in await self?.refresh(force: true) }
+      }
+    }
+    let failureContext = RequestFailureContext()
+    do {
+      let reply = try await RequestFailureContext.$current.withValue(failureContext) {
+        try await session.request(ProductRequest(action: "status",
+          parameters: MacPeerStatus.parameters(battery: presentationRefreshPending ? .read() : nil, authenticatedV2:true), target: device))
+      }
+      let response = try reply.decode(ProductStatus.self)
+      guard generation == refreshGeneration, !stopped,
+        preferences.policy.connectionPermitted, !phoneHeld else { return false }
+      guard response.deviceID == mainDeviceID else { throw ProductError.changedDevice }
+      presentationRefreshPending = false
+      if session.ready { observeHelperStatus(response) }
+      localStatus = response; localStatusSerial = paths?.current?.serial
+      publishStatus(response)
+      connection.observePhoneAuthorization(response.phoneAdbPaired, deviceID: response.deviceID)
+      connection.observeLocalEndpoint(response.localADBEndpoint, deviceID: response.deviceID)
+      connection.observeAuthenticatedADBRoute(serial: paths?.current?.serial, deviceID: response.deviceID)
+      if connectionIssue != nil { connectionIssue = nil }
+      publishProblem(nil)
+      publishCurrentPath()
+      sessionReady?()
+      return true
+    } catch {
+      if case ProductError.changedDevice = error { session.close() }
+      else if !(error is CancellationError), mainDeviceID == device {
+        let code = diagnostics.recordFailure(error, connectionStage: .request)
+        diagnostics.recordRing(code: code, .mac)
+        diagnostics.recordRequestFailure(error, action: "status", automatic: true, context: failureContext)
+      }
+      return false
+    }
+  }
+  private func applyCarrierPolicy(_ policy: ProductPolicy) {
+    let kinds: Set<PathManager.Kind> = !policy.connectionPermitted || stopped ? []
+      : hotspotRoute.allowedKinds(automatic: policy.automaticTransport, mobileData: policy.connectionMode == .mobileData)
+        .union(phoneHeld ? [.relayWSS] : [])
+    let suspended = hotspotRoute.onPhoneHotspot && policy.automaticTransport && !phoneHeld
+    if suspended { mobileData?.setInternetConnectionSuspended(true) }
+    paths?.setAllowedKinds(kinds)
+    if !suspended { mobileData?.setInternetConnectionSuspended(false) }
+  }
+  private func refreshHotspotRoute() {
+    let previous = hotspotRoute.onPhoneHotspot
+    hotspotRoute.networkChanged(inspect: hotspotLink)
+    if previous != hotspotRoute.onPhoneHotspot { applyCarrierPolicy(preferences.policy) }
+  }
+  private func publishCurrentPath() {
+    guard preferences.policy.connectionPermitted, !stopped, !phoneHeld else { return }
+    guard let carrier = paths?.current else {
+      let message: String?
+      if connection.devices.contains(where: { $0.transport == .usb && !$0.isReady }) {
+        message = L10n.render("USB 감지됨, 폰 허용 또는 연결 확인 필요")
+      } else if connection.devices.contains(where: { $0.transport == .usb && connection.isMainLocalDevice($0) }) {
+        message = L10n.render("USB 감지됨, 앱 응답 기다리는 중")
+      } else if nativeLAN.hasUnreachableCandidate {
+        message = L10n.render("같은 Wi-Fi에서 폰에 닿지 않음")
+      } else if networkHasSignal {
+        message = L10n.render("네트워크 신호는 있지만 폰에 닿지 않음")
+      } else { message = nil }
+      if reachabilityMessage != message { reachabilityMessage = message }
+      publishScreenRoute(nil)
+      if connectivity != .lost { connectivity = .lost }
+      publishPhase(.reconnecting)
+      return
+    }
+    if reachabilityMessage != nil { reachabilityMessage = nil }
+    switch carrier.kind {
+    case .usb, .wirelessADB:
+      publishTransport(.local)
+      if let serial = carrier.serial {
+        connection.selectProvenLocalRoute(serial: serial)
+        publishScreenRoute(.local(serial: serial))
+      }
+    case .lan: publishTransport(.local); publishScreenRoute(.nativeLAN(routeID: carrier.id))
+    case .relayDirect, .relayWSS: publishTransport(.mobileData); publishScreenRoute(.internet)
+    }
+    if let status, status.deviceID == mainDeviceID {
+      if connectivity != .connected { connectivity = .connected }
+      publishPhase(status.connected ? .connected : .paused)
+    }
+  }
+  func request<T: Decodable & Sendable>(
+    _ action: String, parameters: [String: String] = [:], feature: ProductFeature? = nil,
+    target: String? = nil, as type: T.Type = T.self
+  ) async throws -> T {
+    try await dispatchRequest(action, parameters: parameters, feature: feature, target: target, requestID: nil, as: type)
+  }
+  func request<T: Decodable & Sendable>(_ action: String, parameters: [String: String] = [:],
+    feature: ProductFeature? = nil, target: String? = nil, requestID: String, as type: T.Type = T.self) async throws -> T {
+    guard UUID(uuidString: requestID)?.uuidString.lowercased() == requestID else { throw V2Error.invalid }
+    return try await dispatchRequest(action, parameters: parameters, feature: feature, target: target, requestID: requestID, as: type)
+  }
+  private func dispatchRequest<T: Decodable & Sendable>(_ action: String, parameters: [String: String],
+    feature: ProductFeature?, target: String?, requestID: String?, as type: T.Type) async throws -> T {
+    let automatic = requestID == nil && Self.isAutomaticRead(action)
+    let prefetch = AutomaticReadExecution.prefetch, userInitiated = ContentDownloadExecution.userInitiated
+    let contentAutomatic = prefetch && !userInitiated && AutomaticContentReadIntent.actions.contains(action)
+    let context = RequestFailureContext()
+    var started = false, recorded = false
+    let recordFailure: @MainActor (Error) -> Void = { [self] error in
+      guard started, !recorded, !(error is CancellationError) else { return }
+      recorded = true
+      let code = diagnostics.recordFailure(error, connectionStage: .request)
+      diagnostics.recordRing(code: code, .mac)
+      diagnostics.recordRequestFailure(error, action: action, automatic: automatic, context: context)
+    }
+    let operation: @MainActor () async throws -> T = { [self] in
+      started = true
+      do {
+        let result = try await RequestFailureContext.$current.withValue(context) {
+        try await ContentDownloadExecution.$userInitiated.withValue(userInitiated) {
+          try await AutomaticReadExecution.$prefetch.withValue(prefetch) {
+            try await performRequest(action, parameters: parameters, feature: feature, target: target, requestID: requestID, as: type)
+          }
+        }
+        }
+        complete(action: action)
+        return result
+      } catch {
+        recordFailure(error)
+        throw error
+      }
+    }
+    if automatic, sessionRole == .owner, preferences.policy.connectionPermitted, !stopped, Date() >= pausedUntil,
+       let lane = AutomaticReadCoordinator.lane(for: action) {
+      if activeTransport == .mobileData { try await mobileData?.recoverWaitingAutomaticReadiness() }
+      let token = generation
+      do {
+        return try await automaticReads.read(key: AutomaticReadCoordinator.key(action: action, parameters: parameters,
+          target: target ?? mainDeviceID, type: type), lane: lane,
+          priority: AutomaticReadCoordinator.priority(for: action),
+          scope: token.uuidString + "/" + String(describing: activeTransport) + "/" + preferences.policy.enabled.map(\.rawValue).sorted().joined(separator: ",") + "/contentAutomatic:\(contentAutomatic)",
+          operation: operation)
+      } catch {
+        if token != generation { throw ProductError.changedDevice }
+        recordFailure(error)
+        throw error
+      }
+    }
+    return try await operation()
+  }
+  var notificationRetentionAuthority: NotificationRetentionAuthority? {
+    guard isConnected else { return nil }
+    return notificationRetentionAuthority(status: status)
+  }
+  func notificationRetentionAuthority(status snapshot: ProductStatus?) -> NotificationRetentionAuthority? {
+    .snapshot(snapshot, device: mainDeviceID, generation: generation,
+      connectionPermitted: preferences.policy.connectionPermitted && !stopped,
+      notificationFeaturePermitted: preferences.policy.permits(.notifications))
+  }
+  static func isAutomaticRead(_ action: String) -> Bool { AutomaticReadCoordinator.lane(for: action) != nil }
+  var automaticContentDownloadsAllowed: () -> Bool = { true }
+  private func performRequest<T: Decodable & Sendable>(
+    _ action: String, parameters: [String: String], feature: ProductFeature?,
+    target: String?, requestID: String?, as type: T.Type
+  ) async throws -> T {
+    func notSubmitted(_ error: Error) -> Error {
+      action == "notificationAction" ? ProductRequestNotSubmitted(underlying: error) : error
+    }
+    guard sessionRole == .owner, preferences.policy.connectionPermitted, !stopped, Date() >= pausedUntil, let status,
+      status.connected, status.deviceID == mainDeviceID
+    else { throw notSubmitted(ProductError.notConnected) }
+    let contentReadAutomatic = AutomaticReadExecution.prefetch && !ContentDownloadExecution.userInitiated
+    if contentReadAutomatic, AutomaticContentReadIntent.downloadActions.contains(action),
+      !automaticContentDownloadsAllowed() { throw CancellationError() }
+    let parameters = AutomaticContentReadIntent.parameters(parameters, action: action, automatic: contentReadAutomatic,
+      supported: status.contentSyncPolicy != nil)
+    if let feature, !allows(feature) { throw notSubmitted(ProductError.remote("disabled")) }
+    if let target, target != status.deviceID { throw notSubmitted(ProductError.changedDevice) }
+    if contentReadAutomatic, NotificationUpdatePolicy.blocks(action, paused: notificationUpdatesPaused) {
+      throw notSubmitted(ProductError.remote("notifications_paused_cellular"))
+    }
+    if action == "mediaCommand", !allows(.notifications) { throw ProductError.remote("disabled") }
+    guard let session else { throw notSubmitted(ProductError.notConnected) }
+    let result: ProductReply
+    do {
+      result = try await session.request(ProductRequest(action: action, parameters: parameters,
+        target: status.deviceID, transportRequestID: requestID))
+    } catch {
+      guard mainDeviceID == status.deviceID else { throw ProductError.changedDevice }
+      throw error
+    }
+    try Task.checkCancellation()
+    guard mainDeviceID == status.deviceID else { throw ProductError.changedDevice }
+    if let feature, !preferences.policy.permits(feature) { throw ProductPolicyRevoked() }
+    let decodeGeneration = generation, decodeEpoch = identityEpoch
+    let decoded = try await BackgroundWork.run { try result.decode(type) }
+    try Task.checkCancellation()
+    guard generation == decodeGeneration, identityEpoch == decodeEpoch, mainDeviceID == status.deviceID else { throw ProductError.changedDevice }
+    if let source = result.readEvidence?.observation.sourceEpoch,
+      let current = self.session?.channel.authenticatedPeerHello?.sourceEpoch,
+      source != current { throw ConnectionEngineError.staleObservation }
+    if let feature, !preferences.policy.permits(feature) { throw ProductPolicyRevoked() }
+    return decoded
+  }
+  func streamPreparedFile(_ file: ProductFile, to destination: URL,
+                          feature: ProductFeature, target: String) async throws -> Bool {
+    guard let context = session, !stopped, Date() >= pausedUntil else { throw ProductError.notConnected }
+    guard mainDeviceID == target else { throw ProductError.changedDevice }
+    guard feature == .photos || feature == .files, allows(feature) else { throw ProductError.remote("disabled") }
+    let worker = BulkFileTransferWorker(journal: fileTransferJournal)
+    let result = try await worker.download(file, into: destination.deletingLastPathComponent(), device: target, feature: feature,
+      connect: { id in try context.bulkConnection(id) },
+      publish: { [weak self] partial, _, _ in
+        try await MainActor.run {
+          try Task.checkCancellation()
+          guard let self, self.mainDeviceID == target else { throw ProductError.changedDevice }
+          guard self.allows(feature) else { throw ProductError.remote("disabled") }
+          if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: partial)
+          } else { try FileManager.default.moveItem(at: partial, to: destination) }
+          return destination
+        }
+      })
+    return result != nil
+  }
+
+  @ProductPublished private(set) var wakeOutcome: PhoneWakeOutcome?
+  private var wakeAttempt = UUID()
+
+  @discardableResult func wakeDisplay() async throws -> PhoneWakeOutcome {
+    let attempt = UUID(); wakeAttempt = attempt; wakeOutcome = nil
+    do {
+      let outcome = try await requestDisplayWake()
+      guard wakeAttempt == attempt else { throw ProductError.changedDevice }
+      wakeOutcome = outcome
+      return outcome
+    } catch {
+      if wakeAttempt == attempt { wakeOutcome = .failed(.classify(error)) }
+      throw error
+    }
+  }
+
+  private func requestDisplayWake() async throws -> PhoneWakeOutcome {
+    guard allows(.screen), let target = status?.deviceID else { throw ProductError.notConnected }
+    if session?.channel.negotiatedCapabilities.contains("helperGatewayV2") == true {
+      let result: GatewayUtilityResult = try await request(GatewayUtility.wake.rawValue, feature: .screen, target: target)
+      guard mainDeviceID == target, allows(.screen) else { throw ProductError.changedDevice }
+      return result.state == .on ? .confirmed : (result.requested ? .requested : .failed(.unavailable))
+    }
+    if activeTransport == .mobileData {
+      guard let mobileData else { throw ProductError.notConnected }
+      let token = generation
+      let outcome = try await mobileData.wakeDisplay(deviceID: target)
+      guard token == generation, mainDeviceID == target, status?.deviceID == target,
+            allows(.screen) else { throw ProductError.changedDevice }
+      return outcome
+    }
+    guard let snapshot = connection.adbSnapshot,
+      localStatus?.deviceID == target, localStatusSerial == snapshot.device.serial
+    else { throw ProductError.changedDevice }
+    let token = generation
+    let adb = ADBClient(executableURL: snapshot.executableURL, runner: runner)
+    let identity: ProductStatus = try await adb.product(
+      ProductRequest(action: "status", target: target), serial: snapshot.device.serial)
+    try Task.checkCancellation()
+    guard token == generation, identity.deviceID == target, status?.deviceID == target,
+      mainDeviceID == target, activeTransport == .local, allows(.screen),
+      identity.policy["screen"] == true,
+      connection.adbSnapshot?.device.serial == snapshot.device.serial
+    else { throw ProductError.changedDevice }
+    try await adb.wakeDisplay(serial: snapshot.device.serial)
+    try Task.checkCancellation()
+    guard token == generation, mainDeviceID == target, status?.deviceID == target,
+          activeTransport == .local, allows(.screen),
+          connection.adbSnapshot?.device.serial == snapshot.device.serial else { throw ProductError.changedDevice }
+    let observed = try? await readDisplayState(snapshot.executableURL, snapshot.device.serial)
+    try Task.checkCancellation()
+    guard token == generation, mainDeviceID == target, status?.deviceID == target,
+          activeTransport == .local, allows(.screen),
+          connection.adbSnapshot?.device.serial == snapshot.device.serial else { throw ProductError.changedDevice }
+    return observed == .on ? .confirmed : .requested
+  }
+
+  func chooseFileOnPhone() async -> PhoneFilePickerResult {
+    updatePhoneFilePickerAvailability()
+    guard phoneFilePickerAvailability.isAvailable, let target = mainDeviceID, status?.deviceID == target else { return .localConnectionRequired }
+    if case .nativeLAN = screenRoute {
+      do {
+        let result: GatewayUtilityResult = try await request(GatewayUtility.filePicker.rawValue, feature: .files, target: target)
+        guard mainDeviceID == target, status?.deviceID == target else { return .changedDevice }
+        return result.requested ? .opened : .failed
+      } catch {
+        if Task.isCancelled || mainDeviceID != target { return .changedDevice }
+        return .failed
+      }
+    }
+    if activeTransport == .mobileData {
+      guard let utility = permissionUtilityTransport ?? mobileData,
+        utility.supportsGatewayUtilities, status?.phoneAdbPaired == true,
+        sessionRole == .owner, allows(.files) else { return .failed }
+      let token = generation
+      do {
+        try Task.checkCancellation()
+        let result = try await utility.requestGatewayUtility(.filePicker, deviceID: target)
+        try Task.checkCancellation()
+        guard token == generation, mainDeviceID == target, status?.deviceID == target,
+          sessionRole == .owner, allows(.files),
+          status?.phoneAdbPaired == true, utility.supportsGatewayUtilities else { return .changedDevice }
+        return result.requested ? .opened : .failed
+      } catch {
+        if Task.isCancelled || token != generation || mainDeviceID != target {
+          return .changedDevice
+        }
+        if case ProductError.changedDevice = error { return .changedDevice }
+        return .failed
+      }
+    }
+    guard let snapshot = connection.adbSnapshot else { return .localConnectionRequired }
+    let token = generation
+    do {
+      let adb = ADBClient(executableURL: snapshot.executableURL, runner: runner)
+      let identity: ProductStatus = try await adb.product(ProductRequest(action: "status", target: target), serial: snapshot.device.serial)
+      guard !Task.isCancelled, token == generation, identity.deviceID == target,
+        mainDeviceID == target, status?.deviceID == target, activeTransport == .local,
+        connection.adbSnapshot?.device.serial == snapshot.device.serial else { return .changedDevice }
+      if identity.policy["files"] != true {
+        localStatus = identity; publishStatus(identity)
+        return .failed
+      }
+      guard allows(.files) else { return .failed }
+      let output = try await adb.requestOutboundFileSelection(serial: snapshot.device.serial)
+      guard !Task.isCancelled, token == generation, mainDeviceID == target, activeTransport == .local,
+        allows(.files), connection.adbSnapshot?.device.serial == snapshot.device.serial else { return .changedDevice }
+      return output.contains("Error:") ? .failed : .opened
+    } catch { return .failed }
+  }
+
+  private func updatePhoneFilePickerAvailability(policy: ProductPolicy? = nil) {
+    updateADBFeatureStates(policy: policy)
+    let policy = policy ?? preferences.policy
+    let next: PhoneFilePickerAvailability
+    if sessionRole != .owner || !policy.connectionPermitted || phase != .connected || status == nil || status?.deviceID != mainDeviceID {
+      next = .unavailable(.notConnected)
+    } else if !policy.permits(.files) || status?.policy["files"] != true {
+      next = .unavailable(.filesDisabled)
+    } else if case .nativeLAN(let route) = screenRoute {
+      next = nativeEndpoint?.routeID == route && nativeEndpoint?.status.phoneAdbPaired == true ? .available : .unavailable(.unverifiedLocalRoute)
+    } else if activeTransport == .mobileData {
+      let utility = permissionUtilityTransport ?? mobileData
+      next = utility?.supportsGatewayUtilities == true && status?.phoneAdbPaired == true
+        ? .available : .unavailable(.gatewayUnavailable)
+    } else if let snapshot = connection.adbSnapshot, localStatus?.deviceID == mainDeviceID,
+      localStatusSerial == snapshot.device.serial, connection.isMainLocalDevice(snapshot.device) {
+      next = .available
+    } else {
+      next = .unavailable(.unverifiedLocalRoute)
+    }
+    if phoneFilePickerAvailability != next { phoneFilePickerAvailability = next }
+  }
+
+  func adbAvailability(for feature: ADBDependentFeature, policy: ProductPolicy? = nil) -> ADBFeatureAvailability {
+    let policy = policy ?? preferences.policy
+    let required: ProductFeature = feature == .backgroundClipboard ? .clipboard : .screen
+    let saved = mainDeviceID.flatMap { connection.adbRecovery.record(deviceID: $0) }
+    let conflict: Bool
+    if case .serverConflict = connection.adbServerFailure { conflict = true } else { conflict = false }
+    return .evaluate(feature: feature, connected: isConnected, enabled: policy.permits(required) && status?.policy[required.rawValue] == true,
+      macRoute: !connection.devicesAreStale && connection.adbSnapshot != nil, phoneReady: status?.phoneAdbReady == true,
+      trusted: saved?.macKeyTrusted == true,
+      wirelessEnabled: status?.wirelessDebuggingEnabled, serverConflict: conflict,
+      usbMissing: connection.usbUnavailableToADB, canRequestEnable: status?.phoneAdbCanUserEnable == true)
+  }
+  private func updateADBFeatureStates(policy: ProductPolicy? = nil) {
+    let next = Dictionary(uniqueKeysWithValues: ADBDependentFeature.allCases.map { ($0, adbAvailability(for: $0, policy: policy)) })
+    if adbFeatureStates != next { adbFeatureStates = next }
+  }
+  var canEnablePhoneFeaturesForSetup: Bool {
+    sessionRole == .owner && isConnected && status?.phoneFeatureEnableSupported == true
+  }
+
+  func requestPhoneFeaturesEnable(deviceID: String, authorized: @MainActor () -> Bool) async throws -> Set<ProductFeature> {
+    let epoch = generation
+    var failed: Set<ProductFeature> = []
+    for feature in ProductFeature.allCases {
+      guard authorized(), generation == epoch else { throw ProductError.changedDevice }
+      do { try await writePhoneFeatureEnable(feature, deviceID: deviceID) }
+      catch { failed.insert(feature) }
+    }
+    guard authorized(), generation == epoch else { throw ProductError.changedDevice }
+    try await refreshPhoneFeaturesForSetup(deviceID: deviceID, failedFeatures: failed)
+    return failed
+  }
+
+  func refreshPhoneFeaturesForSetup(deviceID: String, failedFeatures: Set<ProductFeature> = []) async throws {
+    let epoch = generation
+    guard mainDeviceID == deviceID, isConnected else { throw ProductError.changedDevice }
+    let fresh = await refreshStatus(force: true, waitForFreshStatus: true)
+    try Task.checkCancellation()
+    guard generation == epoch, mainDeviceID == deviceID, isConnected else { throw ProductError.changedDevice }
+    guard fresh else { throw PhoneFeatureSetupError.statusUnavailable(failedFeatures: failedFeatures) }
+  }
+
+  @discardableResult func requestPhoneFeatureEnable(_ feature: ProductFeature, deviceID: String) async throws -> PhoneFeatureEnableReceipt {
+    let epoch = generation
+    let reply = try await writePhoneFeatureEnable(feature, deviceID: deviceID)
+    try await refreshPhoneFeaturesForSetup(deviceID: deviceID)
+    try Task.checkCancellation()
+    guard generation == epoch, mainDeviceID == deviceID, isConnected else { throw ProductError.changedDevice }
+    return reply
+  }
+  @discardableResult private func writePhoneFeatureEnable(_ feature: ProductFeature, deviceID: String) async throws -> PhoneFeatureEnableReceipt {
+    guard mainDeviceID == deviceID, status?.deviceID == deviceID, isConnected else { throw ProductError.changedDevice }
+    guard canEnablePhoneFeaturesForSetup else { throw V2Error.updatePhone }
+    guard preferences.policy.permits(feature) else { throw ProductError.remote("disabled") }
+    let epoch = generation
+    let reply: PhoneFeatureEnableReceipt = try await request("phoneFeatureEnable",
+      parameters: ["feature": feature.rawValue, "userInitiated": "true"], target: deviceID,
+      requestID: UUID().uuidString.lowercased())
+    guard generation == epoch, mainDeviceID == deviceID, isConnected else { throw ProductError.changedDevice }
+    guard preferences.policy.permits(feature) else { throw ProductPolicyRevoked() }
+    guard reply.feature == feature else { throw ProductError.invalidFile }
+    guard reply.enabled else { throw ProductError.remote("permission") }
+    return reply
+  }
+
+  var helperStatusReceived: ((String,String) -> Void)?
+  private func observeHelperStatus(_ status:ProductStatus) {
+    guard status.deviceID==mainDeviceID,let installation=status.helperInstallationID else { return }
+    helperStatusReceived?(installation,status.deviceID)
+  }
+  var helperAvailable: Bool { session?.ready == true && session?.channel.negotiatedCapabilities.contains(HelperWire.capability) == true }
+  var helperMinor:Int { session?.channel.negotiatedCapabilities.contains(HelperWire.judgeCapability)==true ? 3 : (session?.channel.negotiatedCapabilities.contains(HelperWire.authorityCapability)==true ? 2 : (session?.channel.negotiatedCapabilities.contains(HelperWire.minorCapability)==true ? 1 : 0)) }
+  func helperRequest(_ request: HelperWireRequest) async throws -> HelperWireReply {
+    guard helperAvailable, let session, let device=mainDeviceID else { throw HelperError.unavailable }
+    let result=try await session.request(ProductRequest(action:HelperWire.action(request.value["kind"].string ?? ""),parameters:["payload":try request.value.text()],target:device),timeout:HelperWire.productRequestTimeout)
+    guard mainDeviceID==device else { throw HelperError.wrongPeer };return try result.decode(HelperWireReply.self)
+  }
+  func helperKeyOffer(_ payload:String,target:String) async throws -> ProductReply {
+    guard helperAvailable,let session,session.ready,mainDeviceID==target,
+          session.channel.negotiatedCapabilities.contains("helperSyncV1") else { throw HelperError.unavailable }
+    let reply=try await session.request(ProductRequest(action:"helperKeyOffer",parameters:["payload":payload],target:target),timeout:5)
+    guard session.ready,mainDeviceID==target else { throw HelperError.wrongPeer }
+    return reply
+  }
+  func helperTelemetryChanged() async {
+    guard let session,session.ready,let device=mainDeviceID else { return }
+    if let reply=try? await session.request(ProductRequest(action:"status",parameters:MacPeerStatus.parameters(authenticatedV2:true),target:device),timeout:5),
+       session.ready,let status=try? reply.decode(ProductStatus.self) { observeHelperStatus(status) }
+  }
+  var supportsFullDebuggingControl: Bool {
+    session?.channel.negotiatedCapabilities.contains(PhoneConnectionDebugging.capability) == true
+  }
+  private var debuggingADBRoute: ADBConnectionSnapshot? {
+    guard isConnected, let device = connection.devices.filter({ $0.isReady && connection.isMainLocalDevice($0) })
+      .sorted(by: { ($0.transport == .usb ? 0 : 1) < ($1.transport == .usb ? 0 : 1) }).first else { return nil }
+    return connection.pairingSnapshot(serial: device.serial)
+  }
+  var canControlWirelessDebugging: Bool {
+    sessionRole == .owner && isConnected && (supportsFullDebuggingControl || debuggingADBRoute != nil ||
+      (status?.phoneAdbCanUserEnable == true && status?.phoneAdbPaired == true && allows(.screen)))
+  }
+  private func readPhoneDebugging(device: String) async throws -> PhoneConnectionDebugging.State {
+    guard isConnected, mainDeviceID == device else { throw ProductError.notConnected }
+    if supportsFullDebuggingControl, let context = session {
+      return try await context.request(ProductRequest(action: PhoneConnectionDebugging.stateAction, target: device), timeout: 2)
+        .decode(PhoneConnectionDebugging.State.self)
+    }
+    if let route = debuggingADBRoute {
+      let result = try await runner.run(executableURL: route.executableURL, arguments: ["-s", route.device.serial, "shell",
+        "settings get global adb_enabled; settings get global adb_wifi_enabled"])
+      guard result.exitCode == 0 else { throw ProductError.notConnected }
+      return try PhoneConnectionDebugging.State.adbOutput(result.standardOutput)
+    }
+    return .init(usbEnabled: nil, wirelessEnabled: status?.wirelessDebuggingEnabled,
+      settingsPermission: status?.phoneAdbCanUserEnable)
+  }
+  func refreshPhoneDebugging() async {
+    guard !debuggingBusy, let device = mainDeviceID, isConnected else { return }
+    let epoch = identityEpoch
+    if let value = try? await readPhoneDebugging(device: device), identityEpoch == epoch, mainDeviceID == device {
+      debuggingState = value
+    }
+  }
+  func setPhoneDebugging(_ enabled: Bool, scope: PhoneConnectionDebugging.Scope) async {
+    guard sessionRole == .owner, !debuggingBusy, let device = mainDeviceID, isConnected else { return }
+    debuggingBusy = true; debuggingFailure = nil
+    let intent = connectionIntentToken, epoch = identityEpoch
+    defer { debuggingBusy = false }
+    func current() throws {
+      guard !Task.isCancelled, mainDeviceID == device, identityEpoch == epoch, connectionIntentToken == intent,
+        !stopped, preferences.policy.connectionPermitted else { throw CancellationError() }
+    }
+    do {
+      try current()
+      if supportsFullDebuggingControl, let context = session {
+        _ = try await context.request(ProductRequest(action: PhoneConnectionDebugging.action,
+          parameters: PhoneConnectionDebugging.parameters(enabled: enabled, scope: scope), target: device), timeout: 2)
+      } else {
+        guard scope == .wireless else { throw ConnectionEngineError.phoneUpdateRequired }
+        if let route = debuggingADBRoute {
+          let result = try await runner.run(executableURL: route.executableURL,
+            arguments: ["-s", route.device.serial, "shell", "settings", "put", "global", "adb_wifi_enabled", enabled ? "1" : "0"])
+          guard result.exitCode == 0 else { throw ProductError.notConnected }
+        } else if enabled {
+          let reply: PhoneADBUserEnable.Reply = try await request(PhoneADBUserEnable.action,
+            parameters: PhoneADBUserEnable.parameters(for: .mirroring), feature: .screen, target: device)
+          guard reply.wirelessEnabled else { throw PhoneADBUserEnable.Failure.blocked(reply.reason ?? "unavailable") }
+        } else { throw ConnectionEngineError.phoneUpdateRequired }
+      }
+      try current()
+      let deadline = ContinuousClock.now + .seconds(6)
+      repeat {
+        try current()
+        if let value = try? await readPhoneDebugging(device: device) {
+          try current(); debuggingState = value
+          if value.matches(enabled, scope: scope) { connection.wirelessServicesChanged(); return }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+      } while ContinuousClock.now < deadline
+      throw ProductError.remote("unavailable")
+    } catch is CancellationError { }
+    catch {
+      if identityEpoch == epoch, connectionIntentToken == intent {
+        debuggingFailure = scope == .all && !supportsFullDebuggingControl
+          ? L10n.render("폰 앱 업데이트가 필요해요") : L10n.render("디버깅 변경을 확인하지 못했어요. 다시 시도해 주세요.")
+      }
+    }
+  }
+
+  func wirelessAdbRestoreConsent(deviceID: String) async throws -> PhoneWirelessAdbRestoreConsent.State {
+    try await wirelessAdbRestoreConsent(deviceID: deviceID, allowed: nil)
+  }
+  func setWirelessAdbRestoreConsent(_ allowed: Bool, deviceID: String) async throws -> PhoneWirelessAdbRestoreConsent.State {
+    try await wirelessAdbRestoreConsent(deviceID: deviceID, allowed: allowed)
+  }
+  private func wirelessAdbRestoreConsent(deviceID: String, allowed: Bool?) async throws -> PhoneWirelessAdbRestoreConsent.State {
+    guard mainDeviceID == deviceID, isConnected, sessionRole == .owner, let currentSession = session else { throw ProductError.changedDevice }
+    let token = generation, pairing = currentSession.credentials.pairingID
+    let reply: PhoneWirelessAdbRestoreConsent.State = try await request(
+      allowed == nil ? PhoneWirelessAdbRestoreConsent.stateAction : PhoneWirelessAdbRestoreConsent.setAction,
+      parameters: allowed.map { PhoneWirelessAdbRestoreConsent.parameters(allowed: $0) } ?? [:], target: deviceID)
+    guard generation == token, mainDeviceID == deviceID, isConnected, session === currentSession else { throw ProductError.changedDevice }
+    guard reply.pairingID == pairing, allowed == nil || reply.allowed == allowed else { throw ProductError.invalidFile }
+    return reply
+  }
+
+  func requestADBForScreenCover(deviceID: String) async throws {
+    try await requestADB(for: .screenCover, deviceID: deviceID)
+  }
+  func requestADBForMirroring(deviceID: String) async throws {
+    let epoch = generation
+    mirrorADBEnableFailure = nil
+    let enabling = mirrorADBAvailability == .unavailable(.wirelessDebuggingOff, .requestEnable)
+    do {
+      try await requestADB(for: .mirroring, deviceID: deviceID)
+      if enabling {
+        _ = await ADBRouteReadinessWaiter.wait($adbFeatureStates.map { $0[.legacyMirroring] == .available }.eraseToAnyPublisher())
+        try Task.checkCancellation()
+        guard generation == epoch, mainDeviceID == deviceID, isConnected else { throw ProductError.changedDevice }
+      }
+    }
+    catch {
+      if generation == epoch, mainDeviceID == deviceID {
+        mirrorADBEnableFailure = (error as? PhoneADBUserEnable.Failure)?.knownReason ?? .unavailable
+      }
+      throw error
+    }
+  }
+  private func requestADB(for feature: PhoneADBUserEnable.Feature, deviceID: String) async throws {
+    guard mainDeviceID == deviceID, status?.deviceID == deviceID, isConnected,
+          sessionRole == .owner, allows(.screen) else { throw ProductError.changedDevice }
+    guard adbAvailability(for: feature == .mirroring ? .legacyMirroring : .screenCover) == .unavailable(.wirelessDebuggingOff, .requestEnable) else { return }
+    let token = generation
+    let reply: PhoneADBUserEnable.Reply = try await request(PhoneADBUserEnable.action,
+      parameters: PhoneADBUserEnable.parameters(for: feature), feature: .screen, target: deviceID)
+    guard generation == token, mainDeviceID == deviceID, isConnected else { throw ProductError.changedDevice }
+    guard reply.wirelessEnabled else { throw PhoneADBUserEnable.Failure.blocked(reply.reason ?? "unavailable") }
+    connection.wirelessServicesChanged()
+    await refresh(force: true)
+  }
+
+  func openPhonePermissionSettings(_ permission: PhonePermission) async -> PermissionRepairResult {
+    let token = generation
+    _ = await requestPhonePermission(permission.requestCategory)
+    return token == generation ? .phoneSteps(permission) : .changedDevice
+  }
+  func permissionRequestSelectionLease(_ owner: PermissionRequestOwner) -> PermissionRequestInbox.LocalLease? {
+    guard owner.deviceID == mainDeviceID, isConnected, sessionRole == .owner else { return nil }
+    let epoch = generation
+    return { [weak self] in
+      guard let self else { return false }
+      return self.generation == epoch && self.mainDeviceID == owner.deviceID && self.isConnected
+        && !self.stopped && self.preferences.policy.connectionPermitted
+    }
+  }
+  @discardableResult func requestPhonePermission(_ category: PermissionRequestCategory) async -> PermissionRequestSnapshot? {
+    guard category.isPhone else { return nil }
+    phonePermissionRequests.cancel()
+    let intent = phonePermissionRequests.intent
+    let token = generation, target = mainDeviceID ?? ""
+    do {
+      guard sessionRole == .owner, isConnected, status?.deviceID == target, !target.isEmpty,
+            preferences.policy.connectionPermitted, !stopped else { throw ProductError.notConnected }
+      guard let context = session else { throw ProductError.notConnected }
+      let transport = try context.permissionRequestTransport()
+      guard intent == phonePermissionRequests.intent, token == generation, target == mainDeviceID, transport.owner.deviceID == target,
+            !Task.isCancelled else { throw ProductError.changedDevice }
+      return await phonePermissionRequests.request(category, transport: transport) { [weak self] in
+        guard let self else { return false }
+        return self.generation == token && self.mainDeviceID == target
+          && self.isConnected && !self.stopped && self.preferences.policy.connectionPermitted
+      }
+    } catch {
+      guard intent == phonePermissionRequests.intent, token == generation else { return nil }
+      let result: PermissionRequestStatus = switch error {
+      case V2Error.capabilityRequired, V2Error.updatePhone: .unsupported
+      default: .cancelled
+      }
+      phonePermissionRequests.unavailable(category, deviceID: target, status: result)
+      return phonePermissionRequests.current?.snapshot
+    }
+  }
+
+  func report(_ error: Error) {
+    if !(error is CancellationError) {
+      if let issue = error as? ConnectionEngineError { connectionIssue = issue }
+      publishProblem(human(error))
+      diagnostics.recordFailure(error, connectionStage: .request)
+    }
+  }
+  func complete(action: String) {
+    guard problemAction == action else { return }
+    problemAction = nil
+    publishProblem(nil)
+  }
+  func acknowledgeProblem() {
+    guard isConnected else { return }
+    problemAction = nil
+    publishProblem(nil)
+  }
+  func report(_ error: Error, action: String) {
+    if !(error is CancellationError) {
+      if let issue = error as? ConnectionEngineError { connectionIssue = issue }
+      if action != "status" { problemAction = action; problem = human(error) }
+      else { publishProblem(human(error)) }
+      diagnostics.recordFailure(error, connectionStage: .request)
+    }
+  }
+  func applyMobileStatus(_ next: ProductStatus?) {
+    guard next == nil || (!stopped && next?.deviceID == mainDeviceID) else { return }
+    if let next {
+      publishStatus(next)
+      if next.connected {
+        connectionIssue = nil
+        publishProblem(nil)
+      }
+    }
+    publishCurrentPath()
+  }
+  func prepareLocalScreen(options: ScrcpyOptions, failure: @escaping @MainActor () -> Void) async throws
+    -> (ScreenStreamSession, ScreenStreamSession.Launch) {
+    guard allows(.screen), let device = mainDeviceID else { throw GatewayError.closed }
+    guard let context = session else { throw GatewayError.closed }
+    let gateway = try context.gatewayConnection()
+    let session = ScreenStreamSession(gateway: gateway, initialDisplayState: { [weak self] in
+      if let interactive = self?.status?.isInteractive {
+        return interactive ? .on : .off
+      }
+      let result: GatewayUtilityResult? = try await self?.request(GatewayUtility.displayState.rawValue, feature: .screen, target: device)
+      return result?.state
+    }, onFailure: failure)
+    session.restoreHelper = { [weak self] in
+      try await self?.mobileData?.restoreScreenHelper(deviceID: device) ?? false
+    }
+    let clipboardEpoch = identityEpoch
+    session.writeLargeClipboard = { [weak self] text in
+      guard let self, self.mainDeviceID == device, self.identityEpoch == clipboardEpoch else { throw ProductError.changedDevice }
+      let result = try await ClipboardTextDelivery.send(text, revision: Int64(max(0, NSPasteboard.relay.changeCount)),
+        observedAt: Date(), service: self, device: device)
+      guard result.confirmedApplied else { throw GatewayError.rejected(result.phoneRejectionReason ?? .unavailable) }
+    }
+    session.onControlFailure = { [weak self] error in self?.report(error, action: "clipboardSet") }
+
+    do {
+      let launch = try await session.startGateway(options: options)
+      return (session, launch)
+    } catch { session.stop(); throw error }
+  }
+  private func nativeChanged(_ endpoint: NativeLANController.Endpoint?) {
+    nativePhoneResumeAllowed = nativeLAN.heldResumeAllowed
+    if let device = mainDeviceID, let allowed = nativePhoneResumeAllowed { resumePermissionByDevice[device] = allowed }
+    if let endpoint, endpoint.deviceID == mainDeviceID {
+      if endpoint.session.context.ready { observeHelperStatus(endpoint.status) }
+      publishStatus(endpoint.status)
+    }
+    publishCurrentPath()
+    resumePhoneForPendingUserRequest()
+    sendPendingConnectionDebugEnable()
+  }
+  private func publishStatus(_ value: ProductStatus?) {
+    AutomaticReadExecution.publish { publishStatusOutsideRequest(value) }
+  }
+  private func publishStatusOutsideRequest(_ value: ProductStatus?) {
+    guard !stopped || value == nil else { return }
+    if let value, value.deviceID == mainDeviceID {
+      hotspotRoute.observe(value.phoneHotspotAddresses, inspect: hotspotLink)
+      applyCarrierPolicy(preferences.policy)
+      resumePermissionByDevice[value.deviceID] = value.allowMacResume
+      debuggingState = .init(usbEnabled: value.usbDebuggingEnabled ?? debuggingState?.usbEnabled,
+        wirelessEnabled: value.wirelessDebuggingEnabled, settingsPermission: value.phoneAdbCanUserEnable)
+      nativeLAN.observePhoneAddresses(value.localAppEndpoints, deviceID: value.deviceID)
+      nativeLAN.observePhoneVersion(value.appVersionCode, deviceID: value.deviceID)
+    }
+    if let value, let revision = value.presentationRevision {
+      let previous = lastPhonePresentation
+      lastPhonePresentation = (value.deviceID, revision)
+      if let previous, previous.deviceID == value.deviceID, previous.revision != revision {
+        Task { [weak self] in await self?.refreshPresentation() }
+      }
+    }
+    if status != value {
+      status = value
+      updatePhoneFilePickerAvailability()
+      automaticReads.readinessChanged()
+    }
+    sendPendingConnectionDebugEnable()
+  }
+  private func publishPhase(_ value: ConnectionPhase) {
+    if phase != value {
+      phase = value
+      automaticReads.readinessChanged()
+      updatePhoneFilePickerAvailability()
+    }
+  }
+  private func publishTransport(_ value: ProductConnectionMode) {
+    if activeTransport != value {
+      activeTransport = value
+      automaticReads.readinessChanged()
+      updatePhoneFilePickerAvailability()
+    }
+  }
+  private func publishScreenRoute(_ value: ProductScreenRoute?) { if screenRoute != value { screenRoute = value } }
+  private func publishProblem(_ value: String?) {
+    guard problemAction == nil else { return }
+    if problem != value { problem = value }
+  }
+  private func human(_ error: Error) -> String {
+    if let known = error as? ConnectionEngineError { return known.localizedDescription }
+    if let known = error as? ProductError { return known.localizedDescription }
+    return L10n.render("폰에 연결하지 못했어요. 연결이나 권한이 바뀌었어요. 폰에서 앱을 연 뒤 다시 연결해 주세요.")
+  }
+}
+
+@MainActor protocol ProductObservable: ObservableObject where ObjectWillChangePublisher == ObservableObjectPublisher {
+  var uiPublication: ProductUIPublication { get }
+}
+
+@MainActor final class ProductUIPublication {
+  private var pending: Task<Void, Never>?
+  func schedule(_ publisher: ObservableObjectPublisher) {
+    guard pending == nil else { return }
+    pending = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+      guard let self else { return }
+      pending = nil
+      publisher.send()
+    }
+  }
+}
+
+@propertyWrapper @MainActor struct ProductPublished<Value: Equatable> {
+  private var value: Value
+  private let subject: CurrentValueSubject<Value, Never>
+  init(wrappedValue: Value) { value = wrappedValue; subject = .init(wrappedValue) }
+  var wrappedValue: Value {
+    get { value }
+    set { value = newValue }
+  }
+  var projectedValue: AnyPublisher<Value, Never> { subject.eraseToAnyPublisher() }
+  static subscript<Owner: ProductObservable>(
+    _enclosingInstance owner: Owner,
+    wrapped wrappedKeyPath: ReferenceWritableKeyPath<Owner, Value>,
+    storage storageKeyPath: ReferenceWritableKeyPath<Owner, Self>
+  ) -> Value {
+    get { owner[keyPath: storageKeyPath].value }
+    set {
+      guard owner[keyPath: storageKeyPath].value != newValue else { return }
+      owner.uiPublication.schedule(owner.objectWillChange)
+      owner[keyPath: storageKeyPath].subject.send(newValue)
+      owner[keyPath: storageKeyPath].value = newValue
+    }
+  }
+}

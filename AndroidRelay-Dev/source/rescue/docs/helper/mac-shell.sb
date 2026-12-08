@@ -1,0 +1,233 @@
+(version 1)
+
+; Doppel AI helper Mac shell. Parameters are supplied only by the app.
+(define home (param "HOME"))
+(define work-dir (param "WORK_DIR"))
+(define app-bundle (param "APP_BUNDLE"))
+(define app-temp-root-pattern (param "APP_TEMP_ROOT_PATTERN"))
+(define protected-0 (param "PROTECTED_0"))
+(define protected-1 (param "PROTECTED_1"))
+(define protected-2 (param "PROTECTED_2"))
+(define protected-3 (param "PROTECTED_3"))
+(define protected-4 (param "PROTECTED_4"))
+(define protected-5 (param "PROTECTED_5"))
+(define protected-6 (param "PROTECTED_6"))
+(define protected-7 (param "PROTECTED_7"))
+(define protected-8 (param "PROTECTED_8"))
+(define protected-9 (param "PROTECTED_9"))
+(define protected-10 (param "PROTECTED_10"))
+(define protected-11 (param "PROTECTED_11"))
+(define preference-0 (param "PREFERENCE_0"))
+(define preference-1 (param "PREFERENCE_1"))
+(define preference-2 (param "PREFERENCE_2"))
+(define preference-3 (param "PREFERENCE_3"))
+(define preference-4 (param "PREFERENCE_4"))
+(define preference-5 (param "PREFERENCE_5"))
+(define preference-6 (param "PREFERENCE_6"))
+(define preference-7 (param "PREFERENCE_7"))
+(define preference-8 (param "PREFERENCE_8"))
+(define preference-9 (param "PREFERENCE_9"))
+(define preference-10 (param "PREFERENCE_10"))
+(define preference-11 (param "PREFERENCE_11"))
+(define preference-12 (param "PREFERENCE_12"))
+(define preference-13 (param "PREFERENCE_13"))
+(define preference-14 (param "PREFERENCE_14"))
+(define preference-15 (param "PREFERENCE_15"))
+
+(deny default)
+
+; A command may create a pipeline and children, but cannot signal a process
+; outside this sandbox instance.
+(allow process-exec process-fork)
+(allow signal (target same-sandbox))
+(allow process-info*)
+
+(allow file-read* file-test-existence file-map-executable)
+(allow file-write*)
+(allow file-read-data file-write-data file-ioctl
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (subpath "/dev/fd"))
+
+; Security and credentials.
+(deny process-exec
+  (regex #"/(security|pbpaste|pbcopy|screencapture|osascript|open|launchctl|crontab|at|batch)$")
+  (regex #"/adb$"))
+(deny file-read*
+  (subpath (string-append home "/Library/Keychains"))
+  (subpath "/Library/Keychains")
+  (subpath (string-append home "/.ssh"))
+  (subpath (string-append home "/.gnupg"))
+  (subpath (string-append home "/.codex"))
+  (subpath (string-append home "/.claude"))
+  (subpath (string-append home "/.config"))
+  (subpath (string-append home "/.android"))
+  (subpath (string-append home "/Library/Safari"))
+  (subpath (string-append home "/Library/Cookies"))
+  (subpath (string-append home "/Library/Application Support/Google/Chrome"))
+  (subpath (string-append home "/Library/Application Support/Chromium"))
+  (subpath (string-append home "/Library/Application Support/Firefox")))
+
+(deny file-read*
+  (subpath (string-append home "/Library/Messages"))
+  (subpath (string-append home "/Library/Application Support/NotificationCenter"))
+  (subpath (string-append home "/Library/Mail"))
+  (subpath (string-append home "/Documents"))
+  (subpath (string-append home "/Desktop"))
+  (subpath (string-append home "/Downloads"))
+  (subpath (string-append home "/Pictures"))
+  (subpath (string-append home "/Movies"))
+  (subpath (string-append home "/Music"))
+  (subpath (string-append home "/Library/Mobile Documents"))
+  (subpath (string-append home "/Library/CloudStorage"))
+  (subpath (string-append home "/Library/Containers"))
+  (subpath (string-append home "/Library/Group Containers")))
+
+; Do not let a shell reach USB serial devices or adb/usbmux sockets directly.
+(deny file-read* file-write*
+  (regex #"^/dev/(cu|tty)\\..+")
+  (regex #"^/dev/(usb|android|adb).*")
+  (subpath "/dev/bus/usb")
+  (subpath "/private/var/run/usbmuxd")
+  (subpath "/private/var/run/adb"))
+
+; Current, legacy and user-moved Doppel storage paths are resolved by the app.
+(deny file-read* file-write*
+  (subpath protected-0)
+  (subpath protected-1)
+  (subpath protected-2)
+  (subpath protected-3)
+  (subpath protected-4)
+  (subpath protected-5)
+  (subpath protected-6)
+  (subpath protected-7)
+  (subpath protected-8)
+  (subpath protected-9)
+  (subpath protected-10)
+  (subpath protected-11))
+
+; Original file previews, clipboard Quick Look material and notification icons
+; use PID-scoped names in the app's temporary directory. Match the namespace,
+; rather than a snapshot of currently present folders, so a concurrent preview
+; cannot appear between PREPARE and COMMIT.
+(deny file-read* file-write*
+  (regex (string-append "^" app-temp-root-pattern
+    "/(AndroidRelay-Preview-|Relay-Mirror-Preview-|android-relay-icon-)[^/]*(/.*)?$")))
+
+; Prevent persistence outside the sandbox. Other writes remain allowed by the
+; owner's selected policy.
+(deny file-write*
+  (subpath app-bundle)
+  (subpath (string-append home "/Library/LaunchAgents"))
+  (subpath (string-append home "/Library/Application Support/com.apple.backgroundtaskmanagementagent"))
+  (subpath (string-append home "/Library/Application Support/com.apple.sharedfilelist"))
+  (literal (string-append home "/Library/Preferences/com.apple.loginitems.plist"))
+  (literal (string-append home "/Library/Preferences/com.apple.backgroundtaskmanagementagent.plist"))
+  (literal (string-append home "/Library/Preferences/com.apple.sharedfilelist.plist"))
+  (literal (string-append home "/.zshrc"))
+  (literal (string-append home "/.zprofile"))
+  (literal (string-append home "/.zlogin"))
+  (literal (string-append home "/.zshenv"))
+  (literal (string-append home "/.bashrc"))
+  (literal (string-append home "/.bash_profile"))
+  (literal (string-append home "/.profile"))
+  (subpath "/Library/LaunchAgents")
+  (subpath "/Library/LaunchDaemons")
+  (subpath "/System/Library/LaunchAgents")
+  (subpath "/System/Library/LaunchDaemons"))
+
+; Preferences are readable for ordinary diagnostics, but every current and
+; legacy Doppel domain is denied for reads and writes.
+(allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
+(allow mach-lookup
+  (global-name "com.apple.cfprefsd.daemon")
+  (global-name "com.apple.cfprefsd.agent")
+  (local-name "com.apple.cfprefsd.agent"))
+(allow user-preference-read user-preference-write)
+(deny user-preference-read user-preference-write
+  (preference-domain preference-0)
+  (preference-domain preference-1)
+  (preference-domain preference-2)
+  (preference-domain preference-3)
+  (preference-domain preference-4)
+  (preference-domain preference-5)
+  (preference-domain preference-6)
+  (preference-domain preference-7)
+  (preference-domain preference-8)
+  (preference-domain preference-9)
+  (preference-domain preference-10)
+  (preference-domain preference-11)
+  (preference-domain preference-12)
+  (preference-domain preference-13)
+  (preference-domain preference-14)
+  (preference-domain preference-15))
+
+; cfprefsd operations are not the only way to reach an unsandboxed app's
+; settings. Close the corresponding plist files to direct filesystem access.
+(deny file-read* file-write*
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-0 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-1 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-2 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-3 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-4 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-5 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-6 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-7 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-8 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-9 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-10 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-11 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-12 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-13 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-14 ".plist")))
+  (literal (string-append (string-append home "/Library/Preferences/") (string-append preference-15 ".plist"))))
+
+; Internet and same-LAN diagnostics are available. Exclude every address
+; assigned to this Mac inside the broad allow rule; a separate deny does not
+; override that allow on current macOS. All other Unix sockets stay closed.
+(allow network-outbound
+  (require-not (remote ip "localhost:*")))
+(allow network-outbound
+  (literal "/private/var/run/mDNSResponder"))
+(allow network-outbound
+  (remote unix-socket (path-literal "/private/var/run/syslog")))
+(allow system-socket
+  (require-all
+    (socket-domain AF_SYSTEM)
+    (socket-protocol 2))
+  (socket-domain AF_ROUTE))
+
+; DNS, routing, TLS trust, logging and basic user lookup. SecurityServer,
+; securityd, pasteboard, WindowServer, accessibility, LaunchServices and Apple
+; Events are deliberately absent.
+(allow mach-lookup
+  (global-name "com.apple.analyticsd")
+  (global-name "com.apple.bsd.dirhelper")
+  (global-name "com.apple.diagnosticd")
+  (global-name "com.apple.logd")
+  (global-name "com.apple.networkd")
+  (global-name "com.apple.ocspd")
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.opendirectoryd.membership")
+  (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+  (global-name "com.apple.SystemConfiguration.NetworkInformation")
+  (global-name "com.apple.SystemConfiguration.SCNetworkReachability")
+  (global-name "com.apple.SystemConfiguration.configd")
+  (global-name "com.apple.dnssd.service")
+  (global-name "com.apple.TrustEvaluationAgent")
+  (global-name "com.apple.trustd")
+  (global-name "com.apple.trustd.agent"))
+
+(allow sysctl-read)
+; KERN_PROCARGS and KERN_PROCARGS2 expose another process's initial environment,
+; which can contain credentials even though this shell receives a clean one.
+(deny sysctl-read
+  (sysctl-name "kern.procargs")
+  (sysctl-name "kern.procargs2"))
+(allow iokit-get-properties)
+(allow iokit-open
+  (iokit-registry-entry-class "RootDomainUserClient"))
+
+; The work directory is not a privilege boundary, but spelling it here makes
+; its intended scratch and cache access explicit.
+(allow file-read* file-write* (subpath work-dir))

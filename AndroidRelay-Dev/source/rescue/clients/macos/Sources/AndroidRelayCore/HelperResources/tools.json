@@ -1,0 +1,1341 @@
+[
+  {
+    "description": "Read bounded diagnostic read_events data for the bound target; no mutation.",
+    "name": "read_events",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "families": {
+          "items": {
+            "enum": [
+              "conn-stage",
+              "mac-recv",
+              "mac-ring",
+              "native-lan",
+              "phone-capture",
+              "phone-close",
+              "phone-gateway",
+              "phone-lifecycle",
+              "phone-message-provider",
+              "phone-native-or-power",
+              "phone-recv",
+              "phone-shell-recovery",
+              "phone-shell_broker",
+              "phone-shell_end",
+              "phone-update",
+              "request-failure",
+              "screen-gateway",
+              "screen-guard",
+              "screen-preparation",
+              "startup"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "from_minutes": {
+          "maximum": 1500,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to_minutes": {
+          "maximum": 1500,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from_minutes",
+        "to_minutes",
+        "families"
+      ],
+      "type": "object"
+    },
+    "strict": true,
+    "type": "function"
+  },
+  {
+    "description": "Read bounded diagnostic get_settings data for the bound target; no mutation.",
+    "name": "get_settings",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "items": {
+            "enum": [
+              "mac.reconnect",
+              "mac.refresh",
+              "mac.connectionResume",
+              "mac.recoverScreens",
+              "mac.resetScreenPreparation",
+              "mac.wakePhoneScreen",
+              "mac.retryScreenCover",
+              "mac.restartADBServer",
+              "mac.transportSelection",
+              "mac.autoReconnect",
+              "mac.mobileScreenTransport",
+              "mac.clearScreenNetworkChoice",
+              "mac.mobileScreenProfile",
+              "mac.internetScreenQuality",
+              "mac.localScreenQuality",
+              "mac.developerScreenMode",
+              "mac.clipboardAuto",
+              "mac.idleSleep",
+              "mac.loginItem",
+              "phone.retryRelay",
+              "phone.resume",
+              "phone.turnOn",
+              "phone.adbRecover",
+              "phone.notificationRebind",
+              "phone.recheck",
+              "phone.usbDebugging",
+              "phone.wirelessDebugging",
+              "phone.wirelessRestoreOnBoot",
+              "phone.mobileData",
+              "phone.pauseNotificationsOnCellular",
+              "phone.contentSync"
+            ],
+            "type": "string"
+          },
+          "maxItems": 40,
+          "type": "array"
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "type": "object"
+    },
+    "strict": true,
+    "type": "function"
+  },
+  {
+    "description": "Read bounded diagnostic run_check data for the bound target; no mutation.",
+    "name": "run_check",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "check_id": {
+          "enum": [
+            "adb_state",
+            "bonjour",
+            "relay_reachability",
+            "phone_status",
+            "shell_readiness",
+            "debugging_state",
+            "relay_state",
+            "mac_controls"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "check_id"
+      ],
+      "type": "object"
+    },
+    "strict": true,
+    "type": "function"
+  },
+  {
+    "description": "Read bounded diagnostic peer_status data for the bound target; no mutation.",
+    "name": "peer_status",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "strict": true,
+    "type": "function"
+  },
+  {
+    "description": "Read one fixed diagnostic probe on this device using its exact listed arguments; no mutation.",
+    "name": "run_probe",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "probe": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.network"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.wifi"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.power"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.doppel"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.notifications"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.network"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.adb"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "required": [],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "screen.progress"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "endpoint": {
+                      "enum": [
+                        "peer",
+                        "relay"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "endpoint"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "endpoint.reachability"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "probe"
+      ],
+      "type": "object"
+    },
+    "strict": true,
+    "type": "function"
+  },
+  {
+    "description": "Apply a listed local action using owner-resolved state and verification. A change that needs the user is returned as a proposal.",
+    "name": "do_action",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.reconnect"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.refresh"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.connectionResume"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.recoverScreens"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.resetScreenPreparation"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.retryScreenCover"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "enum": [
+                        "automaticStable",
+                        "localOnly",
+                        "directOnly"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.transportSelection"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.autoReconnect"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "enum": [
+                        "automatic",
+                        "realtime",
+                        "directStream",
+                        "relay"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.mobileScreenTransport"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.clearScreenNetworkChoice"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "enum": [
+                        "automatic",
+                        "saver",
+                        "balanced",
+                        "responsive",
+                        "quality",
+                        "custom"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.mobileScreenProfile"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "bitrate": {
+                          "maximum": 40,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "codec": {
+                          "enum": [
+                            "h264",
+                            "h265"
+                          ],
+                          "type": "string"
+                        },
+                        "fps": {
+                          "maximum": 60,
+                          "minimum": 5,
+                          "type": "integer"
+                        },
+                        "size": {
+                          "maximum": 2560,
+                          "minimum": 640,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "size",
+                        "bitrate",
+                        "fps",
+                        "codec"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.internetScreenQuality"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "bitrate": {
+                          "enum": [
+                            8,
+                            12,
+                            16,
+                            24
+                          ],
+                          "type": "integer"
+                        },
+                        "codec": {
+                          "enum": [
+                            "h264",
+                            "h265"
+                          ],
+                          "type": "string"
+                        },
+                        "fps": {
+                          "maximum": 60,
+                          "minimum": 5,
+                          "type": "integer"
+                        },
+                        "size": {
+                          "maximum": 2560,
+                          "minimum": 640,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "size",
+                        "bitrate",
+                        "fps",
+                        "codec"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.localScreenQuality"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "enum": [
+                        "automatic",
+                        "wirelessADB"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.developerScreenMode"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "automatic": {
+                          "type": "boolean"
+                        },
+                        "macToPhone": {
+                          "type": "boolean"
+                        },
+                        "phoneToMac": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "automatic",
+                        "macToPhone",
+                        "phoneToMac"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.clipboardAuto"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "enum": [
+                        0,
+                        1,
+                        3,
+                        5,
+                        10
+                      ],
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "mac.idleSleep"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.retryRelay"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.resume"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.turnOn"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.adbRecover"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.notificationRebind"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.usbDebugging"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.wirelessDebugging"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.wirelessRestoreOnBoot"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.mobileData"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.pauseNotificationsOnCellular"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "automatic": {
+                          "type": "boolean"
+                        },
+                        "cellular": {
+                          "type": "boolean"
+                        },
+                        "metered": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "automatic",
+                        "cellular",
+                        "metered"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "id": {
+                  "enum": [
+                    "phone.contentSync"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "args"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "strict": true,
+    "type": "function"
+  },
+  {
+    "description": "End this run with a question and choices. Selecting a choice starts a follow-up run and is never approval to execute a change.",
+    "name": "ask_user",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "choices": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "question": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "choices"
+      ],
+      "type": "object"
+    },
+    "strict": true,
+    "type": "function"
+  },
+  {
+    "description": "Run one command on this device after local authority, content and approval checks. Explain why it is needed and what result is expected.",
+    "name": "run_shell",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "expected": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "timeout_ms": {
+          "maximum": 900000,
+          "minimum": 100,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command",
+        "reason",
+        "expected",
+        "timeout_ms"
+      ],
+      "type": "object"
+    },
+    "strict": true,
+    "type": "function"
+  }
+]

@@ -1,0 +1,320 @@
+import AndroidRelayCore
+import Combine
+import CryptoKit
+import Foundation
+
+struct MessageSendDetail: Codable, Equatable, Sendable {
+  enum Phase: String, Codable, Sendable { case preparing, uploading, submitted, checking, unknown, partial, sent, delivered, failed }
+  enum Failure: String, Codable, Sendable {
+    case permission, sim, size, space, unsupported, groupUnsupported, participantsUnknown, deviceChanged, expired, storage, unavailable, disabled, paused, identity, corrupt, cancelled
+    init(_ error: Error) {
+      if error is MessageSizeFailure { self = .size }
+      else if error is CancellationError { self = .cancelled }
+      else if case ProductError.remote(let code) = error {
+        self = Failure(rawValue: code) ?? (code == "group_reply_unsupported" ? .groupUnsupported : .unavailable)
+      } else if case ProductError.changedDevice = error { self = .deviceChanged }
+      else { self = .unavailable }
+    }
+  }
+  var phase: Phase = .preparing
+  var failure: Failure?
+  var sizeFailure: MessageSizeFailure?
+  var bytesSent: Int64 = 0
+  var bytesTotal: Int64 = 0
+  var actualSubscriptionID: Int64?
+  var partsTotal: Int64?
+  var partsSent: Int64?
+  var partsDelivered: Int64?
+  var replacementID: String?
+  var contentRemoved = false
+  var receiptAction = "smsReceipt"
+  var transportRequestID: String?
+  var actionReceiptResult: ActionReceiptResult?
+  var canRetry: Bool { phase == .failed }
+  var needsDuplicateConfirmation: Bool { phase == .partial && replacementID == nil }
+}
+
+struct PersistedMessageDraft: Codable, Sendable {
+  var text: String
+  var subscriptionID: String
+  var attachmentURL: URL?
+  var attachmentTransferID: String?
+}
+struct PersistedOutgoingMessage: Codable, Sendable {
+  var id: String
+  var threadID: String
+  var number: String
+  var body: String
+  var timestamp: Int64
+  var subscriptionID: String
+  var attachmentName: String?
+  var attachmentURL: URL?
+  var attachmentTransferID: String?
+  var providerID: String?
+  var detail: MessageSendDetail
+}
+struct MessageJournalRecoveryNotice: Codable, Equatable, Identifiable, Sendable {
+  var recoveredAt: Date
+  var preservedFileName: String
+  var id: String { preservedFileName }
+}
+struct MessageJournalSnapshot: Codable, Sendable {
+  var drafts: [String: PersistedMessageDraft] = [:]
+  var outgoing: [PersistedOutgoingMessage] = []
+  var recipient = ""
+  var pendingRecoveryNotice: MessageJournalRecoveryNotice?
+}
+
+actor MessageJournalStore {
+  let root: URL
+  private let keyProvider: @Sendable () throws -> SymmetricKey
+  private var cachedKey: SymmetricKey?
+  private(set) var saveCount = 0
+  init(root: URL, key: @escaping @Sendable () throws -> SymmetricKey) { self.root = root; keyProvider = key }
+  static func production() -> MessageJournalStore {
+    let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("\(RelayIdentity.current.storageName)/Message Drafts", isDirectory: true)
+    return MessageJournalStore(root: root, key: { try RelayConfigurationKeychain().historyEncryptionKey() })
+  }
+  private func key() throws -> SymmetricKey {
+    if let cachedKey { return cachedKey }
+    let next = try keyProvider(); cachedKey = next; return next
+  }
+  private func url(_ device: String) -> URL {
+    let name = SHA256.hash(data: Data(device.utf8)).map { String(format: "%02x", $0) }.joined()
+    return root.appendingPathComponent(name + ".sealed")
+  }
+  private func aad(_ device: String) -> Data { Data(("AndroidRelay.MessageJournal.v1\0" + device).utf8) }
+  func load(device: String) throws -> MessageJournalSnapshot {
+    let path = url(device)
+    let data: Data
+    do { data = try Data(contentsOf: path) }
+    catch let error as CocoaError where error.code == .fileReadNoSuchFile { return MessageJournalSnapshot() }
+    let journalKey = try key()
+    do {
+      guard data.count <= 16 * 1024 * 1024 else { throw ProductError.remote("size") }
+      return try JSONDecoder().decode(MessageJournalSnapshot.self,
+        from: AES.GCM.open(AES.GCM.SealedBox(combined: data), using: journalKey, authenticating: aad(device)))
+    } catch {
+      return try recover(device: device)
+    }
+  }
+  private func recover(device: String) throws -> MessageJournalSnapshot {
+    let path = url(device)
+    let recoveredAt = Date()
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "yyyyMMdd'T'HHmmssSSS'Z'"
+    let name = path.deletingPathExtension().lastPathComponent + ".preserved-"
+      + formatter.string(from: recoveredAt) + "-" + UUID().uuidString.lowercased() + ".sealed"
+    let preserved = root.appendingPathComponent(name)
+    let snapshot = MessageJournalSnapshot(pendingRecoveryNotice:
+      MessageJournalRecoveryNotice(recoveredAt: recoveredAt, preservedFileName: name))
+    try FileManager.default.moveItem(at: path, to: preserved)
+    do { try save(snapshot, device: device) }
+    catch {
+      try? FileManager.default.moveItem(at: preserved, to: path)
+      throw error
+    }
+    return snapshot
+  }
+  func save(_ snapshot: MessageJournalSnapshot, device: String) throws {
+    let data = try JSONEncoder().encode(snapshot)
+    guard data.count <= 16 * 1024 * 1024 - 28 else { throw ProductError.remote("size") }
+    let encrypted = try AES.GCM.seal(data, using: key(), authenticating: aad(device)).combined!
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try encrypted.write(to: url(device), options: .atomic)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url(device).path)
+    saveCount += 1
+  }
+  func remove(device: String) throws -> Int {
+    let path = url(device)
+    guard FileManager.default.fileExists(atPath: path.path) else { return 0 }
+    try FileManager.default.removeItem(at: path); return 1
+  }
+}
+
+extension ProductPhoneModel {
+  func snapshotJournal() -> MessageJournalSnapshot {
+    var result = MessageJournalSnapshot(recipient: newMessageRecipient,
+      pendingRecoveryNotice: messageJournalRecoveryNotice)
+    for key in draftKeys {
+      let draft = drafts[key]
+      guard !draft.text.isEmpty || !draft.subscriptionID.isEmpty || draft.attachment?.fileURL != nil else { continue }
+      result.drafts[key] = PersistedMessageDraft(text: draft.text, subscriptionID: draft.subscriptionID,
+        attachmentURL: draft.attachment?.fileURL, attachmentTransferID: draft.attachment?.verifiedTransferID)
+    }
+    result.outgoing = outgoingMessages.compactMap { item in
+      var detail = sendDetails[item.id] ?? MessageSendDetail()
+      let confirmed = detail.phase == .sent || detail.phase == .delivered
+      if confirmed && item.timestamp < Int64(Date().timeIntervalSince1970 * 1000) - 7 * 86_400_000 { return nil }
+      detail.contentRemoved = detail.contentRemoved || confirmed
+      return PersistedOutgoingMessage(id: item.id, threadID: item.threadID, number: confirmed ? "" : item.number, body: confirmed ? "" : item.body,
+        timestamp: item.timestamp, subscriptionID: item.subscriptionID, attachmentName: confirmed ? nil : item.attachmentName,
+        attachmentURL: confirmed ? nil : outgoingAttachments[item.id]?.fileURL, attachmentTransferID: confirmed ? nil : outgoingAttachments[item.id]?.verifiedTransferID,
+        providerID: item.providerID, detail: detail)
+    }
+    return result
+  }
+  func persistMessages() {
+    guard !restoringJournal else { return }
+    let device = journalDevice ?? messageStateDevice ?? service.status?.deviceID ?? retainedReadDevice
+    guard let device, !removedMessageDevices.contains(device) else { return }
+    messageStateDevice = device
+    let snapshot = snapshotJournal()
+    pendingJournalWrites[device] = PendingJournalWrite(snapshot: snapshot, mergeExisting: journalDevice != device,
+      context: contextGeneration)
+    memoryJournals[device] = snapshot
+    guard !journalWriterRunning else { return }
+    journalWriterRunning = true
+    let previous = journalWriteTask
+    journalWriteTask = Task { [weak self] in
+      await previous?.value
+      guard let self else { return }
+      defer { journalWriterRunning = false }
+      while let (device, pending) = pendingJournalWrites.first {
+        pendingJournalWrites.removeValue(forKey: device)
+        guard let store = messageJournal else { continue }
+        do {
+          var value = pending.snapshot
+          if pending.mergeExisting {
+            value = try await store.load(device: device)
+            value.drafts.merge(pending.snapshot.drafts) { _, fresh in fresh }
+            let ids = Set(pending.snapshot.outgoing.map(\.id))
+            value.outgoing = value.outgoing.filter { !ids.contains($0.id) } + pending.snapshot.outgoing
+            if !pending.snapshot.recipient.isEmpty { value.recipient = pending.snapshot.recipient }
+          }
+          value.outgoing.removeAll { removedMessageRecordIDs[device]?.contains($0.id) == true }
+          try await store.save(value, device: device)
+          if pendingJournalWrites[device] == nil { memoryJournals[device] = value }
+          if contextGeneration == pending.context {
+            messagePersistenceFailure = nil
+            if pending.mergeExisting, journalDevice != device {
+              messageJournalRecoveryNotice = value.pendingRecoveryNotice
+            }
+          }
+        } catch { if contextGeneration == pending.context { messagePersistenceFailure = .storage } }
+      }
+    }
+  }
+
+  func restoreMessagesIfNeeded() async {
+    guard let device = service.status?.deviceID ?? retainedReadDevice, !removedMessageDevices.contains(device), journalDevice != device else { return }
+    if let previous = journalDevice ?? messageStateDevice, previous != device { reset() }
+    let context = contextGeneration
+    await journalWriteTask?.value
+    guard context == contextGeneration else { return }
+    do {
+      let snapshot: MessageJournalSnapshot
+      if let store = messageJournal { snapshot = try await store.load(device: device) }
+      else if let cached = memoryJournals[device] { snapshot = cached }
+      else { snapshot = MessageJournalSnapshot() }
+      guard context == contextGeneration, (service.status?.deviceID ?? retainedReadDevice) == device, journalDevice != device else { return }
+      restoringJournal = true
+      defer { restoringJournal = false }
+      journalDevice = device; messageStateDevice = device
+      messagePersistenceFailure = nil
+      messageJournalRecoveryNotice = snapshot.pendingRecoveryNotice
+      for (key, value) in snapshot.drafts {
+        guard !draftKeys.contains(key) else { continue }
+        draftKeys.insert(key)
+        drafts[key].text = value.text; drafts[key].subscriptionID = value.subscriptionID
+        if let url = value.attachmentURL {
+          let session = draftAttachments(for: key)
+          session.restoreFile(url); session.restoreTransfer(value.attachmentTransferID, device: device)
+        }
+      }
+      if newMessageRecipient.isEmpty { newMessageRecipient = snapshot.recipient }
+      for record in snapshot.outgoing where removedMessageRecordIDs[device]?.contains(record.id) != true && !outgoingMessages.contains(where: { $0.id == record.id }) {
+        var detail = record.detail
+        if [.preparing, .uploading, .submitted, .checking].contains(detail.phase) { detail.phase = .unknown }
+        sendDetails[record.id] = detail
+        var item = LocalOutgoingMessage(id: record.id, threadID: record.threadID, number: record.number,
+          body: record.body, timestamp: record.timestamp, subscriptionID: record.subscriptionID, attachmentName: record.attachmentName)
+        item.providerID = record.providerID; item.state = legacyState(detail.phase)
+        outgoingMessages.append(item)
+        if let url = record.attachmentURL {
+          let session = MessageAttachmentsController(service: service)
+          session.restoreFile(url); session.restoreTransfer(record.attachmentTransferID, device: device)
+          outgoingAttachments[item.id] = session
+        }
+      }
+      expireConfirmedMessageReceipts()
+      resumeMessageReceipts()
+    } catch { if context == contextGeneration { messagePersistenceFailure = .storage } }
+  }
+  func retryMessagePersistence() async {
+    await restoreMessagesIfNeeded()
+    persistMessages(); await journalWriteTask?.value
+  }
+  @discardableResult func markMessageJournalRecoveryNoticeSeen() async -> Bool {
+    guard let notice = messageJournalRecoveryNotice else { return true }
+    let context = contextGeneration
+    await restoreMessagesIfNeeded()
+    guard context == contextGeneration, messagePersistenceFailure == nil else { return false }
+    messageJournalRecoveryNotice = nil
+    persistMessages(); await journalWriteTask?.value
+    guard context == contextGeneration else { return false }
+    guard messagePersistenceFailure == nil else {
+      messageJournalRecoveryNotice = notice
+      return false
+    }
+    return true
+  }
+  func expireConfirmedMessageReceipts(now: Date = Date()) {
+    let cutoff = Int64(now.timeIntervalSince1970 * 1000) - 7 * 86_400_000
+    let expired = Set(outgoingMessages.filter {
+      $0.timestamp < cutoff && [.sent, .delivered].contains(sendDetails[$0.id]?.phase)
+    }.map(\.id))
+    guard !expired.isEmpty else { return }
+    for id in expired { receiptTasks.removeValue(forKey: id)?.cancel(); sendDetails.removeValue(forKey: id) }
+    outgoingMessages.removeAll { expired.contains($0.id) }
+    persistMessages()
+  }
+  func resumeMessageDataAfterNewPairing(device: String) {
+    guard removedMessageDevices.contains(device) else { return }
+    if (journalDevice ?? messageStateDevice ?? service.status?.deviceID) == device { reset() }
+    removedMessageDevices.remove(device)
+  }
+  @discardableResult func removeMessageData(device: String) async throws -> Int {
+    if (journalDevice ?? messageStateDevice) == device { reset(); journalDevice = nil }
+    await journalWriteTask?.value
+    memoryJournals.removeValue(forKey: device)
+    return try await messageJournal?.remove(device: device) ?? 0
+  }
+  func legacyState(_ phase: MessageSendDetail.Phase) -> LocalOutgoingMessage.State {
+    switch phase {
+    case .sent: return .sent
+    case .delivered: return .delivered
+    case .failed: return .failed
+    case .checking, .unknown, .partial: return .checking
+    default: return .sending
+    }
+  }
+}
+
+@MainActor final class MessageDraftCleanupParticipant: V2DeviceCleanupParticipant {
+  nonisolated let owner = V2CleanupOwner.drafts
+  private weak var model: ProductPhoneModel?
+  private weak var replies: ProductCollections?
+  private let resolve: @MainActor @Sendable (String) -> String?
+  init(model: ProductPhoneModel, replies: ProductCollections? = nil,
+       resolve: @escaping @MainActor @Sendable (String) -> String?) {
+    self.model = model; self.replies = replies; self.resolve = resolve
+  }
+  func quiesce(_ request: V2CleanupRequest) async throws {
+    guard let model, let device = resolve(request.deviceNamespace) else { throw V2Error.invalid }
+    model.removedMessageDevices.insert(device)
+    if (model.journalDevice ?? model.messageStateDevice) == device { model.reset() }
+    await replies?.quiesceNotificationReplies(for: device)
+    await model.journalWriteTask?.value
+  }
+  func removeDerivedData(_ request: V2CleanupRequest) async throws -> V2CleanupReceipt {
+    guard let model, let device = resolve(request.deviceNamespace), model.removedMessageDevices.contains(device) else { throw V2Error.invalid }
+    let removed = try await model.removeMessageData(device: device)
+    let removedReplies = try await replies?.forgetNotificationReplies(for: device) ?? 0
+    return try V2CleanupReceipt(generation: request.generation, owner: .drafts, result: .complete,
+      removedCount: Int64(removed + removedReplies))
+  }
+}

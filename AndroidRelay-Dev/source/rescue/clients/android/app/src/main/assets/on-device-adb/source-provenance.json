@@ -1,0 +1,14 @@
+{
+  "project": "https://github.com/hoons1994/ShutterSoundZero",
+  "revision": "27c27a9f35564491f5317564ae49cf188c2a7b5f",
+  "license": "GPL-3.0-or-later",
+  "unchangedTransportFilesSha256": {
+    "CancellablePairingConnection.java": "5d96d6a39320387ba234567acedab24e07bf79123be631ed8b5b04e4cba9d6ea",
+    "PairingPeerInfo.java": "d7b67c8b2903630c672143863a56e0f586b50e8dcb6407b9ba95042e7fec3fb4",
+    "CancellableAdbConnection.java": "19f28e0a9d9aaddc461f8c9e2da9265facd780637b86b5367c551c217cf8fcd0",
+    "AdbShellIdentity.java": "22c5904b82d4b76c93fe049d0ca7178a83c766871037ebf554449d7ed29b5d69",
+    "CancellableSocket.java": "7402fcd6246713aeca1c44a7cd53e71416632dca28fa658e9cdcbce09f40c224",
+    "LocalAdbTls.java": "56ab2a6dd6cfa717e5008a7ec85aafd03a50d0e3dd02a37c58274d391a1febc9"
+  },
+  "adaptedProvider": "AdbIdentityProvider.java: package changed to local.androidrelay.companion.adb"
+}

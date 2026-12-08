@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notification_access_label">Android Relay notification connection</string>
+    <string name="find_phone_detail">Android Relay find my phone alert.\nIt stops automatically after 60 seconds.</string>
+    <string name="relay_channel_name">Mac connection status</string>
+    <string name="resource_disk_read">Disk Read</string>
+    <string name="resource_disk_write">Disk Write</string>
+    <string name="resource_io_total">Total</string>
+    <string name="resource_io_measured_total">Measured Total</string>
+    <string name="resource_io_unavailable">The app\'s disk I/O value is not available</string>
+    <string name="resource_io_scope">Live totals are since this process started; history totals include only measured intervals.</string>
+    <string name="guard_accessibility_label">Android Relay screen protection</string>
+    <string name="guard_accessibility_description">Blocks phone touches while in use on Mac. Dismiss by sliding the circle or disconnecting. Does not read or store private content.</string>
+    <string name="composited_capture_title">%1$s approved screen sharing</string>
+</resources>

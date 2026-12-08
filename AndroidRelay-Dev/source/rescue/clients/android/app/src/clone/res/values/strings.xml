@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name" translatable="false">Doppel</string>
+  <string name="notification_access_label">Doppel 알림 연결</string>
+  <string name="find_phone_detail">Doppel의 휴대폰 찾기 알림이에요.\n60초 뒤 자동으로 멈춰요.</string>
+  <string name="relay_channel_name">Doppel Mac 연결 상태</string>
+  <string name="guard_accessibility_label">Doppel 화면 보호</string>
+  <string name="permission_launch_failed">Android 권한 요청 또는 설정 화면을 열지 못했어요. 현재 버튼으로 다시 시도하거나, 폰 설정 &gt; 앱 &gt; Doppel에서 권한을 확인해 주세요.</string>
+</resources>

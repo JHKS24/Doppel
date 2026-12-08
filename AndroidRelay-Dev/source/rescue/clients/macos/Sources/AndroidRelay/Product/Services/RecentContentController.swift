@@ -1,0 +1,885 @@
+import AndroidRelayCore
+import Foundation
+import AppKit
+import Combine
+
+@MainActor protocol RecentContentRequesting: AnyObject {
+  var status: ProductStatus? { get }
+  func allows(_ feature: ProductFeature) -> Bool
+  func request<T: Decodable & Sendable>(
+    _ action: String, parameters: [String: String], feature: ProductFeature?, target: String?, as type: T.Type
+  ) async throws -> T
+  func report(_ error: Error)
+  func streamPreparedFile(_ file: ProductFile, to destination: URL, feature: ProductFeature, target: String) async throws -> Bool
+}
+
+extension RecentContentRequesting {
+  func streamPreparedFile(_ file: ProductFile, to destination: URL, feature: ProductFeature, target: String) async throws -> Bool { false }
+  func request<T: Decodable & Sendable>(
+    _ action: String, parameters: [String: String], feature: ProductFeature?, target: String? = nil
+  ) async throws -> T {
+    try await request(action, parameters: parameters, feature: feature, target: target, as: T.self)
+  }
+}
+
+extension ProductService: RecentContentRequesting {}
+
+@MainActor final class RecentContentController: ObservableObject {
+  private(set) var receiveQueue: FileReceiveQueue
+  let receiptHydration: FileReceiptHydration?
+  let destinationAction = ReceiveDestinationAction()
+  private var verifiedPreview: (device: String, item: String, revision: String, file: ProductFile, url: URL)?
+  private var receiveJobs: [String: UUID] = [:]
+  private var contentDeviceID: String?
+  var permitsAutomaticContentDownloads: () -> Bool = { true }
+  var onOfflineContentChanged: ((String, [String: OfflineRecentContent]) -> Void)?
+  private var offlineContent: [String: OfflineRecentContent] = [:]
+  private var restoredKinds = Set<ProductRecentKind>()
+  private var retiringQueues: [String: FileReceiveQueue] = [:]
+  let fileSender = PhoneFileSender()
+  @Published private(set) var pages: [ProductRecentKind: ProductRecentPage] = [:] { didSet { contentRevision &+= 1 } }
+  private(set) var contentRevision: UInt64 = 0
+  private(set) var fileRootFolders: [ProductRecentItem] = []
+  @Published private(set) var loadErrors: [ProductRecentKind: String] = [:]
+  @Published private(set) var thumbnails: [String: Data] = [:]
+  @Published private(set) var thumbnailImages: [String: NSImage] = [:]
+  @Published var range: ProductRecentRange = .all {
+    didSet { if oldValue != range { restoreOfflinePagesForSelectedRange() } }
+  }
+  @Published var fileFolder = ""
+  @Published var photoSort = ProductRecentSort(rawValue: UserDefaults.standard.string(forKey: "photos.sort") ?? "created") ?? .created
+  @Published private(set) var fileOrder: CatalogFileSort = .name
+  private let defaults: UserDefaults
+  @Published var fileSort = ProductRecentSort(rawValue: UserDefaults.standard.string(forKey: "files.sort") ?? "name") ?? .name
+  @Published var photoDescending = UserDefaults.standard.object(forKey: "photos.descending") as? Bool ?? true
+  @Published var fileDescending = UserDefaults.standard.object(forKey: "files.descending") as? Bool ?? false
+  @Published private(set) var warmingPreviews = false
+  @Published private(set) var catalogStates: [ProductRecentKind: CatalogState] = [:]
+  @Published private(set) var catalogFailures: [ProductRecentKind: CatalogFailure] = [:]
+  @Published private(set) var thumbnailStates: [String: RecentThumbnailState] = [:]
+  private var pageSequences: [ProductRecentKind: CatalogPageSequence] = [:]
+  private var pagingKinds = Set<ProductRecentKind>()
+  private var pageAccess: [ProductRecentKind: String] = [:]
+  private var blockedDevices = Set<String>()
+  private var retryCounts: [String: Int] = [:]
+  private var retryTask: Task<Void, Never>?
+  private var leases: [String: WeakThumbnailLease] = [:]
+  private var scanIDs: [ProductRecentKind: String] = [:]
+  private var pendingPreviews: [ProductRecentItem] = []
+  private var queuedPreviewIDs = Set<String>()
+  private var attemptedPreviewIDs = Set<String>()
+  private var visiblePreviewIDs = Set<String>()
+  private var prefetchPreviewIDs = Set<String>()
+  private var manualPreviewIDs = Set<String>()
+  private var inFlightPreviewIDs = Set<String>()
+  private enum Limits {
+    static let pageItems = 100
+    static let previewBatchItems = 24
+    static let requestItems = 12
+    static let thumbnailBytes = 24_576
+    static let originalBytes: Int64 = 200_000_000
+    static let chunkBytes = 32_768
+  }
+  private var warmGeneration = UUID()
+  @Published private(set) var isBusy = false
+  @Published private(set) var message = ""
+  @Published private(set) var previewItem: ProductRecentItem?
+  @Published private(set) var previewURL: URL?
+  @Published private(set) var previewProgress: Double = 0
+  @Published private(set) var previewError: String?
+  @Published private(set) var previewBusy = false
+  @Published private(set) var previewNote = ""
+  private var previewKind: ProductRecentKind = .photos
+  private let service: any RecentContentRequesting
+  private let previewCache: PreviewDiskCache
+  private let savedLibrary: SavedPhotoLibrary?
+  @Published private(set) var savedRegistration: SavedMediaRegistration?
+  private var thumbnailRevisions: [String: String] = [:]
+  private var activeLoads: [ProductRecentKind: UUID] = [:]
+  private struct LoadKey: Equatable {
+    let scope: String
+    let offset: Int
+    let appending: Bool
+  }
+  private var activeLoadKeys: [ProductRecentKind: LoadKey] = [:]
+  private var loadWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+  private var loadedScopes: [ProductRecentKind: String] = [:]
+  private var thumbnailTask: Task<Void, Never>?
+  private var thumbnailGeneration = UUID()
+  private var thumbnailPipeline = RecentThumbnailPipeline()
+  private var previewTask: Task<Void, Never>?
+  private var previewGeneration = UUID()
+  private var previewCopyTasks: [UUID: Task<Void, Never>] = [:]
+  private var previewDirectory: URL?
+
+  init(service: any RecentContentRequesting, cache: PreviewDiskCache = .shared, library: SavedPhotoLibrary? = nil, defaults: UserDefaults = .standard, queue: FileReceiveQueue = FileReceiveQueue(), receiptStore: ReceivedFileReceiptStore? = nil) {
+    self.service = service; self.previewCache = cache; self.savedLibrary = library; self.defaults = defaults; self.receiveQueue = queue
+    receiptHydration = receiptStore.map { FileReceiptHydration(store: $0) }
+    let old = defaults.string(forKey: "files.sort") ?? "name"
+    let canonical = defaults.string(forKey: "files.browserSort") ?? (old == "created" ? "modified" : old)
+    fileOrder = CatalogFileSort(rawValue: canonical) ?? .name
+    fileSort = fileOrder.remote
+    defaults.set(fileOrder.rawValue, forKey: "files.browserSort")
+    defaults.set(fileSort.rawValue, forKey: "files.sort")
+  }
+
+  var thumbnailPipelineCounters: RecentThumbnailPipelineCounters {
+    thumbnailPipeline.counters
+  }
+
+  func offlineContentSnapshot() -> [String: OfflineRecentContent] {
+    offlineContent
+  }
+  func restoreOfflineContent(_ content: [String: OfflineRecentContent], device: String) {
+    guard !blockedDevices.contains(device), contentDeviceID == nil || contentDeviceID == device else { return }
+    contentDeviceID = device
+    let initialRange = pages.isEmpty && offlineContent.isEmpty
+      ? (content[ProductRecentKind.photos.rawValue] ?? content[ProductRecentKind.files.rawValue])
+        .flatMap { ProductRecentRange(rawValue: $0.range ?? $0.page.range) }
+      : nil
+    for kind in [ProductRecentKind.photos, .files] {
+      guard let incoming = content[kind.rawValue] else { continue }
+      let stored = offlineContent[kind.rawValue] ?? incoming
+      offlineContent[kind.rawValue] = stored
+      guard pages[kind] == nil else { continue }
+      if kind == .files { fileFolder = stored.folder }
+      if let sort = stored.sort.flatMap(ProductRecentSort.init(rawValue:)) {
+        if kind == .photos { photoSort = sort }
+        else {
+          fileSort = sort
+          if fileOrder.remote != sort { fileOrder = sort == .modified ? .modified : .name }
+        }
+      }
+      if let descending = stored.descending {
+        if kind == .photos { photoDescending = descending } else { fileDescending = descending }
+      }
+    }
+    if let initialRange { range = initialRange }
+    restoreOfflinePagesForSelectedRange()
+  }
+  private func restoreOfflinePagesForSelectedRange() {
+    for kind in [ProductRecentKind.photos, .files] {
+      if loadedScopes[kind] != scope(kind) {
+        pages[kind] = nil; loadedScopes[kind] = nil; restoredKinds.remove(kind)
+        catalogStates[kind] = nil
+      }
+      guard pages[kind] == nil, let stored = offlineContent[kind.rawValue],
+        (stored.range ?? stored.page.range) == range.rawValue, stored.scope == scope(kind) else { continue }
+      pages[kind] = stored.page; loadedScopes[kind] = stored.scope
+      restoredKinds.insert(kind); catalogStates[kind] = .stale
+      if kind == .files, stored.folder.isEmpty { fileRootFolders = stored.page.items.filter { $0.isDirectory && $0.folder != nil } }
+      if kind == .photos {
+        let warm = Array(stored.page.items.prefix(Limits.previewBatchItems))
+        prefetchPreviewIDs.formUnion(warm.map(\.id))
+        startThumbnailLoading(warm)
+      }
+    }
+  }
+  func reconcileOfflinePermissions(photos: Bool, files: Bool) {
+    var changed = false
+    for kind in [ProductRecentKind.photos, .files] where !(kind == .photos ? photos : files) {
+      if previewItem != nil, previewKind == kind { dismissPreview() }
+      if pages.removeValue(forKey: kind) != nil { changed = true }
+      if offlineContent.removeValue(forKey: kind.rawValue) != nil { changed = true }
+      loadedScopes[kind] = nil; restoredKinds.remove(kind)
+      activeLoads[kind] = nil; activeLoadKeys[kind] = nil
+      catalogStates[kind] = nil; catalogFailures[kind] = nil
+      if kind == .photos {
+        thumbnailTask?.cancel(); thumbnailTask = nil; invalidateThumbnailGeneration()
+        thumbnails = [:]; thumbnailImages = [:]; thumbnailRevisions = [:]
+        leases.values.forEach { $0.value?.image = nil }
+      } else { fileRootFolders = [] }
+    }
+    if changed, let device = contentDeviceID { onOfflineContentChanged?(device, offlineContentSnapshot()) }
+  }
+
+  func reset() {
+    receiptHydration?.invalidate()
+    retryTask?.cancel(); retryTask = nil; retryCounts = [:]
+    leases.values.forEach { $0.value?.image = nil }; leases = [:]
+    catalogStates = [:]; catalogFailures = [:]; pageSequences = [:]; pagingKinds = []; pageAccess = [:]; thumbnailStates = [:]
+    receiveQueue.cancelAll()
+    fileSender.cancel()
+    dismissPreview()
+    thumbnailTask?.cancel()
+    thumbnailGeneration = UUID()
+    thumbnailTask = nil
+    fileRootFolders = []
+    pages = [:]
+    loadErrors = [:]
+    activeLoads = [:]
+    activeLoadKeys = [:]
+    let waiters = loadWaiters.values.flatMap { $0 }; loadWaiters = [:]
+    waiters.forEach { $0.resume() }
+    loadedScopes = [:]; offlineContent = [:]; contentDeviceID = nil; restoredKinds = []
+    fileFolder = ""
+    isBusy = false
+    thumbnails = [:]
+    thumbnailImages = [:]
+    thumbnailRevisions = [:]
+    thumbnailPipeline.reset()
+    pendingPreviews = []; queuedPreviewIDs = []; attemptedPreviewIDs = []; visiblePreviewIDs = []
+    prefetchPreviewIDs = []; inFlightPreviewIDs = []; manualPreviewIDs = []
+    scanIDs = [:]; warmGeneration = UUID(); warmingPreviews = false
+    message = ""
+    destinationAction.cancel(); receiveJobs = [:]
+  }
+
+  func dismissPreview() {
+    cancelPreviewCopy()
+    previewGeneration = UUID()
+    let previousTask = previewTask
+    previousTask?.cancel()
+    previewTask = nil
+    previewItem = nil
+    cancelUnneededThumbnailBatch()
+    previewURL = nil
+    verifiedPreview = nil
+    previewBusy = false
+    previewNote = ""
+    if let directory = previewDirectory {
+      Task.detached(priority: .utility) {
+        await previousTask?.value
+        try? FileManager.default.removeItem(at: directory)
+      }
+    }
+    previewDirectory = nil
+  }
+
+  func preview(_ item: ProductRecentItem, kind: ProductRecentKind) {
+    if let device = service.status?.deviceID, blockedDevices.contains(device) { return }
+    contentDeviceID = service.status?.deviceID ?? contentDeviceID
+    dismissPreview()
+    previewItem = item
+    previewProgress = 0
+    previewError = nil
+    previewKind = kind
+    if kind == .photos { ContentDownloadExecution.$userInitiated.withValue(true) { startThumbnailLoading([item]) } }
+  }
+
+  func originalURL() async -> URL? {
+    if let previewURL { return previewURL }
+    guard let item = previewItem else { return nil }
+    let generation = previewGeneration
+    if let device = service.status?.deviceID ?? contentDeviceID {
+      let key = FileReceiptKey(deviceID: device, itemID: previewKind.rawValue + ":" + item.id)
+      let saved = await receiveQueue.receipts.verify(key, revision: ProductRoot.fileRevision(item))
+      guard generation == previewGeneration, !Task.isCancelled else { return nil }
+      if case .available(let url) = saved { previewURL = url; return url }
+    }
+    if previewTask == nil { downloadOriginal(item, kind: previewKind) }
+    await previewTask?.value
+    return generation == previewGeneration ? previewURL : nil
+  }
+
+  private func cancelPreviewCopy() {
+    for (ticket, task) in previewCopyTasks { task.cancel(); ClipboardImageCopyQueue.shared.cancel(ticket) }
+    previewCopyTasks.removeAll()
+  }
+
+  func copyPreview() async {
+    let queue = ClipboardImageCopyQueue.shared, ticket = queue.begin()
+    let generation = previewGeneration, device = service.status?.deviceID ?? contentDeviceID
+    let pasteboard = NSPasteboard.relay
+    let request = PasteboardReplacement.beginRequest(for: pasteboard.name, changeCount: pasteboard.changeCount)
+    let task = Task {
+      defer {
+        request.finish()
+        previewCopyTasks.removeValue(forKey: ticket)
+        queue.cancel(ticket)
+      }
+      guard let url = await originalURL(), !Task.isCancelled, queue.isCurrent(ticket),
+            generation == previewGeneration, (service.status?.deviceID ?? contentDeviceID) == device,
+            device.map({ !blockedDevices.contains($0) }) ?? true,
+            service.status?.policy[previewKind.rawValue] != false,
+            request.matches(changeCount: pasteboard.changeCount) else { return }
+      let bytes: Data?
+      do { bytes = try await queue.decode(ticket) { try ClipboardImageFile.png(at: url) } }
+      catch is CancellationError { return }
+      catch { bytes = nil }
+      guard !Task.isCancelled, queue.isCurrent(ticket), generation == previewGeneration,
+            (service.status?.deviceID ?? contentDeviceID) == device, device.map({ !blockedDevices.contains($0) }) ?? true,
+            service.status?.policy[previewKind.rawValue] != false,
+            request.matches(changeCount: pasteboard.changeCount) else { return }
+      guard let bytes else { previewNote = L10n.render("이미지를 복사할 수 없어요. 파일과 이미지 크기를 확인해 주세요."); return }
+      if await PasteboardReplacement.write(to: pasteboard, request: request, stillCurrent: {
+        queue.isCurrent(ticket) && generation == self.previewGeneration && (self.service.status?.deviceID ?? self.contentDeviceID) == device
+          && (device.map({ !self.blockedDevices.contains($0) }) ?? true) && self.service.status?.policy[self.previewKind.rawValue] != false
+      }, prepare: { [.png: bytes] }) { previewNote = L10n.render("복사됨") }
+    }
+    previewCopyTasks[ticket] = task
+    await withTaskCancellationHandler { await task.value } onCancel: {
+      task.cancel()
+      Task { @MainActor in queue.cancel(ticket) }
+    }
+  }
+
+  func enqueueReceive(_ item: ProductRecentItem, kind: ProductRecentKind, into directory: URL,
+      ordinary job: FileTransferJob) -> UUID? {
+    enqueueReceive(item, kind: kind, into: directory, receipt: job.receipt, receiptRevision: job.revision,
+      reconcile: job.reconcile, again: job.again) { _, attempt in
+      guard let url = try await job.run(attempt) else { throw ProductError.invalidFile }
+      return url
+    }
+  }
+
+  func receiveID(for item: ProductRecentItem) -> UUID? {
+    guard let device = service.status?.deviceID ?? contentDeviceID else { return nil }
+    let prefix = device + "|" + item.id + "|" + previewRevision(item) + "|"
+    let ids = Set(receiveJobs.filter { $0.key.hasPrefix(prefix) }.values)
+    return receiveQueue.transfers.first { ids.contains($0.id) && $0.state != .failed && $0.state != .cancelled && $0.state != .finished }?.id
+  }
+
+  func enqueueReceive(_ item: ProductRecentItem, kind: ProductRecentKind, into directory: URL,
+      receipt: FileReceiptKey? = nil, receiptRevision: String? = nil,
+      reconcile: (@MainActor (FileTransferAttempt, _ cancel: Bool) async throws -> FileTransferPhase)? = nil,
+      again: (@MainActor (_ folder: URL?) -> FileTransferJob?)? = nil,
+      download: @escaping @MainActor (ProductRecentItem, FileTransferAttempt) async throws -> URL) -> UUID? {
+    guard let device = service.status?.deviceID, !blockedDevices.contains(device) else { return nil }
+    let revision = previewRevision(item)
+    let key = device + "|" + item.id + "|" + revision + "|" + directory.standardizedFileURL.path
+    let live = Set(receiveQueue.transfers.map(\.id)); receiveJobs = receiveJobs.filter { live.contains($0.value) }
+    if let id = receiveJobs[key], receiveQueue.transfers.contains(where: { $0.id == id && $0.state != .failed && $0.state != .cancelled && $0.state != .finished }) { return id }
+    let job = FileTransferJob(direction: .receive, name: item.name, deviceID: device,
+      receipt: receipt ?? FileReceiptKey(deviceID: device, itemID: item.id), revision: receiptRevision ?? revision,
+      destination: directory, reconcile: reconcile, again: again) { [weak self] attempt in
+      guard let self, service.status?.deviceID == device, !blockedDevices.contains(device) else { throw ProductError.changedDevice }
+      if previewItem?.id == item.id, previewItem.map({ previewRevision($0) }) == revision { _ = await originalURL() }
+      guard !Task.isCancelled, service.status?.deviceID == device, !blockedDevices.contains(device) else { throw ProductError.changedDevice }
+      guard let source = verifiedPreview, source.device == device, source.item == item.id, source.revision == revision else {
+        return try await download(item, attempt)
+      }
+      attempt.preparedFile = source.file; attempt.prepared(total: source.file.size)
+      let copyTask = Task.detached(priority: .utility) {
+        let access = directory.startAccessingSecurityScopedResource()
+        defer { if access { directory.stopAccessingSecurityScopedResource() } }
+        try Task.checkCancellation()
+        let staging = directory.appendingPathComponent(".relay-receive-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try FileManager.default.copyItem(at: source.url, to: staging)
+        let digest = try FileDigest.read(staging)
+        guard digest.sha256 == source.file.sha256, digest.byteCount == source.file.size else { throw ProductError.invalidFile }
+        try Task.checkCancellation()
+        return try ReceivedFileCommit.publish(staged: staging, directory: directory, name: item.name)
+      }
+      let saved = try await withTaskCancellationHandler { try await copyTask.value } onCancel: { copyTask.cancel() }
+      attempt.progress(source.file.size)
+      savedRegistration = await (savedLibrary ?? .shared).recordAndWait(saved, mime: source.file.mime, deviceID: device)
+      attempt.registration = savedRegistration
+      return saved
+    }
+    let id = receiveQueue.enqueue(job); receiveJobs[key] = id; return id
+  }
+
+  private func downloadOriginal(_ item: ProductRecentItem, kind: ProductRecentKind) {
+    previewBusy = true
+    previewError = nil
+    let generation = previewGeneration
+    let deviceID = service.status?.deviceID
+    previewTask = Task { [weak self] in
+      guard let self else { return }
+      defer { if generation == previewGeneration { previewBusy = false; previewTask = nil } }
+      do {
+        let feature: ProductFeature = kind == .photos ? .photos : .files
+        guard let deviceID, item.mime.hasPrefix("image/"), item.size <= Limits.originalBytes else {
+          throw ProductError.invalidFile
+        }
+        let file: ProductFile = try await service.request("prepareRecent",
+          parameters: ["kind": kind.rawValue, "id": item.id], feature: feature, target: deviceID)
+        try Task.checkCancellation()
+        guard generation == previewGeneration, file.size > 0, file.size <= Limits.originalBytes else {
+          throw ProductError.invalidFile
+        }
+        _ = try SharedFileManifest(transferID: file.id, name: file.name, byteCount: file.size,
+          sha256: file.sha256, mimeType: file.mime)
+        let storage = FilePreviewStorage()
+        do {
+          try await storage.prepare()
+          try Task.checkCancellation()
+          guard generation == previewGeneration else { throw CancellationError() }
+          previewDirectory = storage.directory
+          if try await service.streamPreparedFile(file, to: storage.partial, feature: feature, target: deviceID) {
+            previewProgress = 1
+          } else {
+            var offset: Int64 = 0
+            var progressGate = FileProgressPublicationGate()
+            while offset < file.size {
+              try Task.checkCancellation()
+              let length = min(Limits.chunkBytes, Int(file.size - offset))
+              let chunk: ProductChunk = try await service.request("get",
+                parameters: ["id": file.id, "offset": String(offset), "length": String(length)],
+                feature: feature, target: deviceID)
+              try Task.checkCancellation()
+              guard generation == previewGeneration else { throw CancellationError() }
+              try await storage.write(chunk, at: offset, maximumLength: length)
+              offset += Int64(chunk.data.count)
+              if progressGate.shouldPublish(bytes: offset, total: file.size) {
+                previewProgress = Double(offset) / Double(file.size)
+              }
+            }
+          }
+          try Task.checkCancellation()
+          guard generation == previewGeneration, service.status?.deviceID == deviceID else { throw CancellationError() }
+          let saved = try await storage.finish(file)
+          try Task.checkCancellation()
+          guard generation == previewGeneration, service.status?.deviceID == deviceID else { throw CancellationError() }
+          previewURL = saved
+          verifiedPreview = (deviceID, item.id, previewRevision(item), file, saved)
+        } catch {
+          await storage.discard()
+          throw error
+        }
+        let _: ProductReceipt? = try? await service.request("ackFile",
+          parameters: ["id": file.id], feature: feature, target: deviceID)
+      } catch is CancellationError {
+      } catch {
+        if generation == previewGeneration { previewError = error.localizedDescription }
+      }
+    }
+  }
+
+  func refresh(_ kind: ProductRecentKind, automatic: Bool = false) async {
+    if automatic, !permitsAutomaticContentDownloads(), !ContentDownloadExecution.userInitiated { return }
+    if automatic, !restoredKinds.contains(kind), pages[kind] != nil, loadedScopes[kind] == scope(kind) { return }
+    if kind == .photos { attemptedPreviewIDs = [] }
+    let previousScope = scope(kind)
+    let retainCompleteScope = kind == .files && fileOrder.requiresCompleteScope &&
+      loadedScopes[kind] == previousScope && pages[kind]?.hasMore == false
+    await AutomaticReadExecution.$prefetch.withValue(automatic || AutomaticReadExecution.prefetch) {
+      await load(kind, offset: 0, appending: false)
+      if retainCompleteScope, scope(kind) == previousScope, loadErrors[kind] == nil {
+        await loadAll(kind)
+      }
+    }
+  }
+
+  func loadMore(_ kind: ProductRecentKind) async {
+    if restoredKinds.contains(kind) { await refresh(kind); return }
+    guard activeLoads[kind] == nil, let page = pages[kind], page.hasMore else { return }
+    await load(kind, offset: page.nextOffset, appending: true)
+  }
+
+  func loadAll(_ kind: ProductRecentKind) async {
+    let expectedScope = scope(kind)
+    await loadIfNeeded(kind)
+    while !Task.isCancelled, scope(kind) == expectedScope {
+      if activeLoads[kind] != nil {
+        for await _ in $isBusy.values {
+          if activeLoads[kind] == nil || Task.isCancelled { break }
+        }
+      }
+      guard !Task.isCancelled, scope(kind) == expectedScope,
+        loadErrors[kind] == nil, let page = pages[kind], page.hasMore else { return }
+      await loadMore(kind)
+      if pages[kind]?.nextOffset == page.nextOffset { return }
+    }
+  }
+
+  func thumbnailBecameVisible(_ item: ProductRecentItem) {
+    visiblePreviewIDs.insert(item.id); manualPreviewIDs.insert(item.id)
+    if thumbnailRevisions[item.id] != previewRevision(item) { startThumbnailLoading([item]) }
+  }
+  func thumbnailBecameHidden(_ item: ProductRecentItem) {
+    visiblePreviewIDs.remove(item.id); manualPreviewIDs.remove(item.id)
+    thumbnailStates[item.id] = nil; retryCounts[item.id] = nil
+    prefetchPreviewIDs.remove(item.id)
+    attemptedPreviewIDs.remove(item.id)
+    pendingPreviews.removeAll { $0.id == item.id }
+    queuedPreviewIDs.remove(item.id)
+    leases[item.id]?.value?.image = nil
+    cancelUnneededThumbnailBatch()
+    if !thumbnailPipeline.cachedIDs.contains(item.id) {
+      thumbnails.removeValue(forKey: item.id); thumbnailImages.removeValue(forKey: item.id); thumbnailRevisions.removeValue(forKey: item.id)
+    }
+  }
+  func sort(_ kind: ProductRecentKind) -> ProductRecentSort { kind == .photos ? photoSort : fileSort }
+  func descending(_ kind: ProductRecentKind) -> Bool { kind == .photos ? photoDescending : fileDescending }
+  func setSort(_ value: ProductRecentSort, kind: ProductRecentKind) {
+    if kind == .photos { photoSort = value } else { fileSort = value }
+    defaults.set(value.rawValue, forKey: kind.rawValue + ".sort")
+    if kind == .files {
+      let stored = CatalogFileSort(rawValue: defaults.string(forKey: "files.browserSort") ?? "")
+      fileOrder = stored?.remote == value ? stored! : (value == .modified ? .modified : .name)
+      defaults.set(fileOrder.rawValue, forKey: "files.browserSort")
+    }
+  }
+  func setFileOrder(_ order: CatalogFileSort) {
+    defaults.set(order.rawValue, forKey: "files.browserSort")
+    setSort(order.remote, kind: .files)
+  }
+  func setDescending(_ value: Bool, kind: ProductRecentKind) {
+    if kind == .photos { photoDescending = value } else { fileDescending = value }
+    defaults.set(value, forKey: kind.rawValue + ".descending")
+  }
+  func loadIfNeeded(_ kind: ProductRecentKind, automatic: Bool = false) async {
+    if restoredKinds.contains(kind), service.status?.connected != true { return }
+    if restoredKinds.contains(kind) || loadedScopes[kind] != scope(kind) || pages[kind] == nil {
+      if automatic { await refresh(kind, automatic: true) }
+      else { await ContentDownloadExecution.$userInitiated.withValue(true) { await refresh(kind) } }
+    }
+  }
+  func warmAfterConnection() async {
+    let generation = UUID(); warmGeneration = generation
+    warmingPreviews = true
+    defer { if warmGeneration == generation { warmingPreviews = false } }
+    await loadIfNeeded(.photos, automatic: true)
+    if !Task.isCancelled, generation == warmGeneration { await thumbnailTask?.value }
+  }
+  private func scope(_ kind: ProductRecentKind) -> String {
+    "\(range.rawValue)|\(kind == .files ? fileFolder : "")|\(service.status?.deviceID ?? contentDeviceID ?? "")|\(sort(kind).rawValue)|\(descending(kind))"
+  }
+  private func previewRevision(_ item: ProductRecentItem) -> String { "2:\(item.modifiedAtMilliseconds):\(item.size)" }
+
+  func prepare(_ item: ProductRecentItem, kind: ProductRecentKind) async -> ProductFile? {
+    if let device = service.status?.deviceID, blockedDevices.contains(device) { return nil }
+    message = L10n.render("전송 사본을 준비하는 중")
+    do {
+      let file: ProductFile = try await service.request(
+        "prepareRecent",
+        parameters: ["kind": kind.rawValue, "id": item.id],
+        feature: kind == .photos ? .photos : .files
+      )
+      message = L10n.render("\(file.name) 받는 중")
+      return file
+    } catch is CancellationError {
+      message = countMessage(kind)
+      return nil
+    } catch {
+      message = error.localizedDescription
+      service.report(error)
+      return nil
+    }
+  }
+
+  private func load(_ kind: ProductRecentKind, offset: Int, appending: Bool) async {
+    if let currentDevice = service.status?.deviceID, blockedDevices.contains(currentDevice) { return }
+    let requestedRange: ProductRecentRange = kind == .files && !fileFolder.isEmpty ? .all : range
+    let selectedRange = range
+    let folder = kind == .files ? fileFolder : ""
+    let deviceID = service.status?.deviceID
+    let requestedSort = sort(kind); let requestedDescending = descending(kind)
+    let scope = self.scope(kind)
+    let key = LoadKey(scope: scope, offset: offset, appending: appending)
+    if activeLoadKeys[kind] == key, let pending = activeLoads[kind] {
+      await withCheckedContinuation { loadWaiters[pending, default: []].append($0) }
+      return
+    }
+    if !appending { scanIDs[kind] = UUID().uuidString; pageSequences[kind] = CatalogPageSequence(); pagingKinds.remove(kind); pageAccess[kind] = nil }
+    let scan = scanIDs[kind] ?? UUID().uuidString
+    let sameScope = loadedScopes[kind] == scope
+    let desiredCount = Limits.pageItems
+    let token = UUID()
+    activeLoads[kind] = token
+    activeLoadKeys[kind] = key
+    loadErrors[kind] = nil; catalogFailures[kind] = nil; catalogStates[kind] = .loading
+    if !sameScope { pages[kind] = nil }
+    isBusy = true
+    message = ""
+    defer {
+      if activeLoads[kind] == token { activeLoads[kind] = nil; activeLoadKeys[kind] = nil }
+      isBusy = !activeLoads.isEmpty
+      let waiters = loadWaiters.removeValue(forKey: token) ?? []
+      waiters.forEach { $0.resume() }
+    }
+    do {
+      var fetched: [ProductRecentItem] = []
+      var next: ProductRecentPage
+      var cursor = offset
+      while true {
+        try Task.checkCancellation()
+        if pagingKinds.contains(kind) {
+          var sequence = pageSequences[kind] ?? CatalogPageSequence()
+          let request = try V2PageRequest(requestID: UUID().uuidString.lowercased(), domain: kind == .photos ? .photos : .files,
+            query: ["kind": .string(kind.rawValue), "range": .string(requestedRange.rawValue), "folder": .string(folder),
+              "sort": .string(requestedSort.rawValue), "direction": .string(requestedDescending ? "desc" : "asc")],
+            cursor: sequence.cursor, budgetBytes: 131_072)
+          let page: V2Page = try await service.request("recent", parameters: [
+            "catalogPage": String(decoding: try V2JSON.encode(request), as: UTF8.self)],
+            feature: kind == .photos ? .photos : .files, target: deviceID)
+          guard activeLoads[kind] == token, self.scope(kind) == scope else { return }
+          try sequence.append(page, domain: kind == .photos ? .photos : .files)
+          let items = page.items
+          let rows = try await BackgroundWork.run {
+            try JSONDecoder().decode([ProductRecentItem].self, from: JSONEncoder().encode(items))
+          }
+          try Task.checkCancellation()
+          guard activeLoads[kind] == token, self.scope(kind) == scope else { return }
+          guard service.allows(kind == .photos ? .photos : .files) else { throw ProductError.remote("disabled") }
+          pageSequences[kind] = sequence
+          next = ProductRecentPage(items: rows, range: requestedRange.rawValue, access: pageAccess[kind] ?? "permission_required",
+            hasMore: !page.complete, nextOffset: cursor + rows.count)
+        } else {
+        next = try await service.request("recent", parameters: [
+          "kind": kind.rawValue, "range": requestedRange.rawValue, "folder": folder,
+          "offset": String(cursor), "limit": String(min(Limits.pageItems, desiredCount - fetched.count)),
+          "sort": requestedSort.rawValue, "direction": requestedDescending ? "desc" : "asc", "scan": scan,
+        ], feature: kind == .photos ? .photos : .files, target: deviceID)
+          if next.pagingAvailable == true {
+            guard activeLoads[kind] == token, self.scope(kind) == scope else { return }
+            pagingKinds.insert(kind); pageSequences[kind] = CatalogPageSequence(); pageAccess[kind] = next.access
+            continue
+          }
+        }
+        try Task.checkCancellation()
+        guard activeLoads[kind] == token, range == selectedRange,
+          kind != .files || fileFolder == folder, service.status?.deviceID == deviceID,
+          sort(kind) == requestedSort, descending(kind) == requestedDescending else { return }
+        fetched += next.items
+        guard next.nextOffset > cursor || !next.hasMore else { throw ProductError.invalidFile }
+        cursor = next.nextOffset
+        if !next.hasMore || fetched.count >= desiredCount { break }
+      }
+      let combined: [ProductRecentItem]
+      if appending, let current = pages[kind] {
+        combined = current.items + fetched
+      } else { combined = fetched }
+      var seen = Set<String>()
+      let items = combined.filter { seen.insert($0.id).inserted }
+      if kind == .files && folder.isEmpty { fileRootFolders = items.filter { $0.isDirectory && $0.folder != nil } }
+      pages[kind] = ProductRecentPage(items: items, range: next.range, access: next.access,
+        hasMore: next.hasMore, nextOffset: next.nextOffset, totalCount: next.totalCount)
+      loadedScopes[kind] = scope; contentDeviceID = deviceID; restoredKinds.remove(kind)
+      let offlineRows = Array(items.prefix(2_000))
+      offlineContent[kind.rawValue] = OfflineRecentContent(scope: scope, page: ProductRecentPage(items: offlineRows,
+        range: next.range, access: next.access, hasMore: next.hasMore || offlineRows.count < items.count,
+        nextOffset: offlineRows.count, totalCount: next.totalCount), folder: folder,
+        range: selectedRange.rawValue, sort: requestedSort.rawValue, descending: requestedDescending)
+      if let deviceID { onOfflineContentChanged?(deviceID, offlineContentSnapshot()) }
+      if let deviceID {
+        await receiptHydration?.load(fetched, kind: kind, device: deviceID, ledger: receiveQueue.receipts,
+          isCurrent: { self.activeLoads[kind] == token && self.scope(kind) == scope && self.service.status?.deviceID == deviceID })
+      }
+      guard activeLoads[kind] == token, service.status?.deviceID == deviceID, self.scope(kind) == scope else { return }
+      catalogStates[kind] = pagingKinds.contains(kind) ? (next.hasMore ? .partial : .complete) : .legacyRange
+      message = items.isEmpty ? emptyMessage(next.access, kind: kind) : countMessage(kind)
+      if kind == .photos {
+        if !appending {
+          thumbnailTask?.cancel(); thumbnailTask = nil; invalidateThumbnailGeneration()
+          pendingPreviews = []; queuedPreviewIDs = []; inFlightPreviewIDs = []; prefetchPreviewIDs = []
+          attemptedPreviewIDs = []
+        }
+        let warm = Array((appending ? fetched : items).prefix(Limits.previewBatchItems))
+        prefetchPreviewIDs.formUnion(warm.map(\.id))
+        startThumbnailLoading(warm + items.filter { visiblePreviewIDs.contains($0.id) })
+      }
+    } catch is CancellationError {
+      if activeLoads[kind] == token { message = countMessage(kind) }
+    } catch {
+      guard activeLoads[kind] == token, !Task.isCancelled else { return }
+      message = error.localizedDescription
+      loadErrors[kind] = message
+      catalogFailures[kind] = CatalogFailure(error); catalogStates[kind] = .stale
+      if !AutomaticReadExecution.prefetch { service.report(error) }
+    }
+  }
+
+  private func countMessage(_ kind: ProductRecentKind) -> String {
+    guard let page = pages[kind] else { return "" }
+    if let total = page.totalCount, total > page.items.count {
+      return L10n.render("\(page.items.count) / \(total)개")
+    }
+    return L10n.render("\(page.items.count)개")
+  }
+
+  private func startThumbnailLoading(_ items: [ProductRecentItem]) {
+    if let device = service.status?.deviceID, blockedDevices.contains(device) { return }
+    for item in items where thumbnailRevisions[item.id] != previewRevision(item)
+      && !inFlightPreviewIDs.contains(item.id) && queuedPreviewIDs.insert(item.id).inserted {
+      if thumbnailRevisions[item.id] != previewRevision(item) {
+        thumbnails[item.id] = nil; thumbnailImages[item.id] = nil; leases[item.id]?.value?.image = nil
+      }
+      thumbnailStates[item.id] = .loading
+      pendingPreviews.append(item)
+    }
+    if pendingPreviews.count > RecentThumbnailPipeline.defaultMaximumTrackedItems {
+      let removed = pendingPreviews.prefix(pendingPreviews.count - RecentThumbnailPipeline.defaultMaximumTrackedItems)
+      for item in removed {
+        thumbnailStates[item.id] = nil
+        attemptedPreviewIDs.remove(item.id)
+      }
+      pendingPreviews = Array(pendingPreviews.suffix(RecentThumbnailPipeline.defaultMaximumTrackedItems))
+      queuedPreviewIDs = Set(pendingPreviews.map(\.id))
+      prefetchPreviewIDs.formIntersection(queuedPreviewIDs.union(inFlightPreviewIDs))
+    }
+    guard thumbnailTask == nil, !pendingPreviews.isEmpty, let target = service.status?.deviceID ?? contentDeviceID else { return }
+    let generation = thumbnailGeneration
+    thumbnailTask = Task { [weak self] in
+      guard let self else { return }
+      defer { if thumbnailGeneration == generation { thumbnailTask = nil; inFlightPreviewIDs = [] } }
+      while !pendingPreviews.isEmpty, !Task.isCancelled {
+        let candidates = Array(pendingPreviews.prefix(Limits.previewBatchItems))
+        pendingPreviews.removeFirst(candidates.count)
+        for item in candidates { queuedPreviewIDs.remove(item.id) }
+        let batch = candidates.filter { thumbnailIsWanted($0.id) }
+        inFlightPreviewIDs = Set(batch.map(\.id))
+        var missing: [ProductRecentItem] = []
+        for item in batch {
+          guard !Task.isCancelled, thumbnailGeneration == generation else { return }
+          if let bytes = await previewCache.read(device: target, namespace: "photo", id: item.id, revision: previewRevision(item)) {
+            await storeThumbnail(bytes, item: item, generation: generation, target: target)
+            if thumbnailRevisions[item.id] != previewRevision(item) {
+              try? await previewCache.invalidate(device: target, namespace: "photo", id: item.id)
+              if attemptedPreviewIDs.insert(item.id).inserted { missing.append(item) }
+            }
+          } else if attemptedPreviewIDs.insert(item.id).inserted { missing.append(item) }
+        }
+        let firstItems = Array(missing.prefix(Limits.requestItems)); let secondItems = Array(missing.dropFirst(Limits.requestItems))
+        async let first = requestThumbnailBatch(firstItems, target: target, generation: generation)
+        async let second = requestThumbnailBatch(secondItems, target: target, generation: generation)
+        let (firstResult, secondResult) = await (first, second)
+        let entries = firstResult.entries + secondResult.entries
+        let skipped = firstResult.skipped.union(secondResult.skipped)
+        guard thumbnailGeneration == generation, (service.status?.deviceID ?? contentDeviceID) == target, !Task.isCancelled else { return }
+        if service.status?.deviceID != target { attemptedPreviewIDs.subtract(missing.map(\.id)) }
+        let requested = Dictionary(uniqueKeysWithValues: missing.map { ($0.id, $0) })
+        for item in missing {
+          if skipped.contains(item.id) {
+            attemptedPreviewIDs.remove(item.id); thumbnailStates[item.id] = nil
+          } else if !entries.contains(where: { $0.id == item.id }), thumbnailStates[item.id] == .loading {
+            thumbnailStates[item.id] = .failed(.unavailable)
+          }
+        }
+        for value in entries {
+          guard let item = requested[value.id], thumbnailIsWanted(item.id) else { continue }
+          if let error = value.error { thumbnailStates[value.id] = .failed(RecentThumbnailFailure(code: error)); continue }
+          guard let bytes = value.data, !bytes.isEmpty, bytes.count <= Limits.thumbnailBytes, value.mime == "image/jpeg" else {
+            thumbnailStates[item.id] = .failed(.invalidImage); continue
+          }
+          await storeThumbnail(bytes, item: item, generation: generation, target: target)
+          if thumbnailRevisions[item.id] == previewRevision(item), thumbnailGeneration == generation {
+            try? await previewCache.write(bytes, device: target, namespace: "photo", id: item.id, revision: previewRevision(item))
+          }
+        }
+        guard thumbnailGeneration == generation, !Task.isCancelled else { return }
+        prefetchPreviewIDs.subtract(batch.map(\.id))
+        inFlightPreviewIDs = []
+        startThumbnailLoading(missing.filter { skipped.contains($0.id) && manualPreviewIDs.contains($0.id) && thumbnailIsWanted($0.id) })
+        attemptedPreviewIDs.formIntersection(visiblePreviewIDs)
+        thumbnailStates = thumbnailStates.filter { visiblePreviewIDs.contains($0.key) || thumbnailPipeline.cachedIDs.contains($0.key) || previewItem?.id == $0.key }
+        scheduleThumbnailRetry()
+      }
+    }
+  }
+  private func requestThumbnailBatch(_ requestedItems: [ProductRecentItem], target: String, generation: UUID) async -> (entries: [ProductPreviewEntry], skipped: Set<String>) {
+    let items = requestedItems.filter { permitsAutomaticContentDownloads() || ContentDownloadExecution.userInitiated || manualPreviewIDs.contains($0.id) }
+    let skipped = Set(requestedItems.map(\.id)).subtracting(items.map(\.id))
+    guard service.status?.deviceID == target, service.allows(.photos), !items.isEmpty,
+      let encoded = try? JSONEncoder().encode(items.map(\.id)),
+      let ids = String(data: encoded, encoding: .utf8) else { return ([], skipped) }
+    do {
+      let manual = ContentDownloadExecution.userInitiated || items.contains { manualPreviewIDs.contains($0.id) }
+      let batch: ProductPreviewBatch = try await AutomaticReadExecution.$prefetch.withValue(!manual) {
+        try await service.request("recentThumbnails", parameters: ["ids": ids], feature: .photos, target: target)
+      }
+      return (batch.entries, skipped)
+    } catch {
+      guard !Task.isCancelled, thumbnailGeneration == generation, service.status?.deviceID == target else { return ([], skipped) }
+      let reason = RecentThumbnailFailure(error)
+      for item in items { thumbnailStates[item.id] = .failed(reason) }
+      return ([], skipped)
+    }
+  }
+  private func thumbnailIsWanted(_ id: String) -> Bool {
+    visiblePreviewIDs.contains(id) || prefetchPreviewIDs.contains(id) || previewItem?.id == id
+  }
+
+  private func cancelUnneededThumbnailBatch() {
+    guard !inFlightPreviewIDs.isEmpty, !inFlightPreviewIDs.contains(where: thumbnailIsWanted) else { return }
+    thumbnailTask?.cancel(); thumbnailTask = nil; invalidateThumbnailGeneration()
+    attemptedPreviewIDs.subtract(inFlightPreviewIDs)
+    inFlightPreviewIDs = []
+    startThumbnailLoading([])
+  }
+
+  private func storeThumbnail(_ bytes: Data, item: ProductRecentItem, generation: UUID, target: String) async {
+    guard thumbnailIsWanted(item.id), !Task.isCancelled else { return }
+    let decode = Task.detached(priority: .utility) { FileThumbnailDecoder.decode(bytes) }
+    let decoded = await withTaskCancellationHandler { await decode.value } onCancel: { decode.cancel() }
+    if decoded == nil, thumbnailGeneration == generation { thumbnailStates[item.id] = .failed(.invalidImage) }
+    guard let decoded, !Task.isCancelled, thumbnailGeneration == generation,
+      (service.status?.deviceID ?? contentDeviceID) == target, thumbnailIsWanted(item.id) else { return }
+    for id in thumbnailPipeline.insert(id: item.id, encodedByteCount: bytes.count,
+      decodedByteCount: decoded.bytesPerRow * decoded.height) {
+      thumbnails.removeValue(forKey: id); thumbnailImages.removeValue(forKey: id); thumbnailRevisions.removeValue(forKey: id)
+    }
+    thumbnailStates[item.id] = .ready; manualPreviewIDs.remove(item.id)
+    if let lease = leases[item.id]?.value, lease.key == "\(target)|\(item.id)|\(previewRevision(item))" {
+      lease.image = NSImage(cgImage: decoded, size: .zero)
+    }
+    retryCounts[item.id] = nil
+    thumbnails[item.id] = bytes
+    thumbnailImages[item.id] = NSImage(cgImage: decoded, size: .zero)
+    thumbnailRevisions[item.id] = previewRevision(item)
+    attemptedPreviewIDs.remove(item.id)
+    prefetchPreviewIDs.remove(item.id)
+  }
+
+  func thumbnailLease(_ item: ProductRecentItem) -> RecentThumbnailLease {
+    let key = "\(service.status?.deviceID ?? contentDeviceID ?? "")|\(item.id)|\(previewRevision(item))"
+    if let lease = leases[item.id]?.value, lease.key == key { return lease }
+    leases[item.id]?.value?.image = nil
+    let lease = RecentThumbnailLease(key: key, image: thumbnailImages[item.id])
+    leases = leases.filter { $0.value.value != nil }; leases[item.id] = WeakThumbnailLease(lease)
+    return lease
+  }
+  func retryThumbnail(_ item: ProductRecentItem) {
+    attemptedPreviewIDs.remove(item.id); retryCounts[item.id] = nil; manualPreviewIDs.insert(item.id)
+    prefetchPreviewIDs.insert(item.id); ContentDownloadExecution.$userInitiated.withValue(true) { startThumbnailLoading([item]) }
+  }
+  func connectivityReturned() {
+    for id in visiblePreviewIDs { retryCounts[id] = nil }
+    let missing = (pages[.photos]?.items ?? []).filter { visiblePreviewIDs.contains($0.id) && thumbnailStates[$0.id] == .failed(.unavailable) }
+    attemptedPreviewIDs.subtract(missing.map(\.id))
+    startThumbnailLoading(missing)
+    scheduleThumbnailRetry()
+  }
+  private func scheduleThumbnailRetry() {
+    guard retryTask == nil, service.status?.connected == true else { return }
+    let candidates = (pages[.photos]?.items ?? []).filter {
+      guard visiblePreviewIDs.contains($0.id), case .failed(let reason) = thumbnailStates[$0.id] else { return false }
+      return reason.transient && (retryCounts[$0.id] ?? 0) < 2 &&
+        (permitsAutomaticContentDownloads() || manualPreviewIDs.contains($0.id))
+    }
+    guard !candidates.isEmpty else { return }
+    let generation = thumbnailGeneration
+    let delay = candidates.map { retryCounts[$0.id] ?? 0 }.max() == 1 ? 2.0 : 0.5
+    retryTask = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+      guard let self, generation == thumbnailGeneration else { return }
+      retryTask = nil
+      for item in candidates where visiblePreviewIDs.contains(item.id) {
+        retryCounts[item.id, default: 0] += 1; attemptedPreviewIDs.remove(item.id)
+      }
+      startThumbnailLoading(candidates.filter { visiblePreviewIDs.contains($0.id) })
+    }
+  }
+  private func invalidateThumbnailGeneration() {
+    retryTask?.cancel(); retryTask = nil
+    thumbnailGeneration = UUID()
+  }
+  func quiesce(device: String) async throws {
+    blockedDevices.insert(device)
+    receiptHydration?.invalidate()
+    receiveQueue.receipts.applyHydrated([:], replacing: Set(receiveQueue.receipts.entries.keys.filter { $0.deviceID == device }))
+    await previewCache.quiesce(device: device)
+    if retiringQueues[device] == nil, service.status?.deviceID == device || contentDeviceID == device {
+      let thumbnail = thumbnailTask, preview = previewTask
+      retiringQueues[device] = receiveQueue
+      reset()
+      await thumbnail?.value; await preview?.value
+    }
+    guard retiringQueues[device]?.isBusy != true else { throw V2Error.busy }
+    retiringQueues[device] = nil
+  }
+  func resume(device: String) async { blockedDevices.remove(device); await previewCache.resume(device: device) }
+
+  private func emptyMessage(_ access: String, kind: ProductRecentKind) -> String {
+    switch access {
+    case "permission_required": kind == .photos
+      ? L10n.render("폰에서 사진 접근을 허용해 주세요.")
+      : L10n.render("폰에서 파일 접근을 허용해 주세요.")
+    case "folder_required": L10n.render("폰에서 파일 접근을 허용해 주세요.")
+    default: range == .thirtyDays ? L10n.render("최근 30일 항목이 없어요.") : L10n.render("표시할 항목이 없어요.")
+    }
+  }
+}

@@ -1,0 +1,8 @@
+<resources>
+    <color name="notification_action_text">#F2F2F2</color>
+    <color name="notification_toggle_on">#78A6FF</color>
+    <color name="notification_toggle_off">#9AA0A6</color>
+    <color name="notification_secondary_text">#BDC1C6</color>
+    <color name="notification_chip_on">#3378A6FF</color>
+    <color name="notification_chip_off">#14FFFFFF</color>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="relay_graphite">#161A1E</color>
+    <color name="relay_icon_silver">#C9D0D5</color>
+    <color name="relay_cyan">#3BD6FF</color>
+    <color name="relay_lime">#A4F53B</color>
+</resources>

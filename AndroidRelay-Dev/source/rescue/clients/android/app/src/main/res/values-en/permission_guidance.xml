@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="permission_selection_unknown">This permission selection is not recognized. Open Settings &gt; Features and permissions and select the feature you want to use.</string>
+    <string name="permission_selection_separate">This feature needs its own access action, not an ordinary app permission request. Open its settings or approval button in Settings &gt; Features and permissions.</string>
+    <string name="permission_check_complete">Ordinary app permissions are checked. Approve screen sharing under Screen in Features and permissions. Set up ADB separately under Devices and connection &gt; ADB pairing.</string>
+    <string name="permission_already_granted">Ordinary app permissions for this feature are already allowed. Enabling features, screen-sharing consent and ADB setup are separate.</string>
+    <string name="permission_launch_failed">Could not open the Android permission request or settings screen. Retry using the current button, or check permissions in phone Settings &gt; Apps &gt; Android Relay.</string>
+    <string name="permission_denied">This permission is still not allowed. Tap Retry or choose Skip.</string>
+    <string name="permission_settings_required">This permission is still not allowed, and Android may not show another request. Open app settings, allow this permission and return.</string>
+    <string name="permission_open_app_settings">Open app settings</string>
+    <string name="permission_request_pending">A permission request is in progress. Finish the Android confirmation before selecting again.</string>
+    <string name="permission_feature_launch_failed">Could not open the feature settings or approval screen. Tap the same button to retry. You can also open it directly under Features and permissions or Devices and connection.</string>
+    <string name="capture_unsupported">Composited screen sharing requires Android 12 or later. Allowing ordinary app permissions does not change this requirement.</string>
+    <string name="capture_opt_in_required">Enable Screen in Settings &gt; Features and permissions, then tap the screen-sharing approval button.</string>
+    <string name="capture_connection_paused">Connection is paused. Tap Reconnect, then tap the screen-sharing approval button.</string>
+    <string name="capture_already_ready">Screen sharing is already approved. Select approved composited screen viewing on Mac.</string>
+    <string name="capture_scope">Screen viewing requires phone permission and is view-only. Remote control requires separate setup.</string>
+    <string name="permission_check_scope">Screen-sharing consent and ADB setup are separate.</string>
+    <string name="capture_open_settings">Open Screen feature and approval settings</string>
+    <string name="capture_sharing_prerequisites">On Android 12 or later, enable Screen and resume the connection, then tap Start sharing to approve Android screen sharing. Ordinary app permissions and ADB setup are separate. This sharing is view only.</string>
+</resources>

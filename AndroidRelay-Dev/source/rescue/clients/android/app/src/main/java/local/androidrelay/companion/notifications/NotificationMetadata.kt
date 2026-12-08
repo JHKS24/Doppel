@@ -1,0 +1,82 @@
+package local.androidrelay.companion.notifications
+
+import android.app.Notification
+import android.content.Context
+import android.content.res.Resources
+import android.content.res.Configuration
+import android.service.notification.StatusBarNotification
+import local.androidrelay.companion.protocolv2.*
+import java.io.File
+
+object NotificationMetadata {
+    private var revisions: NotificationRevisionStore? = null
+    private val redactedText = SystemRedactedTextCache<Configuration>(::Configuration)
+    @Synchronized fun initialize(context: Context) {
+        if (revisions == null) revisions = NotificationRevisionStore(File(context.noBackupFilesDir, "notification-revisions-v1.json"))
+    }
+    fun eligible(value: StatusBarNotification): Boolean = value.notification.flags and Notification.FLAG_LOCAL_ONLY == 0
+    fun text(value: CharSequence?, bytes: Int): String {
+        val string = value?.toString().orEmpty()
+        val result = StringBuilder(); var size = 0
+        var offset = 0
+        while (offset < string.length) {
+            val raw = string.codePointAt(offset)
+            offset += Character.charCount(raw)
+            val point = if (raw in 0xD800..0xDFFF) 0xFFFD else raw
+            val part = String(Character.toChars(point)); size += part.toByteArray(Charsets.UTF_8).size
+            if (size > bytes) break
+            result.append(part)
+        }
+        return result.toString()
+    }
+    @Synchronized fun fields(value: StatusBarNotification): V2NotificationFields {
+        val n = value.notification; val e = n.extras
+        val messaging = e.containsKey(Notification.EXTRA_MESSAGES) || n.category == Notification.CATEGORY_MESSAGE
+        val content = if (value.isOngoing && !messaging) "ongoing" else buildString {
+            append(text(e.getCharSequence(Notification.EXTRA_TITLE), 512)); append('\u0000')
+            append(text(e.getCharSequence(Notification.EXTRA_TEXT), 4096))
+            @Suppress("DEPRECATION")
+            val messages = e.getParcelableArray(Notification.EXTRA_MESSAGES)
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val entries = Notification.MessagingStyle.Message.getMessagesFromBundleArray(messages).takeLast(20).map {
+                    val sender = it.senderPerson
+                    NotificationMessageRevision.Message(text(it.text, 4096), it.timestamp,
+                        sender?.name?.toString(), sender?.key, sender?.uri)
+                }
+                NotificationMessageRevision.appendTo(this, entries, value.postTime,
+                    text(e.getCharSequence(Notification.EXTRA_TEXT), 4096),
+                    if (android.os.Build.VERSION.SDK_INT >= 35 && entries.size == 1) systemRedactedText() else null)
+            } else {
+                messages.orEmpty().filterIsInstance<android.os.Bundle>().takeLast(20).forEach {
+                    if (it.containsKey("time") && it.containsKey("text")) {
+                        append('\u0000'); append(it.getLong("time")); append(':'); append(text(it.getCharSequence("text"), 4096))
+                    }
+                }
+            }
+        }
+        val revision = checkNotNull(revisions) { "unavailable" }
+            .revision(value.key, NotificationRevisionStore.hash(content))
+        return V2NotificationFields(
+            visibility = when (n.visibility) { Notification.VISIBILITY_PUBLIC -> V2Visibility.PUBLIC; Notification.VISIBILITY_SECRET -> V2Visibility.SECRET; else -> V2Visibility.PRIVATE },
+            localOnly = !eligible(value),
+            publicVersion = n.publicVersion?.let { V2PublicNotification(text(it.extras.getCharSequence(Notification.EXTRA_TITLE), 512), text(it.extras.getCharSequence(Notification.EXTRA_TEXT), 4096)) },
+            groupKey = value.groupKey?.takeIf { value.isGroup }?.let { text(it, 256) },
+            groupSummary = n.flags and Notification.FLAG_GROUP_SUMMARY != 0,
+            alertOnce = n.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0,
+            logicalRevision = revision,
+            imageStatus = if (n.visibility != Notification.VISIBILITY_PUBLIC) V2ImageStatus.RESTRICTED
+                else if (NotificationDetails.hasImage(n)) V2ImageStatus.LOADING else V2ImageStatus.ABSENT)
+    }
+    private fun systemRedactedText(): String? {
+        val resources = Resources.getSystem()
+        return redactedText.get(resources.configuration) {
+            runCatching {
+                val id = resources.getIdentifier("redacted_notification_message", "string", "android")
+                if (id == 0) null else resources.getString(id).takeIf { it.isNotEmpty() }
+            }.getOrNull()
+        }
+    }
+    @Synchronized fun forget(key: String) { checkNotNull(revisions).forget(key) }
+    @Synchronized fun retain(keys: Set<String>) { checkNotNull(revisions).retain(keys) }
+    @Synchronized internal fun currentRevisions(): Set<String> = checkNotNull(revisions).currentRevisions()
+}

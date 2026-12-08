@@ -1,0 +1,32 @@
+{
+  "format": "android-relay-screen-server-inputs-v1",
+  "upstreamCommit": "2926c06c5dc3064ae6d8db706f1a98a37cfcf3f0",
+  "snapshotSHA256": "78b466e61d5b248315e21e9ae6555fa1b20ac13e8682e948b0c23e20ad1895c0",
+  "patch": "clients/macos/Scripts/sdl-cocoa-mouse-buttons.patch",
+  "patchSHA256": "d113d7ca772065d91e018cd734eb69340ca470e1b7cc146bb312425c9c9fcfee",
+  "serverSHA256": "7d4c0a797ecd919db978e82036ed53893676892b0941da23d98c470515c9b028",
+  "build": "JDK 17, Android platform/build-tools 36, server/build_without_gradle.sh",
+  "sourceFiles": {
+    "server/src/main/java/com/genymobile/scrcpy/RotationLease.java": "febcf6db5746c0673adca3987f8400461532a0ac493b91a67d6705adb440c519",
+    "server/src/main/java/com/genymobile/scrcpy/Server.java": "9ca3d03c9aea0ed368f869a62633307b078d3c4bf0eab6851f0a68f58d42db40",
+    "server/src/main/java/com/genymobile/scrcpy/control/Controller.java": "8aee227582d970f3bfc2364cfc18109dcfd29ecf93eec8b5413a832a60a40929",
+    "server/src/main/java/com/genymobile/scrcpy/control/OneHandGeometry.java": "f29bccd72ed709c50e05cde7c5ec674f360e128f53a02da17aec3299a34a2ee1",
+    "server/src/main/java/com/genymobile/scrcpy/control/OneHandGestureEpoch.java": "5b0d7310ff7c00425d36acf640a14e67a6552e77a8ec1e838d44f1732a447e00",
+    "server/src/main/java/com/genymobile/scrcpy/control/OneHandTouchDevice.java": "d3c35006f6af59d445546d492ff9fcd5b34019d8a4da2bca31b8330695b280b3",
+    "server/src/main/java/com/genymobile/scrcpy/control/SamsungOneHandInput.java": "fa4a8de44be69f4653730bb6cf66f766d9f792ba8d6eec7a7d313c464930a398",
+    "server/src/main/java/com/genymobile/scrcpy/device/Device.java": "a7df863a2f601636332afe0c3507dd09b621ab9e400a4723a86d1b446bf72abd",
+    "server/src/main/java/com/genymobile/scrcpy/device/RotationOverride.java": "a050d720941b51322e12271d14e4a7687fc3a2472d9beef14b86e5082ff32142",
+    "server/src/main/java/com/genymobile/scrcpy/wrappers/ActivityManager.java": "7e1f8fbbb7a0c38ce31ffad2b660010f8f52374a2d2365dd34022f6e5ff57ee7",
+    "server/src/main/java/com/genymobile/scrcpy/wrappers/ContentProvider.java": "47c07d59da82e6b7e7ee7871695d0847df0833afbc056690422461398ed39b81",
+    "server/src/main/java/com/genymobile/scrcpy/device/KeepActive.java": "168ec9b8c713861a6909383f93a3534e42d807ceffab4945ed7ffd9417dfed9d",
+    "server/src/main/java/com/genymobile/scrcpy/wrappers/PowerManager.java": "444406291a1286244d934bb3e1249d07798b9bda2a130a6b0586aeb91e33d913",
+    "server/src/main/java/com/genymobile/scrcpy/control/ControlMessage.java": "fcf41a948557ada04861ea2955537d6f923a45f8a3e7d8e7deea5ab7bd358fa9",
+    "server/build_without_gradle.sh": "1420b70d79b5f09dfc05daed2f125049eb2d0ab158b23484454cbf566598ca03",
+    "server/src/main/java/com/genymobile/scrcpy/video/CaptureControl.java": "ea6dc945c6bad5cf3bb54f027082e2e0da823a73ffcd002d587ce59ca8273a40",
+    "server/src/main/java/com/genymobile/scrcpy/video/SurfaceEncoder.java": "b60d964725891dc4f29cbfa25a97a9d88cd8ebcd3dc87f712a0b423f1ad6988a",
+    "server/src/main/java/com/genymobile/scrcpy/control/ControlMessageReader.java": "d26496e5b55d9bdfe3d1f03f851cce545b5fe293bf2b55b77293b8d0275d28fc",
+    "server/src/main/java/com/genymobile/scrcpy/video/GatewayBitrate.java": "16b222c23ce302e09088a7442020428f04c3b3d016c9e40763efee3ef87706f4",
+    "server/src/main/java/com/genymobile/scrcpy/control/OneHandSettingsCache.java": "cd0bbe34e3f296a18d162b3b013255fc16b38825b6daabc9d02a27035a4d81fb",
+    "server/src/main/java/com/genymobile/scrcpy/control/RotationRequests.java": "65dda9ec2871a69b46a1320107d54fafee8aeb59f03a1fb8e5be3fa6f4e49395"
+  }
+}

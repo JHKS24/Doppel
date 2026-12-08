@@ -1,0 +1,23 @@
+{
+  "format": "android-relay-release-inputs-v1",
+  "platformTools": {
+    "version": "37.0.1-15733141",
+    "files": {
+      "adb": "1811e253b21b12cbfda7201ebaf86c10e7ddcb5c606a7a81f7c82b4c429c2d3b",
+      "NOTICE.txt": "356cc66516060e4da6bdc53e6f0bbb8e8101673f326b73c68d535eddd04dd7b1",
+      "source.properties": "2dccd788c0234d8cf7f7457377e57f57527a86a629c6ed54feb8af0f549dac38"
+    }
+  },
+  "rtcSources": {
+    "libdatachannel-0.24.4": "8e330edebfe766b44f59be427e0454fd18964d4e",
+    "mbedtls-3.6.7": "068ff080b369adfac81509f9b57b2afabaf82dc5"
+  },
+  "nativeArtifacts": {
+    ".deps/build/rtc-macos/combined/libRelayRTC.a": "18efab891bd3eb09c351bac3eefcecc433d93b811acc313ec70a493f04925071",
+    ".deps/build/rtc-android/jniLibs/arm64-v8a/libandroid_relay_rtc.so": "c3ee7749eaeebb6531d46826d4dc9a1cab16577e04b8401fd2c419e31448e4ea"
+  },
+  "nativeArtifactRTCSources": {
+    "libdatachannel-0.24.4": "8e330edebfe766b44f59be427e0454fd18964d4e",
+    "mbedtls-3.6.7": "068ff080b369adfac81509f9b57b2afabaf82dc5"
+  }
+}

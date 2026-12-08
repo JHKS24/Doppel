@@ -1,0 +1,1075 @@
+{
+  "schemaVersion": 2,
+  "grammar": {
+    "maxCommandBytes": 4096,
+    "maxPipelineCommands": 4,
+    "hiddenCodePointRanges": [
+      [
+        0,
+        8
+      ],
+      [
+        11,
+        31
+      ],
+      [
+        127,
+        160
+      ],
+      [
+        173,
+        173
+      ],
+      [
+        847,
+        847
+      ],
+      [
+        1564,
+        1564
+      ],
+      [
+        4447,
+        4447
+      ],
+      [
+        4448,
+        4448
+      ],
+      [
+        6068,
+        6068
+      ],
+      [
+        6069,
+        6069
+      ],
+      [
+        6155,
+        6159
+      ],
+      [
+        5760,
+        5760
+      ],
+      [
+        8192,
+        8207
+      ],
+      [
+        8232,
+        8239
+      ],
+      [
+        8287,
+        8303
+      ],
+      [
+        12288,
+        12288
+      ],
+      [
+        12644,
+        12644
+      ],
+      [
+        65024,
+        65039
+      ],
+      [
+        65279,
+        65279
+      ],
+      [
+        65440,
+        65440
+      ],
+      [
+        65529,
+        65531
+      ],
+      [
+        113824,
+        113827
+      ],
+      [
+        119155,
+        119162
+      ],
+      [
+        917504,
+        917631
+      ],
+      [
+        917760,
+        917999
+      ]
+    ],
+    "reservedWords": [
+      "if",
+      "then",
+      "else",
+      "elif",
+      "fi",
+      "case",
+      "esac",
+      "for",
+      "select",
+      "while",
+      "until",
+      "do",
+      "done",
+      "in",
+      "function",
+      "time",
+      "{",
+      "}",
+      "!",
+      "[[",
+      "]]",
+      "coproc"
+    ]
+  },
+  "bindings": {
+    "P": "App-verified related PID and start identity",
+    "I": "App-selected interface",
+    "E": "App-known peer or relay numeric endpoint, rechecked with network cost/scope",
+    "B": "Installed Doppel or engine bundle",
+    "package": "This build’s Doppel package",
+    "port": "App-selected endpoint port",
+    "url": "App-resolved URL from the known HTTPS endpoints; never a URL supplied by the model",
+    "userId": "App-verified Android user ID of this Doppel installation"
+  },
+  "matching": {
+    "wholeCommand": true,
+    "unknownOptions": false,
+    "duplicateOptions": false,
+    "extraOperands": false
+  },
+  "macProfiles": [
+    {
+      "id": "mac.swVers",
+      "command": "sw_vers",
+      "path": "/usr/bin/sw_vers",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          {
+            "oneOf": [
+              "-productVersion",
+              "-buildVersion"
+            ]
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "mac.uname",
+      "command": "uname",
+      "path": "/usr/bin/uname",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          {
+            "oneOf": [
+              "-s",
+              "-r",
+              "-m"
+            ]
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "mac.sysctl",
+      "command": "sysctl",
+      "path": "/usr/sbin/sysctl",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "-n",
+          {
+            "oneOf": [
+              "hw.ncpu",
+              "hw.logicalcpu",
+              "hw.physicalcpu",
+              "hw.memsize",
+              "hw.pagesize"
+            ]
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "mac.ps",
+      "command": "ps",
+      "path": "/bin/ps",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "-p",
+          {
+            "binding": "P"
+          },
+          "-o",
+          "pid,ppid,pgid,state,etime,pcpu,pmem"
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "mac.lsof",
+      "command": "lsof",
+      "path": "/usr/sbin/lsof",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "-nP",
+          "-a",
+          "-p",
+          {
+            "binding": "P"
+          },
+          "-iTCP",
+          "-FpPnT"
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "mac.ifconfig",
+      "command": "ifconfig",
+      "path": "/sbin/ifconfig",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          {
+            "binding": "I"
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "mac.route",
+      "command": "route",
+      "path": "/sbin/route",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "-n",
+          "get",
+          {
+            "binding": "E"
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "mac.netstat",
+      "command": "netstat",
+      "path": "/usr/sbin/netstat",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "-rn",
+          "-f",
+          {
+            "oneOf": [
+              "inet",
+              "inet6"
+            ]
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "mac.pmset",
+      "command": "pmset",
+      "path": "/usr/bin/pmset",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "-g",
+          {
+            "oneOf": [
+              "cap",
+              "therm"
+            ]
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "mac.codesign",
+      "command": "codesign",
+      "path": "/usr/bin/codesign",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "-d",
+          "-v",
+          {
+            "binding": "B"
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "mac.spctl",
+      "command": "spctl",
+      "path": "/usr/sbin/spctl",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "--status"
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "mac.ping",
+      "command": "ping",
+      "path": "/sbin/ping",
+      "classification": "connectivity",
+      "grantEligible": true,
+      "forms": [
+        [
+          "-n",
+          "-c",
+          {
+            "oneOf": [
+              "1",
+              "2",
+              "3",
+              "4",
+              "5",
+              "6",
+              "7",
+              "8",
+              "9",
+              "10"
+            ]
+          },
+          "-t",
+          "12",
+          {
+            "binding": "E"
+          }
+        ]
+      ],
+      "constraints": [
+        "appKnownNumericEndpoint"
+      ]
+    },
+    {
+      "id": "mac.nc",
+      "command": "nc",
+      "path": "/usr/bin/nc",
+      "classification": "connectivity",
+      "grantEligible": true,
+      "forms": [
+        [
+          "-n",
+          "-z",
+          "-G",
+          "3",
+          "-w",
+          "3",
+          {
+            "binding": "E"
+          },
+          {
+            "binding": "port"
+          }
+        ]
+      ],
+      "constraints": [
+        "singleEndpoint"
+      ]
+    },
+    {
+      "id": "mac.curl",
+      "command": "curl",
+      "path": "/usr/bin/curl",
+      "classification": "connectivity",
+      "grantEligible": true,
+      "forms": [
+        [
+          "-q",
+          "-sS",
+          "-I",
+          "--proto",
+          "=https",
+          "--connect-timeout",
+          "5",
+          "--max-time",
+          "10",
+          "-o",
+          "/dev/null",
+          "-w",
+          "%{http_code} %{time_connect} %{time_appconnect} %{time_total}",
+          {
+            "binding": "url"
+          }
+        ]
+      ],
+      "constraints": [
+        "appSelectedURL"
+      ]
+    }
+  ],
+  "phoneProfiles": [
+    {
+      "id": "phone.getprop",
+      "command": "getprop",
+      "path": "/system/bin/getprop",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          {
+            "oneOf": [
+              "ro.build.version.sdk",
+              "ro.build.version.release",
+              "ro.build.version.security_patch",
+              "ro.product.cpu.abilist"
+            ]
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "phone.settingsGlobal",
+      "command": "settings",
+      "path": "/system/bin/settings",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "get",
+          "global",
+          {
+            "oneOf": [
+              "adb_enabled",
+              "adb_wifi_enabled",
+              "low_power"
+            ]
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "phone.settingsSystem",
+      "command": "settings",
+      "path": "/system/bin/settings",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "get",
+          {
+            "insert": {
+              "literal": "--user"
+            }
+          },
+          {
+            "insert": {
+              "binding": "userId"
+            }
+          },
+          "system",
+          {
+            "oneOf": [
+              "accelerometer_rotation",
+              "user_rotation",
+              "screen_brightness_mode",
+              "screen_off_timeout"
+            ]
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "phone.battery",
+      "command": "dumpsys",
+      "path": "/system/bin/dumpsys",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "battery",
+          "get",
+          {
+            "oneOf": [
+              "present",
+              "ac",
+              "usb",
+              "wireless",
+              "status",
+              "level",
+              "temp",
+              "counter"
+            ]
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "phone.wm",
+      "command": "wm",
+      "path": "/system/bin/wm",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          {
+            "oneOf": [
+              "size",
+              "density"
+            ]
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "phone.packagePath",
+      "command": "pm",
+      "path": "/system/bin/pm",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "path",
+          {
+            "insert": {
+              "literal": "--user"
+            }
+          },
+          {
+            "insert": {
+              "binding": "userId"
+            }
+          },
+          {
+            "binding": "package"
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "phone.ip",
+      "command": "ip",
+      "path": "/system/bin/ip",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          "addr",
+          "show",
+          "dev",
+          {
+            "binding": "I"
+          }
+        ],
+        [
+          "link",
+          "show",
+          "dev",
+          {
+            "binding": "I"
+          }
+        ],
+        [
+          "route",
+          "get",
+          {
+            "binding": "E"
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "phone.proc",
+      "command": "cat",
+      "path": "/system/bin/cat",
+      "classification": "read",
+      "grantEligible": true,
+      "forms": [
+        [
+          {
+            "oneOf": [
+              "/proc/uptime",
+              "/proc/loadavg",
+              "/proc/meminfo"
+            ]
+          }
+        ]
+      ],
+      "constraints": []
+    },
+    {
+      "id": "phone.ping",
+      "command": "ping",
+      "path": "/system/bin/ping",
+      "classification": "connectivity",
+      "grantEligible": true,
+      "forms": [
+        [
+          "-n",
+          "-c",
+          {
+            "oneOf": [
+              "1",
+              "2",
+              "3",
+              "4",
+              "5",
+              "6",
+              "7",
+              "8",
+              "9",
+              "10"
+            ]
+          },
+          "-w",
+          "12",
+          {
+            "binding": "E"
+          }
+        ]
+      ],
+      "constraints": [
+        "appKnownNumericEndpoint"
+      ]
+    },
+    {
+      "id": "phone.wifiEnable",
+      "command": "svc",
+      "path": "/system/bin/svc",
+      "classification": "mutation",
+      "grantEligible": false,
+      "forms": [
+        [
+          "wifi",
+          "enable"
+        ]
+      ],
+      "constraints": [
+        "localPhoneOnly"
+      ]
+    }
+  ],
+  "stdinFilters": [
+    {
+      "id": "filter.grep",
+      "command": "grep",
+      "paths": {
+        "mac": "/usr/bin/grep",
+        "phone": "/system/bin/grep"
+      },
+      "forms": [
+        [
+          "-F",
+          "-e"
+        ],
+        [
+          "-F",
+          "-c",
+          "-e"
+        ],
+        [
+          "-F",
+          "-n",
+          "-e"
+        ],
+        [
+          "-F",
+          "-n",
+          "-c",
+          "-e"
+        ],
+        [
+          "-F",
+          "-v",
+          "-e"
+        ],
+        [
+          "-F",
+          "-v",
+          "-c",
+          "-e"
+        ],
+        [
+          "-F",
+          "-v",
+          "-n",
+          "-e"
+        ],
+        [
+          "-F",
+          "-v",
+          "-n",
+          "-c",
+          "-e"
+        ],
+        [
+          "-F",
+          "-i",
+          "-e"
+        ],
+        [
+          "-F",
+          "-i",
+          "-c",
+          "-e"
+        ],
+        [
+          "-F",
+          "-i",
+          "-n",
+          "-e"
+        ],
+        [
+          "-F",
+          "-i",
+          "-n",
+          "-c",
+          "-e"
+        ],
+        [
+          "-F",
+          "-i",
+          "-v",
+          "-e"
+        ],
+        [
+          "-F",
+          "-i",
+          "-v",
+          "-c",
+          "-e"
+        ],
+        [
+          "-F",
+          "-i",
+          "-v",
+          "-n",
+          "-e"
+        ],
+        [
+          "-F",
+          "-i",
+          "-v",
+          "-n",
+          "-c",
+          "-e"
+        ]
+      ],
+      "valueOptions": {
+        "-e": {
+          "type": "text"
+        }
+      },
+      "fileOperands": false
+    },
+    {
+      "id": "filter.head",
+      "command": "head",
+      "paths": {
+        "mac": "/usr/bin/head",
+        "phone": "/system/bin/head"
+      },
+      "forms": [
+        [],
+        [
+          "-n"
+        ],
+        [
+          "-c"
+        ]
+      ],
+      "valueOptions": {
+        "-n": {
+          "type": "decimal",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "-c": {
+          "type": "decimal",
+          "minimum": 1,
+          "maximum": 65536
+        }
+      },
+      "fileOperands": false
+    },
+    {
+      "id": "filter.tail",
+      "command": "tail",
+      "paths": {
+        "mac": "/usr/bin/tail",
+        "phone": "/system/bin/tail"
+      },
+      "forms": [
+        [],
+        [
+          "-n"
+        ],
+        [
+          "-c"
+        ]
+      ],
+      "valueOptions": {
+        "-n": {
+          "type": "decimal",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "-c": {
+          "type": "decimal",
+          "minimum": 1,
+          "maximum": 65536
+        }
+      },
+      "fileOperands": false
+    },
+    {
+      "id": "filter.wc",
+      "command": "wc",
+      "paths": {
+        "mac": "/usr/bin/wc",
+        "phone": "/system/bin/wc"
+      },
+      "forms": [
+        [],
+        [
+          "-w"
+        ],
+        [
+          "-c"
+        ],
+        [
+          "-c",
+          "-w"
+        ],
+        [
+          "-l"
+        ],
+        [
+          "-l",
+          "-w"
+        ],
+        [
+          "-l",
+          "-c"
+        ],
+        [
+          "-l",
+          "-c",
+          "-w"
+        ]
+      ],
+      "valueOptions": {},
+      "fileOperands": false
+    }
+  ],
+  "phoneOmissions": [
+    {
+      "command": "awk",
+      "reason": "General programs can read files and execute commands."
+    },
+    {
+      "command": "sed",
+      "reason": "General programs and file operands exceed the fixed projection."
+    },
+    {
+      "command": "sort",
+      "reason": "Not part of the reviewed first stdin filter set."
+    },
+    {
+      "command": "find",
+      "reason": "Recursive filesystem traversal exceeds the public file list."
+    },
+    {
+      "command": "du",
+      "reason": "Recursive filesystem traversal exceeds the public file list."
+    },
+    {
+      "command": "dumpsys",
+      "reason": "Only battery get is a reviewed projection; broad dumps can contain private data."
+    },
+    {
+      "command": "content",
+      "reason": "Providers include Doppel provisioning and private content."
+    },
+    {
+      "command": "am",
+      "reason": "Activity/service and process management can bypass app policy."
+    },
+    {
+      "command": "pm",
+      "reason": "Only path for this build is allowed; other verbs can change packages or permissions."
+    },
+    {
+      "command": "input",
+      "reason": "Input injection is never allowed."
+    },
+    {
+      "command": "screencap",
+      "reason": "Screen contents are not collected."
+    },
+    {
+      "command": "logcat",
+      "reason": "Logs can contain message bodies and secrets."
+    },
+    {
+      "command": "settings put",
+      "reason": "Arbitrary settings writes bypass typed actions and permission policy."
+    },
+    {
+      "command": "svc data",
+      "reason": "Data scope changes require typed actions and affected-device approval."
+    },
+    {
+      "command": "cmd",
+      "reason": "Generic system service dispatch is outside the reviewed profiles."
+    },
+    {
+      "command": "interpreters",
+      "reason": "Arbitrary programs cannot enforce the phone fixed command policy."
+    }
+  ],
+  "macImmediateRefusal": {
+    "commands": [
+      "sudo",
+      "su",
+      "security",
+      "pbpaste",
+      "pbcopy",
+      "screencapture",
+      "osascript",
+      "open",
+      "launchctl",
+      "adb"
+    ],
+    "contextual": [
+      {
+        "command": "defaults",
+        "operation": "write",
+        "target": "doppelPreferences"
+      },
+      {
+        "command": "defaults",
+        "operation": "delete",
+        "target": "doppelPreferences"
+      },
+      {
+        "command": "defaults",
+        "operation": "import",
+        "target": "doppelPreferences"
+      },
+      {
+        "command": "defaults",
+        "operation": "rename",
+        "target": "doppelPreferences"
+      },
+      {
+        "command": "kill",
+        "operation": "signal",
+        "target": "doppelProcess"
+      },
+      {
+        "command": "killall",
+        "operation": "signal",
+        "target": "doppelProcess"
+      },
+      {
+        "command": "pkill",
+        "operation": "signal",
+        "target": "doppelProcess"
+      }
+    ],
+    "paths": [
+      "doppelStorage"
+    ],
+    "hints": {
+      "sudo": {
+        "reason": "privilegeEscalation",
+        "hint": "Run diagnostics as the logged-in user; privilege escalation is not available."
+      },
+      "su": {
+        "reason": "privilegeEscalation",
+        "hint": "Run diagnostics as the logged-in user; changing users is not available."
+      },
+      "security": {
+        "reason": "secretAccess",
+        "hint": "Keychain and secrets are not available to shell commands."
+      },
+      "pbpaste": {
+        "reason": "clipboardAccess",
+        "hint": "Clipboard contents are not available to shell commands."
+      },
+      "pbcopy": {
+        "reason": "clipboardAccess",
+        "hint": "Shell commands cannot write the clipboard."
+      },
+      "screencapture": {
+        "reason": "screenCapture",
+        "hint": "Screen contents are not available to shell commands."
+      },
+      "osascript": {
+        "reason": "automation",
+        "hint": "Apple events and simulated input are not available to shell commands."
+      },
+      "open": {
+        "reason": "externalLaunch",
+        "hint": "Launching applications outside the shell sandbox is not available."
+      },
+      "launchctl": {
+        "reason": "externalLaunch",
+        "hint": "Managing services outside the shell sandbox is not available."
+      },
+      "adb": {
+        "reason": "adbRouteRequired",
+        "hint": "Use adb shell <one listed phone read command>; device and server options are selected by the app."
+      },
+      "doppelPreferences": {
+        "reason": "doppelPreferences",
+        "hint": "Use a listed Doppel action to change Doppel settings."
+      },
+      "doppelProcess": {
+        "reason": "doppelProcess",
+        "hint": "Shell commands cannot signal Doppel processes or their process groups."
+      },
+      "doppelStorage": {
+        "reason": "doppelStorage",
+        "hint": "Doppel storage is not available to shell commands; use a listed diagnostic read."
+      }
+    }
+  }
+}

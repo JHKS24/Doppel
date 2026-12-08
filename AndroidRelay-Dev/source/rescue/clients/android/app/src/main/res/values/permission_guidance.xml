@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="permission_selection_unknown">선택한 권한 항목을 찾을 수 없어요. 설정 &gt; 기능과 권한에서 사용할 기능을 선택해 주세요.</string>
+    <string name="permission_selection_separate">이 기능은 일반 앱 권한 요청으로 승인하지 않아요. 설정 &gt; 기능과 권한에서 해당 기능의 설정 또는 승인 버튼을 선택해 주세요.</string>
+    <string name="permission_check_complete">일반 앱 권한을 확인했어요. 화면 공유 승인은 기능과 권한의 화면에서, ADB 설정은 기기와 연결의 ADB 페어링에서 별도로 진행해 주세요.</string>
+    <string name="permission_already_granted">이 기능의 일반 앱 권한은 이미 허용됐어요. 기능 켜기, 화면 공유 승인과 ADB 설정은 별도예요.</string>
+    <string name="permission_launch_failed">Android 권한 요청 또는 설정 화면을 열지 못했어요. 현재 버튼으로 다시 시도하거나, 휴대폰 설정 &gt; 앱 &gt; Android Relay에서 권한을 확인해 주세요.</string>
+    <string name="permission_denied">아직 이 권한이 허용되지 않았어요. 다시 시도를 누르거나 건너뛰기를 선택해 주세요.</string>
+    <string name="permission_settings_required">아직 허용되지 않았고 Android가 요청 창을 다시 표시하지 않을 수 있어요. 앱 설정 열기에서 이 권한을 허용한 뒤 돌아와 주세요.</string>
+    <string name="permission_open_app_settings">앱 설정 열기</string>
+    <string name="permission_request_pending">권한 요청이 진행 중이에요. Android 확인을 마친 뒤 다시 선택해 주세요.</string>
+    <string name="permission_feature_launch_failed">선택한 기능의 설정 또는 승인 화면을 열지 못했어요. 같은 버튼으로 다시 시도해 주세요. 기능과 권한 또는 기기와 연결에서 직접 설정할 수도 있어요.</string>
+    <string name="capture_unsupported">합성 화면 공유는 Android 12 이상에서 지원해요. 일반 앱 권한을 허용해도 이 제한은 바뀌지 않아요.</string>
+    <string name="capture_opt_in_required">설정 &gt; 기능과 권한에서 화면 기능을 켠 뒤 화면 공유 승인 버튼을 눌러 주세요.</string>
+    <string name="capture_connection_paused">연결이 일시 중지됐어요. 다시 연결한 뒤 화면 공유 승인을 눌러 주세요.</string>
+    <string name="capture_already_ready">이미 화면 공유를 승인했어요. Mac에서 폰에서 승인한 합성 화면 보기를 선택해 주세요.</string>
+    <string name="capture_scope">화면 보기는 폰의 승인이 필요하며 보기 전용입니다. 화면을 직접 조작하려면 별도 연결 설정이 필요합니다.</string>
+    <string name="permission_check_scope">화면 공유 승인과 ADB 설정은 별도예요.</string>
+    <string name="capture_open_settings">화면 기능과 승인 설정 열기</string>
+    <string name="capture_sharing_prerequisites">Android 12 이상에서 화면 기능을 켜고 연결을 재개한 뒤 공유 시작을 눌러 Android 화면 공유를 승인해 주세요. 일반 앱 권한과 ADB 설정은 별도이며 이 공유는 보기 전용이에요.</string>
+</resources>

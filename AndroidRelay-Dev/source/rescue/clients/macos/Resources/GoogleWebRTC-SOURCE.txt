@@ -1,0 +1,11 @@
+Google libwebrtc binary provenance
+
+Package: GetStream/webrtc 145.17.0
+Source revision: eeff9252f32a40d1671974c31c096ce9fa776130
+AAR SHA-256: 18c462cd44ece0d4cea249062b726257c91a94bda3e4609120a72d295020c3e8
+XCFramework zip SHA-256: 46c44a4eea7173cafbc6d3bae06dc3793eab4649d13530af029570ce30b524d8
+
+Doppel packages the pinned upstream LICENSE, PATENTS, NOTICE, Apache-2.0
+and THIRD_PARTY_LICENSES.txt. The third-party collection records immutable
+dependency revisions, source URLs and SHA-256 values from the pinned DEPS
+and upstream license generator. prepare_webrtc_release.py verifies its hash.

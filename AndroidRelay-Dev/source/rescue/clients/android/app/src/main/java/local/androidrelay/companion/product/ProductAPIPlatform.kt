@@ -1,0 +1,47 @@
+package local.androidrelay.companion.product
+
+import android.content.Context
+import local.androidrelay.companion.protocolv2.V2Event
+import local.androidrelay.companion.relay.RelayCallStateReader
+import org.json.JSONObject
+
+internal class ProductAPIPlatform(
+    private val context: Context,
+    val callRead: () -> V2Event = { RelayCallStateReader.observe(context) },
+    val bluetooth: (String, String?, String?) -> JSONObject = { epoch, request, address ->
+        if (request == null) ProductBluetoothAudio.statusV2(context, epoch, address)
+        else ProductBluetoothAudio.fresh(context, epoch, request, address)
+    },
+    private val status: ((Boolean) -> JSONObject)? = null,
+    val connectionDebugging: (Boolean?, Boolean) -> Map<String, Any?> = { enabled, wirelessOnly ->
+        if (enabled == null) local.androidrelay.companion.adb.ConnectionDebugging.state(context)
+        else {
+            check(local.androidrelay.companion.adb.ConnectionDebugging.request(context, enabled, local.androidrelay.companion.adb.ConnectionDebugging.Scope.of(wirelessOnly))) { "unavailable" }
+            mapOf("accepted" to true)
+        }
+    },
+    val adbUserEnable: (String, String, () -> Boolean) -> Map<String, Any?> = { pairingID, requestID, authorized ->
+        local.androidrelay.companion.adb.WirelessAdbBootSettings.enableForUser(context, pairingID, requestID, authorized)
+    },
+    val page: (String, String, local.androidrelay.companion.protocolv2.V2PageRequest,
+        local.androidrelay.companion.relay.RelayProviderReadRegistration?, Boolean) -> JSONObject = { pairing, action, request, register, numberIdentities ->
+        val decorate: ((List<Map<String, Any?>>) -> List<Map<String, Any?>>)? = if (numberIdentities)
+            { rows -> local.androidrelay.companion.messages.PhoneNumberIdentity.augmentRows(context, rows) } else null
+        JSONObject(local.androidrelay.companion.relay.RelayPagedSources.page(context, pairing, action, request, register, decorate).toMap())
+    },
+    val wirelessAdbRestoreConsent: (String, Boolean?, () -> Boolean) -> Map<String, Any?> = { pairingID, allowed, authorized ->
+        check(authorized()) { "permission" }
+        if (allowed == null) local.androidrelay.companion.adb.WirelessAdbBootSettings.automaticRestoreConsent(context, pairingID)
+        else local.androidrelay.companion.adb.WirelessAdbBootSettings.setAutomaticRestoreConsent(context, pairingID, allowed, authorized)
+    },
+    val phoneAdbState: (String) -> Pair<Boolean, Boolean> = { pairingID ->
+        val configuration = runCatching { local.androidrelay.companion.relay.RelayConfigurationStore.loadPairing(context, pairingID) }.getOrNull()
+        val approved = local.androidrelay.companion.adb.OnDeviceAdb.gatewayApproved(context, configuration)
+        approved to (approved && local.androidrelay.companion.adb.OnDeviceAdb.isScreenReady(context))
+    },
+    val mediaCommand: (JSONObject) -> JSONObject = { ProductMedia.command(context, it) },
+) {
+    fun readStatus(refreshPassive: Boolean, recipientAdb: Pair<Boolean, Boolean>? = null,
+        includeBluetooth: Boolean = true): JSONObject = status?.invoke(refreshPassive)
+        ?: ProductDevice.status(context, refreshPassive, recipientAdb, includeBluetooth)
+}

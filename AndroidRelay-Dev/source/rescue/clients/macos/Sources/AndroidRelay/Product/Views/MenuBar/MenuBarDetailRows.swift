@@ -1,0 +1,86 @@
+import AndroidRelayCore
+import SwiftUI
+
+struct MenuBarNotificationRow: View {
+  let item: AndroidNotificationSnapshot
+  let collection: ProductCollections
+  let showBodies: Bool
+  var identityEpoch = 0
+
+  private struct IconIdentity: Hashable {
+    let device: Int
+    let package: String
+    let profile: String?
+    let current: Bool?
+  }
+
+  var body: some View {
+    let preview = MenuBarNotificationPreview(item, showBodies: showBodies)
+    HStack(alignment: .top, spacing: RelayMetrics.Spacing.m) {
+      MenuBarNotificationIcon(item: item, collection: collection)
+        .id(IconIdentity(device: identityEpoch, package: item.packageName,
+          profile: item.sourceProfileID, current: item.sourceIsCurrentProfile))
+      VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xxs) {
+        Text(preview.appName).font(.callout.weight(.semibold)).lineLimit(1)
+        if let title = preview.title { Text(title).font(.callout).lineLimit(1) }
+        if let body = preview.body {
+          Text(body).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        }
+      }.frame(maxWidth: .infinity, alignment: .leading)
+      Text(RelayFormat.time(Date(timeIntervalSince1970: Double(item.postedAtEpochMilliseconds) / 1_000)))
+        .font(.caption2).foregroundStyle(.secondary).fixedSize()
+    }
+    .padding(.horizontal, RelayMetrics.Spacing.xs).padding(.vertical, RelayMetrics.Spacing.s)
+    .frame(maxWidth: .infinity, minHeight: RelayMetrics.Size.menuNotificationMinimumHeight, alignment: .leading)
+    .accessibilityElement(children: .combine)
+  }
+}
+
+struct MenuBarPlayerRow: View {
+  let item: ProductMedia
+  @ObservedObject var collection: ProductCollections
+  @ObservedObject var service: ProductService
+  @ObservedObject var audio: AudioSharingController
+  var focus: FocusState<MenuBarFocus?>.Binding
+
+  var body: some View {
+    HStack(spacing: RelayMetrics.Spacing.m) {
+      Group {
+        if let image = collection.mediaArtwork(for: item) {
+          Image(nsImage: image).resizable().scaledToFill()
+        } else {
+          Image(systemName: "music.note").frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.quaternary)
+        }
+      }.frame(width: RelayMetrics.Size.avatar, height: RelayMetrics.Size.avatar).clipShape(RoundedRectangle(cornerRadius: RelayMetrics.Radius.small)).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xxs) {
+        Text(item.title.isEmpty ? (item.playing ? L10n.render("재생 중") : L10n.render("일시 정지됨")) : item.title)
+          .font(.callout.weight(.semibold)).lineLimit(2).help(item.title)
+        Text(collection.mediaIsStale ? MediaStalePresentation.line(collection.mediaReadFailure) : item.playing
+          ? (audio.state == .sharing ? L10n.render("Mac에서 재생 중") : L10n.render("폰에서 재생 중"))
+          : L10n.render("일시 정지됨"))
+          .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }.frame(maxWidth: .infinity, alignment: .leading)
+      HStack(spacing: .zero) {
+        ForEach(presentation.controls, id: \.focus) { control($0) }
+      }
+    }
+    .padding(RelayMetrics.Spacing.m).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: RelayMetrics.Radius.large))
+    .task(id: item.artworkKey) { await collection.loadMediaArtwork(item) }
+  }
+
+  private var presentation: MenuBarPlayerPresentation {
+    MenuBarPlayerPresentation(item: item, allowed: service.allows(.notifications),
+      stale: collection.mediaIsStale, pending: collection.pendingMediaActions.contains(item.id))
+  }
+
+  private func control(_ control: MenuBarMediaControl) -> some View {
+    Button { Task { await collection.mediaAction(control.action, id: item.id) } } label: {
+      Image(systemName: control.symbol).font(.callout).frame(width: RelayMetrics.Size.compactRow, height: RelayMetrics.Size.compactRow)
+    }
+    .buttonStyle(MenuBarButtonStyle())
+    .disabled(!presentation.isEnabled(control))
+    .menuBarFocus(focus, equals: control.focus)
+    .accessibilityLabel(control.title).help(control.title)
+  }
+}

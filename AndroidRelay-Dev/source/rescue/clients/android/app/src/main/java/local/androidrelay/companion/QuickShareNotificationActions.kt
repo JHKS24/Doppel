@@ -1,0 +1,185 @@
+package local.androidrelay.companion
+
+import local.androidrelay.companion.UiText
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.view.View
+import android.widget.RemoteViews
+import local.androidrelay.companion.adb.ConnectionDebugging
+import local.androidrelay.companion.product.ConnectionActionReceiver
+import local.androidrelay.companion.product.PhoneOff
+import local.androidrelay.companion.product.PhoneOffActivity
+import local.androidrelay.companion.product.ProductRuntime
+import local.androidrelay.companion.product.ProductSettings
+import local.androidrelay.companion.relay.PathManager
+import local.androidrelay.companion.relay.RelayPhoneSessions
+
+object QuickShareNotificationActions {
+    enum class Mode { ACTIVE, STOPPED, OFF }
+
+    private enum class Toggle(val cell: Int, val icon: Int, val title: Int, val labelOn: Int, val labelOff: Int,
+                              val iconOn: Int, val iconOff: Int, val shortName: String, val fullName: String,
+                              val scope: ConnectionDebugging.Scope) {
+        WIRELESS(R.id.notification_wireless, R.id.notification_wireless_icon, R.id.notification_wireless_title,
+            R.id.notification_wireless_label_on, R.id.notification_wireless_label_off,
+            R.drawable.ic_notification_wireless_on, R.drawable.ic_notification_wireless_off, "무선", "무선 디버깅",
+            ConnectionDebugging.Scope.WIRELESS),
+        USB(R.id.notification_usb, R.id.notification_usb_icon, R.id.notification_usb_title,
+            R.id.notification_usb_label_on, R.id.notification_usb_label_off,
+            R.drawable.ic_notification_usb_on, R.drawable.ic_notification_usb_off, "USB", "USB 디버깅",
+            ConnectionDebugging.Scope.USB),
+    }
+
+    fun mode(context: Context): Mode = ProductSettings(context).let {
+        when { it.off -> Mode.OFF; it.connected -> Mode.ACTIVE; else -> Mode.STOPPED }
+    }
+
+    fun route(): String? = when (RelayPhoneSessions.current()?.paths?.kind) {
+        PathManager.Kind.USB -> UiText.text("USB로 연결됨")
+        PathManager.Kind.LAN -> UiText.text("같은 Wi-Fi로 연결됨")
+        PathManager.Kind.WIRELESS_ADB -> UiText.text("무선 디버깅으로 연결됨")
+        PathManager.Kind.RELAY_DIRECT, PathManager.Kind.RELAY_WSS -> UiText.text("인터넷으로 연결됨")
+        null -> null
+    }
+
+    data class Status(val name: String, val detail: String? = null, val text: String = listOfNotNull(name, detail).joinToString(", "))
+
+    fun status(title: String, route: String?, otherMacs: Int = RelayPhoneSessions.connectedMacCount() - 1): Status {
+        val others = if (otherMacs > 0) UiText.format("외 {0}대", otherMacs) else null
+        val named = if (otherMacs > 0) UiText.format("{0} 외 {1}대", title, otherMacs) else title
+        return Status(title, listOfNotNull(others, route).joinToString(", ").ifEmpty { null }, listOfNotNull(named, route).joinToString(", "))
+    }
+
+    fun stateKey(context: Context, status: Status, mode: Mode = mode(context)): String =
+        "${status.text}|$mode|${ConnectionDebugging.fingerprint(context)}"
+
+    fun content(context: Context, status: Status, openApp: PendingIntent, mode: Mode = mode(context), big: Boolean = false): RemoteViews =
+        RemoteViews(context.packageName, if (big) R.layout.notification_quick_share_big else R.layout.notification_quick_share).apply {
+            setTextViewText(R.id.notification_status_name, status.name)
+            setTextViewText(R.id.notification_status_detail, status.detail.orEmpty())
+            setViewVisibility(R.id.notification_status_detail, if (status.detail == null) View.GONE else View.VISIBLE)
+            setContentDescription(R.id.notification_status, status.text)
+            setOnClickPendingIntent(R.id.notification_status, openApp)
+            toggle(context, this, big, Toggle.WIRELESS, ConnectionDebugging.wirelessEnabled(context))
+            toggle(context, this, big, Toggle.USB, ConnectionDebugging.usbEnabled(context))
+            action(this, R.id.notification_send, R.id.notification_send_label, UiText.text(if (big) "클립보드 보내기" else "보내기"),
+                UiText.text("휴대폰 클립보드를 Mac으로 보내기"), sendIntent(context), mode == Mode.ACTIVE)
+            action(this, R.id.notification_receive, R.id.notification_receive_label, if (big) UiText.text("클립보드 받기") else UiText.text("받기", "클립보드"),
+                UiText.text("Mac 클립보드를 휴대폰으로 받기"), receiveIntent(context), mode == Mode.ACTIVE)
+            val turnOn = mode == Mode.OFF
+            setImageViewResource(R.id.notification_connect_icon, if (turnOn) R.drawable.ic_notification_power else R.drawable.ic_notification_connect)
+            val connect = UiText.text(if (turnOn) "켜기" else "다시 연결")
+            action(this, R.id.notification_connect, R.id.notification_connect_label, connect, connect,
+                if (turnOn) turnOnIntent(context) else connectionIntent(context, false), mode != Mode.ACTIVE)
+            action(this, R.id.notification_open, R.id.notification_open_label, UiText.text("열기"),
+                UiText.format("{0} 열기", local.androidrelay.companion.product.ProductName.app), openApp, true)
+            action(this, R.id.notification_off, R.id.notification_off_label, UiText.text("끄기"),
+                UiText.format("{0} 끄기", local.androidrelay.companion.product.ProductName.app), offIntent(context), mode != Mode.OFF)
+        }
+
+    private fun toggle(context: Context, views: RemoteViews, big: Boolean, toggle: Toggle, on: Boolean) = with(views) {
+        val name = UiText.text(toggle.fullName)
+        setImageViewResource(toggle.icon, if (on) toggle.iconOn else toggle.iconOff)
+        setTextViewText(toggle.title, name)
+        val label = if (big) UiText.text(if (on) "켜짐" else "꺼짐") else UiText.text(toggle.shortName)
+        setTextViewText(toggle.labelOn, label); setTextViewText(toggle.labelOff, label)
+        setViewVisibility(toggle.labelOn, if (on) View.VISIBLE else View.GONE)
+        setViewVisibility(toggle.labelOff, if (on) View.GONE else View.VISIBLE)
+        if (big) setInt(toggle.cell, "setBackgroundResource", if (on) R.drawable.notification_chip_on else R.drawable.notification_chip_off)
+        setContentDescription(toggle.cell, UiText.format(if (on) "{0} 켜짐, 누르면 꺼져요" else "{0} 꺼짐, 누르면 켜져요", name))
+        setOnClickPendingIntent(toggle.cell, debuggingIntent(context, toggle.scope, !on))
+    }
+
+    private fun action(views: RemoteViews, cell: Int, label: Int, text: String, description: String, intent: PendingIntent, visible: Boolean) = with(views) {
+        setViewVisibility(cell, if (visible) View.VISIBLE else View.GONE)
+        if (!visible) return@with
+        setTextViewText(label, text)
+        setContentDescription(cell, description)
+        setOnClickPendingIntent(cell, intent)
+    }
+
+    fun showDisconnected(context: Context, pauseExpired: Boolean = false) {
+        if (ProductSettings(context).off) { PhoneOff.showNotice(context); return }
+        val status = if (pauseExpired) Status(UiText.text("일시 중지가 끝났어요. 다시 연결을 눌러 주세요"))
+            else ProductRuntime.macName.ifBlank { "Mac" }.let { Status(it, UiText.text("연결 끊김"), UiText.format("{0}, 연결 끊김", it)) }
+        postStandalone(context, standaloneBuilder(context, status, UiText.text("다시 연결을 누르면 연결돼요"), Mode.STOPPED)
+            .setAutoCancel(false).build())
+    }
+
+    fun refreshStandalone(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (runCatching { manager.activeNotifications.none { it.id == CONTROL_NOTIFICATION_ID } }.getOrDefault(true)) return
+        val settings = ProductSettings(context)
+        if (settings.off) PhoneOff.showNotice(context) else showDisconnected(context, pauseExpired = settings.connected)
+    }
+
+    fun clearDisconnected(context: Context) {
+        context.getSystemService(NotificationManager::class.java).cancel(CONTROL_NOTIFICATION_ID)
+    }
+
+    internal fun standaloneBuilder(context: Context, status: Status, text: String, mode: Mode): Notification.Builder {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CONTROL_CHANNEL, UiText.text("연결 관리"), NotificationManager.IMPORTANCE_LOW).apply {
+            setShowBadge(false)
+        })
+        val openApp = PendingIntent.getActivity(context, 735, Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Notification.Builder(context, CONTROL_CHANNEL)
+            .setSmallIcon(R.drawable.product_notification)
+            .setContentTitle(status.text)
+            .setContentText(text)
+            .setContentIntent(openApp)
+            .setStyle(Notification.DecoratedCustomViewStyle())
+            .setCustomContentView(content(context, status, openApp, mode))
+            .setCustomBigContentView(content(context, status, openApp, mode, big = true))
+            .setShowWhen(false)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+    }
+
+    internal fun postStandalone(context: Context, notification: Notification) {
+        runCatching { context.getSystemService(NotificationManager::class.java).notify(CONTROL_NOTIFICATION_ID, notification) }
+    }
+
+    internal fun connectionIntent(context: Context, connectionEnabled: Boolean): PendingIntent =
+        PendingIntent.getBroadcast(context, if (connectionEnabled) 733 else 734,
+            Intent(context, ConnectionActionReceiver::class.java).setAction(
+                if (connectionEnabled) ConnectionActionReceiver.DISCONNECT else ConnectionActionReceiver.CONNECT),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    internal fun debuggingIntent(context: Context, scope: ConnectionDebugging.Scope, enabled: Boolean): PendingIntent {
+        val action = when (scope) {
+            ConnectionDebugging.Scope.ALL -> if (enabled) ConnectionActionReceiver.DEBUG_ALL_ON else ConnectionActionReceiver.DEBUG_ALL_OFF
+            ConnectionDebugging.Scope.WIRELESS -> if (enabled) ConnectionActionReceiver.DEBUG_WIRELESS_ON else ConnectionActionReceiver.DEBUG_WIRELESS_OFF
+            ConnectionDebugging.Scope.USB -> if (enabled) ConnectionActionReceiver.DEBUG_USB_ON else ConnectionActionReceiver.DEBUG_USB_OFF
+        }
+        return PendingIntent.getBroadcast(context, 736 + scope.ordinal * 2 + (if (enabled) 1 else 0),
+            Intent(context, ConnectionActionReceiver::class.java).setAction(action),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    private fun sendIntent(context: Context): PendingIntent = PendingIntent.getActivity(context, 742,
+        Intent(context, QuickShareActivity::class.java).setAction(QuickShareActivity.ACTION_SEND_CLIPBOARD)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    private fun receiveIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(context, 743,
+        Intent(context, ConnectionActionReceiver::class.java).setAction(ConnectionActionReceiver.CLIPBOARD_RECEIVE),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    private fun offIntent(context: Context): PendingIntent = PendingIntent.getActivity(context, 744,
+        Intent(context, PhoneOffActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    internal fun turnOnIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(context, 745,
+        Intent(context, ConnectionActionReceiver::class.java).setAction(ConnectionActionReceiver.TURN_ON),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    private const val CONTROL_CHANNEL = "product.connection.controls"
+    private const val CONTROL_NOTIFICATION_ID = 4211
+}

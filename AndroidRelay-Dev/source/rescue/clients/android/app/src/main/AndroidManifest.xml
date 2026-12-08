@@ -1,0 +1,275 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_COMPANION_SELF_MANAGED" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
+
+    <queries>
+        <intent>
+            <action android:name="android.settings.BLUETOOTH_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".RelayApplication"
+        android:localeConfig="@xml/locales_config"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="${relayAppLabel}"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.AndroidRelay"
+        android:usesCleartextTraffic="false">
+
+        <receiver android:name=".product.FindPhoneStopReceiver" android:exported="false" />
+        <receiver android:name=".product.ConnectionActionReceiver" android:exported="false" />
+        <receiver android:name=".product.v4.HelperNoticeReceiver" android:exported="false" />
+        <activity android:name=".relay.CompanionInstallConsentActivity"
+            android:exported="false" android:noHistory="true" />
+        <receiver android:name=".relay.CompanionInstallStatusReceiver" android:exported="false" />
+        <receiver android:name=".messages.ProductMMSReceiver" android:exported="false" />
+        <provider android:name=".messages.MmsOutgoingProvider" android:authorities="${relayAuthorityPrefix}.mms.outgoing"
+            android:exported="false" android:grantUriPermissions="true" />
+        <activity android:name=".product.DndSettingsActivity" android:exported="true" android:permission="android.permission.DUMP" android:excludeFromRecents="true" />
+        <provider android:name=".adb.AdbIdentityProvider"
+            android:authorities="${applicationId}.adb.identity"
+            android:exported="true" android:permission="android.permission.DUMP" />
+        <activity android:name=".adb.OnDeviceAdbActivity" android:exported="false" />
+        <activity android:name=".adb.AdbPairingGuideActivity" android:exported="false"
+            android:launchMode="singleTask" android:taskAffinity="${applicationId}.adb.guide"
+            android:excludeFromRecents="true" android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation" />
+        <service android:name=".adb.AdbPairingService" android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <activity
+            android:name=".FindPhoneActivity"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
+
+        <activity
+            android:name=".ShareTextActivity"
+            android:exported="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <activity android:name=".sharing.SharingSettingsActivity" android:exported="false" />
+        <activity android:name=".product.ProductMacMediaActivity" android:exported="false" />
+        <activity android:name=".product.ReverseScreenViewerActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateAlwaysHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation" />
+        <activity android:name=".product.ProductPermissionRequestActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" />
+        <activity android:name=".sharing.ShareFilesActivity" android:exported="false" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:launchMode="singleTop" />
+
+        <activity
+            android:name=".QuickShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:theme="@style/Theme.AndroidRelay.Transparent" />
+
+        <activity
+            android:name=".product.PhoneOffActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:theme="@style/Theme.AndroidRelay.Transparent" />
+
+        <activity
+            android:name=".LauncherActivity"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".guard.PhysicalGuardActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:excludeFromRecents="true" />
+
+        <activity
+            android:name=".guard.GuardSettingsActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
+        <activity android:name=".product.LatencyProbeActivity" android:exported="false"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
+
+        <activity
+            android:name=".product.ProductResourceHistoryActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".product.ProductNotificationPrivacyActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".product.ProductTrackpadActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density" />
+
+        <service
+            android:name=".guard.GuardAccessibilityService"
+            android:process=":screen_guard"
+            android:exported="true"
+            android:label="@string/guard_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/guard_accessibility" />
+        </service>
+
+        <provider
+            android:name=".guard.GuardProvider"
+            android:authorities="${relayAuthorityPrefix}.guard"
+            android:process=":screen_guard"
+            android:exported="true"
+            android:grantUriPermissions="false"
+            android:permission="android.permission.DUMP" />
+
+        <receiver
+            android:name=".guard.GuardReleaseReceiver"
+            android:process=":screen_guard"
+            android:exported="false" />
+
+        <receiver
+            android:name=".guard.PhysicalGuardCommandReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+        </receiver>
+
+        <service
+            android:name=".notifications.RelayNotificationListenerService"
+            android:exported="true"
+            android:label="@string/notification_access_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".relay.RelayForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="remoteMessaging" />
+
+        <service
+            android:name=".product.ProductConnectionService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <service
+            android:name=".ScreenshotCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <receiver
+            android:name=".product.ProductSMSReceiver"
+            android:exported="false" />
+
+        <receiver android:name=".relay.PhonePauseExpiryReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".product.PhoneOffExpiryReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".relay.RelayBootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.USER_UNLOCKED" />
+            </intent-filter>
+        </receiver>
+
+        <provider
+            android:name=".clipboard.ReceivedClipboardProvider"
+            android:authorities="${relayAuthorityPrefix}.clipboard.received"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <provider
+            android:name=".bridge.RelayBridgeProvider"
+            android:authorities="${relayAuthorityPrefix}.bridge"
+            android:exported="true"
+            android:grantUriPermissions="false"
+            android:readPermission="android.permission.DUMP"
+            android:writePermission="android.permission.DUMP" />
+        <activity android:name=".relay.CompositedCaptureActivity" android:exported="false" />
+        <service android:name=".relay.CompositedCaptureService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+    </application>
+</manifest>

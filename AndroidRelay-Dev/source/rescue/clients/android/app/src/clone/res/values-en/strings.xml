@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="notification_access_label">Doppel notification connection</string>
+  <string name="find_phone_detail">Doppel find my phone alert.\nIt stops automatically after 60 seconds.</string>
+  <string name="relay_channel_name">Doppel Mac connection status</string>
+  <string name="guard_accessibility_label">Doppel screen protection</string>
+  <string name="permission_launch_failed">Could not open the Android permission request or settings screen. Retry using the current button, or check permissions in phone Settings &gt; Apps &gt; Doppel.</string>
+</resources>

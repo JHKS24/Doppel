@@ -1,0 +1,7 @@
+scrcpy 4.1 server, Apache-2.0.
+Upstream: https://github.com/Genymobile/scrcpy
+Upstream commit: 2926c06c5dc3064ae6d8db706f1a98a37cfcf3f0
+Doppel changes include input, rotation and video control.
+Source: AndroidRelay-Dev/source/screen-engine/server
+Build: server/build_without_gradle.sh (JDK 17, Android platform/build-tools 36).
+SHA-256: 7d4c0a797ecd919db978e82036ed53893676892b0941da23d98c470515c9b028

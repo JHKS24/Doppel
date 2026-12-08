@@ -1,0 +1,437 @@
+import AndroidRelayCore
+import AppKit
+import SwiftUI
+
+struct MessagesWorkspace: View {
+  @ObservedObject var model: ProductPhoneModel
+  @ObservedObject var service: ProductService
+  var pairings: PairedDeviceStore? = nil
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var composing = false
+  @State private var unreadOnly = false
+  @State private var visibleMessageID: String?
+  @State private var appeared = false
+  @State private var selectionTask: Task<Void, Never>?
+  @State private var phoneSearchQuery: String?
+  @State private var phoneSearchTask: Task<Void, Never>?
+  @State private var phoneSearchRunning = false
+  @State private var searchTarget: String?
+  private var visibleThreads: [MessageThreadEntry] { model.visibleMessageThreads(unreadOnly: unreadOnly) }
+  private var selection: Binding<String?> {
+    Binding(get: { model.selected }, set: { id in if let id { searchTarget = nil; open(id) } })
+  }
+  private var trimmedSearch: String { model.search.trimmingCharacters(in: .whitespacesAndNewlines) }
+  var body: some View {
+    CommunicationsGate(service: service, feature: .messages, pairings: pairings,
+      hasCachedContent: !model.threads.isEmpty || !model.messages.isEmpty) {
+      HSplitView {
+        VStack(spacing: 0) {
+          Picker(L10n.render("문자 필터"), selection: $unreadOnly) {
+            Text(L10n.render("전체")).tag(false)
+            Text(L10n.render("읽지 않음")).tag(true)
+          }.pickerStyle(.segmented).padding(RelayMetrics.Spacing.l)
+          if let notice = model.messageJournalRecoveryNotice {
+            MessageInlineNotice(symbol: "archivebox", text: MessageJournalRecoveryPresentation.text,
+              detail: MessageJournalRecoveryPresentation.detail, actionTitle: MessageJournalRecoveryPresentation.actionTitle) {
+              Task { await model.markMessageJournalRecoveryNoticeSeen() }
+            }.help(MessageJournalRecoveryPresentation.help(notice))
+              .padding(.horizontal, RelayMetrics.Spacing.l).padding(.bottom, RelayMetrics.Spacing.m)
+          }
+          if let query = phoneSearchQuery {
+            phoneSearchResults(query)
+          } else {
+            if !trimmedSearch.isEmpty, model.messagePagingAvailable { phoneSearchButton }
+            threadList
+          }
+          Text(L10n.render("SMS와 MMS만 보여요. RCS 대화는 폰의 메시지 앱에서 확인해 주세요."))
+            .font(.caption).foregroundStyle(.secondary).padding(RelayMetrics.Spacing.l)
+        }.frame(minWidth: RelayMetrics.Size.messageListMinimum, idealWidth: RelayMetrics.Size.messageListIdeal, maxWidth: RelayMetrics.Size.messageListMaximum)
+        conversation.frame(minWidth: RelayMetrics.Size.messageConversationMinimum, maxWidth: .infinity)
+      }
+    }.navigationTitle(L10n.render("문자"))
+      .searchable(text: $model.search, placement: .toolbar, prompt: L10n.render("이름, 번호, 최근 문자 검색"))
+      .toolbar {
+        ToolbarItem {
+          Button { composing = true } label: { Image(systemName: "square.and.pencil") }
+            .help(L10n.render("새 문자")).accessibilityLabel(L10n.render("새 문자"))
+            .keyboardShortcut("n", modifiers: .command)
+        }
+        ToolbarItem {
+          ToolbarRefreshButton(label: L10n.render("새로고침"), busy: ToolbarRefreshBusy.messages(model.threadsLoadState)) {
+            await model.refreshMessages(force: true)
+          }
+        }
+      }
+      .task { await model.refreshMessages() }
+      .onAppear { appeared = true; updateVisibility(appeared: true); if model.composeNumber != nil { composing = true } }
+      .onDisappear { appeared = false; updateVisibility(appeared: false) }
+      .onChange(of: scenePhase) { _, _ in updateVisibility(appeared: appeared) }
+      .onChange(of: model.search) { _, _ in
+        if let query = phoneSearchQuery, query != trimmedSearch { closePhoneSearch() }
+      }
+      .sheet(isPresented: $composing) { NewMessageSheet(model: model, initialNumber: model.composeNumber ?? model.newMessageRecipient) }
+      .onChange(of: model.composeNumber) { _, number in if number != nil { composing = true } }
+  }
+  private func updateVisibility(appeared: Bool) {
+    let visible = appeared && scenePhase != .background
+    if visible != model.messagesVisible { model.setMessagesVisible(visible) }
+  }
+  private func open(_ threadID: String) {
+    selectionTask?.cancel()
+    selectionTask = Task {
+      if !model.threads.contains(where: { $0.id == threadID }) { await model.refreshMessages(includeHistory: false, force: true) }
+      guard !Task.isCancelled else { return }
+      await model.select(threadID)
+    }
+  }
+  @ViewBuilder private var threadList: some View {
+    let threads = visibleThreads
+    switch (model.threads.isEmpty ? model.threadsLoadState : .loaded).presentation(hasContent: !threads.isEmpty) {
+    case .loading:
+      ProgressView(L10n.render("문자 목록 불러오는 중"))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    case .failed:
+      ContentUnavailableView {
+        Label(L10n.render("문자 목록을 불러오지 못했어요"), systemImage: "exclamationmark.bubble")
+      } actions: {
+        Button(L10n.render("새로고침")) { Task { await model.refreshMessages(force: true) } }
+      }
+    case .empty:
+      ContentUnavailableView {
+        Label(model.search.isEmpty ? (unreadOnly ? L10n.render("읽지 않은 문자가 없어요") : L10n.render("아직 문자가 없어요")) : L10n.render("검색 결과가 없어요"), systemImage: "message")
+      } actions: { Button(L10n.render("새 문자")) { composing = true } }
+    case .content:
+      List(selection: selection) {
+        ForEach(threads) { entry in
+          let thread = entry.thread
+          threadRow(entry).tag(thread.id)
+            .contextMenu {
+              Button(L10n.render("전화 걸기")) { Task { await model.dial(number: thread.address) } }
+                .disabled(model.callState.dialReady != true || model.callActionPending || !model.messageRecipientActionsAvailable(in: thread.id))
+              Button(L10n.render("번호 복사")) { copyNumber(thread.address) }
+                .disabled(!model.messageRecipientActionsAvailable(in: thread.id))
+            }
+        }
+      }.listStyle(.inset).listRowSeparator(.hidden)
+        .accessibilityValue(MessageCompletenessNotice.listAccessibilityValue(loadState: model.threadsLoadState,
+          complete: model.threadsComplete) ?? "")
+    }
+    if model.threadsLoadState == .loading, !threads.isEmpty {
+      ProgressView(L10n.render("문자 목록 불러오는 중")).controlSize(.small).padding(RelayMetrics.Spacing.m)
+    }
+    if let notice = MessageCompletenessNotice.resolve(loadState: model.threadsLoadState, complete: model.threadsComplete,
+      pagingAvailable: model.messagePagingAvailable, hasContent: !model.threads.isEmpty,
+      capturedComplete: model.threadsCapturedComplete, stale: model.threadsAreStale) {
+      MessageInlineNotice(symbol: notice.symbol, text: notice.title(list: true), detail: notice.hint(list: true),
+        tint: notice == .failed ? RelayStatusColor.warning : .secondary, actionTitle: notice.actionTitle(list: true)) {
+        Task { await model.refreshMessages(force: true) }
+      }.padding(.horizontal, RelayMetrics.Spacing.l).padding(.top, RelayMetrics.Spacing.m)
+    }
+  }
+  private var phoneSearchButton: some View {
+    Button { startPhoneSearch(trimmedSearch) } label: {
+      Label(L10n.render("폰에서 메시지 내용 검색"), systemImage: "text.magnifyingglass")
+    }.buttonStyle(.borderless).font(.callout)
+      .help(L10n.render("폰에 있는 모든 문자의 내용에서 찾아요"))
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, RelayMetrics.Spacing.l).padding(.bottom, RelayMetrics.Spacing.m)
+  }
+  private func startPhoneSearch(_ query: String) {
+    guard !query.isEmpty else { return }
+    phoneSearchTask?.cancel()
+    phoneSearchQuery = query; phoneSearchRunning = true
+    phoneSearchTask = Task {
+      await model.searchMessageHistory(query)
+      guard !Task.isCancelled, phoneSearchQuery == query else { return }
+      phoneSearchRunning = false
+    }
+  }
+  private func closePhoneSearch() {
+    phoneSearchTask?.cancel(); phoneSearchTask = nil
+    phoneSearchQuery = nil; phoneSearchRunning = false
+    Task { await model.searchMessageHistory("") }
+  }
+  @ViewBuilder private func phoneSearchResults(_ query: String) -> some View {
+    HStack(spacing: RelayMetrics.Spacing.m) {
+      Label(L10n.render("폰 검색 결과"), systemImage: "text.magnifyingglass").font(.callout.weight(.semibold))
+      Spacer(minLength: RelayMetrics.Spacing.m)
+      Button(L10n.render("닫기")) { closePhoneSearch() }.buttonStyle(.link).font(.callout)
+    }.padding(.horizontal, RelayMetrics.Spacing.l).padding(.bottom, RelayMetrics.Spacing.m)
+    if phoneSearchRunning {
+      ProgressView(L10n.render("폰에서 검색하는 중")).frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else if model.messageSearchFailure != nil {
+      ContentUnavailableView {
+        Label(L10n.render("폰에서 검색하지 못했어요"), systemImage: "exclamationmark.magnifyingglass")
+      } actions: { Button(L10n.render("다시 시도")) { startPhoneSearch(query) } }
+    } else if model.messageSearchResults.isEmpty {
+      ContentUnavailableView(L10n.render("검색 결과가 없어요"), systemImage: "text.magnifyingglass")
+    } else {
+      let names = Dictionary(model.threads.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+      List(model.messageSearchResults.uniqueIdentities()) { message in
+        Button { searchTarget = "provider:" + message.id; open(message.threadID) } label: {
+          phoneSearchRow(message, name: names[message.threadID])
+        }
+          .buttonStyle(.plain)
+          .listRowBackground(model.selected == message.threadID ? Color.accentColor.opacity(0.12) : Color.clear)
+      }.listStyle(.inset)
+    }
+  }
+  private func phoneSearchRow(_ message: AndroidTextMessage, name: String?) -> some View {
+    VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
+      HStack(alignment: .firstTextBaseline) {
+        Text(name ?? message.address).fontWeight(.medium).lineLimit(1)
+        Spacer(minLength: RelayMetrics.Spacing.xs)
+        Text(RelayFormat.messageListDate(message.sentAtEpochMilliseconds)).font(.caption).foregroundStyle(.secondary)
+      }
+      Text(message.body).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+    }.padding(.vertical, RelayMetrics.Spacing.s).contentShape(Rectangle())
+  }
+  private func threadRow(_ entry: MessageThreadEntry) -> some View {
+    let thread = entry.thread
+    let evidence = model.seenDevice.map { model.seenState.macEvidence(thread, device: $0) } ?? .unseen
+    let unread = MessageUnreadPresentation.resolve(phoneUnread: model.unreadCount(for: thread), viewedOnMac: evidence == .seen)
+    return HStack(alignment: .top, spacing: RelayMetrics.Spacing.m) {
+      Circle().fill(unread.isEmphasized ? Color.accentColor : .clear).frame(width: RelayMetrics.Size.messageUnreadDot, height: RelayMetrics.Size.messageUnreadDot).padding(.top, RelayMetrics.Spacing.l)
+        .accessibilityHidden(true)
+      ContactAvatar(name: thread.displayName)
+      VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
+        HStack(alignment: .firstTextBaseline) {
+          Text(thread.displayName).fontWeight(unread.isEmphasized ? .bold : .medium).lineLimit(1)
+          Spacer(minLength: RelayMetrics.Spacing.xs)
+          Text(RelayFormat.messageListDate(thread.updatedAtEpochMilliseconds)).font(.caption).foregroundStyle(.secondary)
+        }
+        HStack(alignment: .firstTextBaseline, spacing: RelayMetrics.Spacing.xs) {
+          if model.hasDraft(for: thread.id) {
+            Text(L10n.render("초안")).fontWeight(.semibold).foregroundStyle(RelayStatusColor.danger)
+            Text(model.draftText(for: thread.id).isEmpty ? L10n.render("첨부") : model.draftText(for: thread.id)).foregroundStyle(.secondary).lineLimit(2)
+          } else { Text(thread.lastMessage).foregroundStyle(.secondary).lineLimit(2) }
+          if unread.count > 0 {
+            Spacer(minLength: 0)
+            Text(unread.count.formatted()).font(.caption.weight(.semibold))
+              .foregroundStyle(unread.isEmphasized ? Color.primary : .secondary)
+              .padding(.horizontal, RelayMetrics.Spacing.xs)
+              .background((unread.isEmphasized ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.12)), in: Capsule())
+              .help(unread.isEmphasized ? L10n.render("폰에서 읽지 않음") : L10n.render("폰에서 읽지 않음, Mac에서 확인함"))
+              .accessibilityLabel(unread.accessibilityLabel ?? "")
+          }
+        }.font(.callout)
+        if let code = entry.code { VerificationCodeChip(code: code) }
+      }
+    }.padding(.vertical, RelayMetrics.Spacing.m).contentShape(Rectangle())
+  }
+  @ViewBuilder private var conversation: some View {
+    if let thread = model.threads.first(where: { $0.id == model.selected }) {
+      VStack(spacing: 0) {
+        HStack(spacing: RelayMetrics.Spacing.l) {
+          ContactAvatar(name: thread.displayName, size: RelayMetrics.Size.avatar)
+          VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xxs) {
+            Text(thread.displayName).font(.headline).lineLimit(2)
+            Text(model.hasUnresolvedMessageParticipants(in: thread.id)
+              ? L10n.render("참여자 확인 불가") : L10n.render("전화번호, \(thread.address)"))
+              .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+          }
+          Spacer()
+          Button { Task { await model.dial(number: thread.address) } } label: { Label(L10n.render("전화 걸기"), systemImage: "phone") }
+            .disabled(model.callState.dialReady != true || model.callActionPending || !model.messageRecipientActionsAvailable(in: thread.id))
+            .help(L10n.render("전화 걸기"))
+        }.padding(RelayMetrics.Spacing.xl)
+        Divider()
+        conversationHistory(threadID: thread.id)
+        Divider()
+        if service.status?.sendReady == false {
+          HStack {
+            Text(L10n.render("폰에서 문자 보내기 권한을 허용해 주세요.")).font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Button(L10n.render("기능 켜기")) { SettingsNavigator.open(feature: .messages) }
+          }.padding(.horizontal, RelayMetrics.Spacing.l).padding(.top, RelayMetrics.Spacing.m)
+        }
+        MessageComposer(model: model, threadID: thread.id) { Task { await model.sendDraft(in: thread.id) } }.id(thread.id)
+      }
+    } else {
+      ContentUnavailableView {
+        Label(L10n.render("대화를 선택하세요"), systemImage: "message")
+      } actions: { Button(L10n.render("새 문자")) { composing = true } }
+    }
+  }
+  @ViewBuilder private func conversationHistory(threadID: String) -> some View {
+    let hasContent = !model.messages.isEmpty || model.outgoingMessages.contains { $0.threadID == threadID && $0.providerID == nil }
+    let pending = !hasContent && model.selectionReadID == threadID && model.messagesLoadState == .loaded
+    let loadState = pending ? .loading : model.messagesLoadState
+    switch loadState.presentation(hasContent: hasContent) {
+    case .loading:
+      if loadState == .notRequested && !service.isConnected {
+        ContentUnavailableView(L10n.render("폰이 연결되면 가져올 수 있어요"), systemImage: "iphone.slash")
+      } else {
+        ProgressView(L10n.render("대화 불러오는 중"))
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+    case .failed:
+      ContentUnavailableView {
+        Label(L10n.render("대화를 불러오지 못했어요"), systemImage: "exclamationmark.bubble")
+      } actions: {
+        Button(L10n.render("새로고침")) { open(threadID) }
+      }
+    case .empty:
+      ContentUnavailableView(L10n.render("아직 대화 내용이 없어요"), systemImage: "message")
+    case .content:
+      let notice = threadID.hasPrefix("local:") ? nil : MessageCompletenessNotice.resolve(loadState: loadState,
+        complete: model.messagesComplete, pagingAvailable: model.messagePagingAvailable, hasContent: hasContent,
+        capturedComplete: model.messagesCapturedComplete, stale: model.messagesAreStale)
+      conversationMessages(threadID: threadID, notice: notice)
+        .safeAreaInset(edge: .top) {
+          VStack(spacing: 0) {
+            if loadState == .loading {
+              ProgressView(L10n.render("대화 불러오는 중")).controlSize(.small).padding(RelayMetrics.Spacing.m)
+            }
+            if let notice, notice == .failed {
+              MessageInlineNotice(symbol: notice.symbol, text: notice.title(list: false), tint: RelayStatusColor.warning,
+                actionTitle: notice.actionTitle(list: false)) { open(threadID) }
+                .padding(.horizontal, RelayMetrics.Spacing.xxl).padding(.vertical, RelayMetrics.Spacing.m)
+                .background(.bar)
+            }
+          }
+        }
+    }
+  }
+  private func conversationMessages(threadID: String, notice: MessageCompletenessNotice?) -> some View {
+    let rows = model.messageHistory(threadID: threadID)
+    return GeometryReader { geometry in
+      let contentWidth = max(0, geometry.size.width - RelayMetrics.Spacing.xxl * 2)
+      let bubbleWidth = MessagePolicy.bubbleWidth(available: contentWidth)
+      ScrollView {
+        LazyVStack(spacing: RelayMetrics.Spacing.l) {
+          if let notice, notice != .failed {
+            MessageInlineNotice(symbol: notice.symbol, text: notice.title(list: false), detail: notice.hint(list: false),
+              actionTitle: notice.actionTitle(list: false)) { open(threadID) }
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          ForEach(rows) { row in
+            VStack(spacing: RelayMetrics.Spacing.l) {
+              if row.startsDay { dateSeparator(row.timestamp) }
+              messageRow(row, threadID: threadID, maximumWidth: bubbleWidth)
+            }.id(row.id)
+          }
+        }.padding(RelayMetrics.Spacing.xxl).scrollTargetLayout()
+      }.defaultScrollAnchor(.bottom).scrollPosition(id: $visibleMessageID, anchor: .bottom)
+        .onChange(of: MessageScrollInputs(threadID: threadID, lastID: rows.last?.id, target: searchTarget), initial: true) {
+          previous, current in
+          switch MessageScrollInputs.move(from: previous, to: current, rowIDs: Set(rows.map(\.id)),
+            visible: visibleMessageID, lastOutgoing: rows.last?.outgoing == true) {
+          case .target(let id): visibleMessageID = id; searchTarget = nil
+          case .bottom: visibleMessageID = rows.last?.id
+          case .stay: break
+          }
+        }
+    }
+  }
+  private func messageRow(_ row: MessageHistoryRow, threadID: String, maximumWidth: CGFloat) -> some View {
+    let providerState = MessageProviderState.resolve(message: row.message)
+    let style: MessageBubble.Style = row.local == nil && providerState.isUnsent ? .unsent : (row.outgoing ? .outgoing : .incoming)
+    return HStack(spacing: 0) {
+      if row.outgoing { Spacer(minLength: 0) }
+      VStack(alignment: row.outgoing ? .trailing : .leading, spacing: RelayMetrics.Spacing.xs) {
+        MessageBubble(bodyText: row.body, style: style)
+        if row.message == nil, let local = row.local, local.body.isEmpty, model.sendDetails[local.id]?.contentRemoved == true {
+          Text(L10n.render("전송 기록을 복원했어요")).font(.caption).foregroundStyle(.secondary)
+        }
+        ForEach(row.codes, id: \.self) { VerificationCodeChip(code: $0) }
+        ForEach(row.attachments) { attachment in
+          MessageAttachmentPreview(attachment: attachment, service: service, model: model)
+        }
+        if row.message == nil, let name = row.local?.attachmentName {
+          Label(name, systemImage: "paperclip").font(.caption).lineLimit(2)
+        }
+        if row.message?.partial == true {
+          HStack(spacing: RelayMetrics.Spacing.s) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(RelayStatusColor.warning).accessibilityHidden(true)
+            Text(L10n.render("일부 내용을 불러오지 못했어요")).foregroundStyle(.secondary)
+            Button(L10n.render("다시 불러오기")) { open(threadID) }.buttonStyle(.link)
+          }.font(.caption)
+        }
+        if let local = row.local {
+          OutgoingMessageStatus(message: local, model: model, linkedToHistory: row.message != nil)
+        } else {
+          HStack(spacing: RelayMetrics.Spacing.xs) {
+            Text(RelayFormat.time(Date(timeIntervalSince1970: Double(row.timestamp) / 1_000)))
+            if let sim = providerSIM(row.message) { Text(sim) }
+            if let label = providerState.label {
+              HStack(spacing: RelayMetrics.Spacing.xxs) {
+                Image(systemName: providerState.symbol).accessibilityHidden(true)
+                Text(label)
+              }.foregroundStyle(providerState == .failed ? RelayStatusColor.danger : .secondary)
+            }
+          }.font(.caption2).foregroundStyle(.secondary)
+        }
+      }.frame(maxWidth: maximumWidth, alignment: row.outgoing ? .trailing : .leading)
+      if !row.outgoing { Spacer(minLength: 0) }
+    }
+  }
+  private func providerSIM(_ message: AndroidTextMessage?) -> String? {
+    guard let id = message?.fieldsV2?.subscriptionID.map({ Int($0) }) ?? message?.subscriptionID else { return nil }
+    return model.subscriptionLabel(String(id))
+  }
+  private func dateSeparator(_ timestamp: Int64) -> some View {
+    Text(RelayFormat.messageSeparator(timestamp)).font(.caption).foregroundStyle(.secondary)
+      .frame(maxWidth: .infinity).padding(.vertical, RelayMetrics.Spacing.m)
+  }
+  private func copyNumber(_ number: String) {
+    NSPasteboard.relay.clearContents(); NSPasteboard.relay.setString(number, forType: .string)
+  }
+}
+
+struct CommunicationsGate<Content: View>: View {
+  @ObservedObject var service: ProductService
+  let feature: ProductFeature
+  var pairings: PairedDeviceStore? = nil
+  var hasCachedContent = false
+  @ViewBuilder let content: () -> Content
+  var body: some View {
+    if service.allows(feature), feature != .messages || service.status?.messagesReady == true {
+      content()
+    } else if hasCachedContent, !service.isConnected,
+      service.preferences.policy.permits(feature),
+      service.status?.policy[feature.rawValue] != false {
+      VStack(spacing: 0) {
+        Label(L10n.render("마지막 확인된 내용을 표시 중"), systemImage: "clock.arrow.circlepath")
+          .font(.caption).foregroundStyle(.secondary).padding(RelayMetrics.Spacing.m)
+        content()
+      }
+    } else {
+      ContentUnavailableView {
+        Label(service.isConnected ? L10n.render("폰에서 권한을 확인하세요") : L10n.render("폰을 연결해 주세요"),
+          systemImage: service.isConnected ? "lock" : "iphone")
+      } description: {
+        Text(feature == .messages ? L10n.render("문자를 보려면 폰 연결과 문자 권한이 필요해요.") : L10n.render("최근 통화와 연락처를 보려면 폰 연결과 전화 권한이 필요해요."))
+      } actions: {
+        if service.isConnected {
+          Button(L10n.render("기능 켜기")) { SettingsNavigator.open(feature: feature) }
+        } else {
+          if let pairings {
+            PhoneConnectButton(service: service, pairings: pairings)
+              .buttonStyle(.borderedProminent)
+          } else {
+            Button(L10n.render("폰 연결하기")) { ShellNavigation.shared.connectPhone() }
+              .buttonStyle(.borderedProminent)
+          }
+        }
+      }
+    }
+  }
+}
+
+struct MessageScrollInputs: Equatable {
+  let threadID: String
+  let lastID: String?
+  let target: String?
+
+  enum Move: Equatable { case target(String), bottom, stay }
+
+  static func move(from previous: Self, to current: Self, rowIDs: Set<String>, visible: String?,
+                   lastOutgoing: Bool) -> Move {
+    if let target = current.target, rowIDs.contains(target) { return .target(target) }
+    if previous.threadID != current.threadID { return .bottom }
+    if previous.lastID != current.lastID,
+       previous.lastID == nil || visible == previous.lastID || lastOutgoing { return .bottom }
+    return .stay
+  }
+}

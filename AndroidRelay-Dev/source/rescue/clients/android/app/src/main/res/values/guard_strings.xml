@@ -1,0 +1,4 @@
+<resources>
+<string name="guard_accessibility_label">Android Relay 화면 보호</string>
+<string name="guard_accessibility_description">Mac 사용 중 폰 화면 터치를 막습니다. 화면의 원을 밀거나 연결이 끊기면 해제됩니다. 개인정보나 화면 내용은 읽거나 저장하지 않습니다.</string>
+</resources>

@@ -1,0 +1,475 @@
+import AndroidRelayCore
+import Combine
+import Foundation
+
+@MainActor final class ProductPhoneModel: ObservableObject {
+  @Published var threads: [AndroidMessageThread] = [] {
+    didSet {
+      messageThreadIndex.update(threads); recipientValidationCache.removeAll(); messageParticipantProofCache.removeAll()
+      for thread in threads { rememberPhoneNumberIdentities(thread.phoneNumberIdentity, fields: thread.fieldsV2) }
+    }
+  }
+  let messageThreadIndex = MessageThreadIndex()
+  let messageHistoryIndex = MessageHistoryIndex()
+  let messageThumbnails = MessageThumbnailLoader()
+  var recipientValidationCache: [String: Bool] = [:]
+  var recipientValidationCountryISO: String?
+  var phoneNumberIdentities: [String: V2PhoneNumberIdentity] = [:]
+  var messageParticipantProofCache: [String: Bool] = [:]
+  var recipientValidationPasses = 0
+  @Published var messages: [AndroidTextMessage] = [] {
+    didSet {
+      messageHistoryIndex.invalidate(); recipientValidationCache.removeAll(); messageParticipantProofCache.removeAll()
+      for message in messages { rememberPhoneNumberIdentities(message.phoneNumberIdentity, fields: message.fieldsV2) }
+    }
+  }
+  @Published var contacts: [ProductContact] = [] {
+    didSet {
+      if oldValue != contacts { callDirectory.invalidate() }
+      for contact in contacts { rememberPhoneNumberIdentity(contact.phoneNumberIdentity) }
+    }
+  }
+  @Published var calls: [CallHistoryPayload] = [] {
+    didSet {
+      if oldValue != calls { callDirectory.invalidate() }
+      for call in calls { rememberPhoneNumberIdentity(call.phoneNumberIdentity) }
+    }
+  }
+  let callDirectory = CallDirectoryCache()
+  @Published var callsLoadState = CallListLoadState.notRequested
+  @Published var callsAreStale = false
+  var callSnapshotVersion = 0
+  @Published var contactsAreStale = false
+  @Published var contactsLoadState = CallListLoadState.notRequested
+  let callPoller = CallStatePoller()
+  var readingCallState = false
+  var readingCalls = false
+  var callsRequested = false
+  @Published var callState = ProductCallState(state: .unavailable, controlReady: false)
+  var unavailableCallIdentity: CallIdentity?
+  var callStateObservedAt: Date?
+  var callStateSourceObservedAt: Date?
+  @Published var activeCallStartedAt: Date?
+  @Published var currentCallNumber: String?
+  @Published var selected: String?
+  @Published var dialNumber = ""
+  var requestedDial: (number: String, at: Date)?
+  var drafts = ConversationDraftStore<MessageAttachmentsController>()
+  let unselectedDraftKey = "unselected"
+  let newMessageDraftKey = "compose"
+  @Published var helperHandoffResult: PhoneLauncher.HandoffResult?
+  @Published var composeNumber: String?
+  @Published var newMessageRecipient = "" { didSet { if oldValue != newMessageRecipient { persistMessages() } } }
+  @Published var search = ""
+  @Published var sending = false
+  @Published var sendState = ""
+  @Published private(set) var loading = false
+  @Published var threadsLoadState = MessageLoadingState.notRequested {
+    didSet { updateMessageLoading() }
+  }
+  @Published var messagesLoadState = MessageLoadingState.notRequested {
+    didSet { updateMessageLoading() }
+  }
+  @Published var threadsAreStale = false
+  @Published var staleThreadIDs = Set<String>()
+  var refreshingMessages = false
+  private func updateMessageLoading() {
+    loading = threadsLoadState == .loading || messagesLoadState == .loading
+  }
+  @Published var subscriptions: [ProductSubscription] = []
+  @Published var subscriptionsRevision: String?
+  enum SubscriptionRosterState: Equatable { case notRequested, loading, loaded, permissionRequired, unavailable, failed }
+  @Published var subscriptionRosterState = SubscriptionRosterState.notRequested
+  var loadedSubscriptionsSourceEpoch: String?
+  var defaultSubscriptionID: Int?
+  var attachmentChanges: [String: AnyCancellable] = [:]
+  @Published var outgoingMessages: [LocalOutgoingMessage] = [] {
+    didSet { messageHistoryIndex.invalidate() }
+  }
+  var outgoingAttachments: [String: MessageAttachmentsController] = [:]
+  @Published var seenState: PhoneSeenState {
+    didSet { if oldValue.threads != seenState.threads { messageThreadIndex.invalidateUnread() } }
+  }
+  private let seenDefaults: UserDefaults?
+  private let seenDefaultsKey = "phone.localSeen.v1"
+  var messagesVisible = false
+  var callsVisible = false
+  let service: any PhoneDataTransport
+  let monotonicNow: () -> TimeInterval
+  var generation = UUID() {
+    didSet {
+      cancelSelectionRead()
+      messageThumbnails.cancelPending()
+    }
+  }
+  var latestID: String?
+  var receiptConnectionWasReady = false
+  var receiptTasks: [String: Task<Void, Never>] = [:]
+  var actionReceiptCheckTasks: [String: Task<ActionReceiptResult, Never>] = [:]
+  var receiptCheckTasks: [String: Task<MessageReceiptCheckResult, Never>] = [:]
+  @Published var checkingMessageIDs = Set<String>()
+  @Published var messageReceiptCheckResults: [String: MessageReceiptCheckResult] = [:]
+  var activeMessageSendIDs = Set<String>()
+  var removedMessageRecordIDs: [String: Set<String>] = [:]
+  @Published var messageRecordCleanupInProgress = false
+  var receiptDeadlineSeconds = MessagePolicy.receiptDeadlineSeconds
+  var receiptPollSeconds = MessagePolicy.receiptInitialSeconds
+  @Published var sendDetails: [String: MessageSendDetail] = [:]
+  @Published var messageSendFailure: MessageSendDetail.Failure?
+  @Published var messageSendSizeFailure: MessageSizeFailure?
+  @Published var messagePersistenceFailure: MessageSendDetail.Failure?
+  @Published var messageJournalRecoveryNotice: MessageJournalRecoveryNotice?
+  let messageJournal: MessageJournalStore?
+  var removedMessageDevices = Set<String>()
+  var messageStateDevice: String?
+  var journalDevice: String?
+  var journalWriteTask: Task<Void, Never>?
+  struct PendingJournalWrite {
+    let snapshot: MessageJournalSnapshot
+    let mergeExisting: Bool
+    let context: UUID
+  }
+  var pendingJournalWrites: [String: PendingJournalWrite] = [:]
+  var journalWriterRunning = false
+  var restoringJournal = false
+  var memoryJournals: [String: MessageJournalSnapshot] = [:]
+  var draftKeys = Set<String>()
+  var draftCleanupPasses = 0
+  var selectionReadTask: Task<Void, Never>?
+  var selectionReadID: String?
+  var selectionReadRevision: Int64?
+  var selectionReadOwner = UUID()
+  var selectionReadWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+  @Published var threadsComplete = false
+  @Published var messagesComplete = false
+  @Published var threadsCapturedComplete = false
+  @Published var messagesCapturedComplete = false
+  @Published var messagesAreStale = false
+  @Published var messageSearchAreStale = false
+  @Published var messagePagingAvailable = false
+  @Published var mmsLimitsAvailable = false
+  @Published var mmsLimits: V2MmsLimits?
+  @Published var mmsLimitsLoadState = MessageMetadataLoadState.notRequested
+  @Published var messageSubscriptionsLoadState = MessageMetadataLoadState.notRequested
+  var messageLimitsRefreshTask: Task<Void, Never>?
+  var messageLimitsRequestTask: Task<V2MmsLimits, Error>?
+  var messageLimitsRefreshID = UUID()
+  var subscriptionsRefreshTask: Task<Void, Error>?
+  var subscriptionsRefreshFeature: ProductFeature?
+  var subscriptionsRefreshRequested = false
+  var subscriptionsRefreshID = UUID()
+  var observedSubscriptionsRevision: String?
+  var observedSubscriptionsSourceEpoch: String?
+  @Published var messageSearchFailure: MessageSendDetail.Failure?
+  @Published var messageSearchResults: [AndroidTextMessage] = []
+  var messageSearchID = UUID()
+  var localMessageRevision: Int64?
+  var localMessageCapturedRevision: Int64?
+  var localMessageCapturedEpoch: String?
+  var localCallCapturedEpoch: String?
+  var localCallRevision: Int64?
+  var onOfflineContentChanged: ((String, OfflinePhoneContent) -> Void)?
+  var permitsAutomaticContentDownloads: () -> Bool = { true }
+  var offlineDeniedFeatures = Set<ProductFeature>()
+  var offlineContactsDenied = false
+  var messageRefreshForceRequested = false
+  var callRefreshForceRequested = false
+  var contactsRefreshForceRequested = false
+  var retainedReadDevice: String?
+  var readConnectionWasAvailable = false
+  var messageInventoryScope: ReadCacheScope?
+  var messageContentRevision: String?
+  var messageContentEpoch: String?
+  var messageContentVerified = false
+  var messageContentStatusRevision: Int64?
+  var messageInventoryContentRevision: String?
+  var callContentRevision: String?
+  var callContentEpoch: String?
+  var callContentVerified = false
+  var callContentStatusRevision: Int64?
+  var callInventoryContentRevision: String?
+  var callInventoryScope: ReadCacheScope?
+  var callInventoryFreshness: SnapshotFreshness?
+  var messageHistoryCache: [String: CachedHistory] = [:]
+  var messageHistoryWrites: [String: UUID] = [:]
+  var measureMessageHistory: @Sendable ([AndroidTextMessage]) throws -> Int = { try JSONEncoder().encode($0).count }
+  var messageHistoryLRU: [String] = []
+  var selectedHistoryScope: ReadCacheScope?
+  var selectedHistoryFreshness: SnapshotFreshness?
+  var selectedHistoryGeneration: UUID?
+  var callHistoryRetryCount = 0
+  var callHistoryAttemptedRevision: Int64?
+  var callHistoryRetryTask: Task<Void, Never>?
+  struct ContactReadScope: Equatable {
+    let device: String
+    let context: UUID
+    let epoch: String
+    let revision: String
+    let numberCountryISO: String?
+  }
+  var contactsReadScope: ContactReadScope?
+  var contactsRevisionEpoch: String?
+  struct CallCommandOperation: Equatable {
+    let requestID: String
+    let deviceID: String
+    let action: String
+    let expectedIdentity: CallIdentity?
+    var outcome: CallCommandOutcome
+    var receiptResult: ActionReceiptResult = .unknown
+  }
+  @Published var callCommands: [String: CallCommandOperation] = [:]
+  @Published var callCommandRequestID: String?
+  @Published var callCommandAttempt = 0
+  var callCommandResultSeen: (attempt: Int, state: ProductCallState.State)?
+  @Published var callCommandOutcome: CallCommandOutcome = .idle {
+    didSet {
+      guard let id = callCommandRequestID else { return }
+      callCommands[id]?.outcome = callCommandOutcome
+      if callCommandOutcome == .confirmed { callCommands[id]?.receiptResult = .confirmed }
+      if case .failed(let reason) = callCommandOutcome {
+        let failure: ActionReceiptResult.Failure = switch reason {
+        case .permission: .remote(.permission)
+        case .staleCall: .remote(.stale_call)
+        case .cancelled: .remote(.cancelled)
+        default: .rejected
+        }
+        if case .failed = callCommands[id]?.receiptResult {} else { callCommands[id]?.receiptResult = .failed(failure) }
+      }
+    }
+  }
+  @Published var callAudioOutcome: BluetoothCallController.AudioState = .phoneControlled
+  @Published var callAudioOwnerResult: CallAudioOwnerReply?
+  @Published var callAudioFailure: BluetoothCallController.Failure?
+  var callCommandTimeout: TimeInterval = 8
+  var callObservationInterval: Duration = .milliseconds(100)
+  var callSessionID = UUID().uuidString
+  var activeIdentityBeforeWaiting: String?
+  var callObservedAtUptime: TimeInterval?
+  var callRingingStartedAt: Date?
+  var callRingingObservedAt: Date?
+  var callHistoryAtRing = Set<String>()
+  var missedCallCandidates: [(CallIdentity?, Set<String>, String?, Date, TimeInterval)] = []
+  var onConfirmedMissedCall: ((CallHistoryPayload) -> Void)?
+  let overlayPreferences = CallOverlayPreferences(defaults: ProductDiagnostics.isTestExecutable(CommandLine.arguments.first ?? "") ? nil : .standard)
+  var contactRevision: Int64?
+  private(set) var contextGeneration = UUID()
+  var refreshRequested = false
+  var refreshHistoryRequested = false
+  struct MessagePagedPushKey: Equatable {
+    let deviceID: String
+    let revision: Int64?
+    let sourceEpoch: String?
+    let response: AndroidMessageThreadResponse
+  }
+  var lastMessagePagedPush: MessagePagedPushKey?
+  var lastMessagePagedPushContentRevision: String?
+  var messageReadRequested = false
+  var contactsRequested = false
+  var readingContacts = false
+  var threadSnapshotVersion = 0
+  var messageHistoryVersion = 0
+  var subscriptionsDevice: String?
+  var answerOnMac: (() async -> Void)?
+  let callPanelTracker = CallPanelSessionTracker()
+  @Published var preparingMacAudio = false
+  var onIncomingCall: (() -> Void)?
+  var onCallStateChange: ((ProductCallState) -> Void)?
+  init(service: any PhoneDataTransport, seenDefaults: UserDefaults? = nil, messageJournal: MessageJournalStore? = nil,
+       monotonicNow: @escaping () -> TimeInterval = { V2MonotonicClock.now() }) {
+    self.service = service
+    self.monotonicNow = monotonicNow
+    retainedReadDevice = service.status?.deviceID
+    self.messageJournal = messageJournal ?? (service is ProductService ? MessageJournalStore.production() : nil)
+    let persistence = seenDefaults ?? (service is ProductService ? UserDefaults(suiteName: RelayIdentity.current.scoped("local.androidrelay.product")) : nil)
+    self.seenDefaults = persistence
+    seenState = persistence?.data(forKey: seenDefaultsKey).flatMap {
+      try? JSONDecoder().decode(PhoneSeenState.self, from: $0)
+    } ?? PhoneSeenState()
+  }
+  func readEvidenceIsFresh(_ freshness: SnapshotFreshness?) -> Bool {
+    freshness?.isFresh(at: monotonicNow()) == true
+  }
+  var seenDevice: String? { service.status?.deviceID }
+  var messageContentDevice: String? { service.status?.deviceID ?? retainedReadDevice }
+  func saveSeenState() {
+    guard let seenDefaults else { return }
+    if let data = try? JSONEncoder().encode(seenState) { seenDefaults.set(data, forKey: seenDefaultsKey) }
+  }
+  func reset() {
+    persistMessages()
+    offlineDeniedFeatures = []; offlineContactsDenied = false; contactsAreStale = false
+    messageRefreshForceRequested = false; callRefreshForceRequested = false; contactsRefreshForceRequested = false
+    localMessageCapturedEpoch = nil; localCallCapturedEpoch = nil; callInventoryFreshness = nil
+    clearMessageReadCache(); callInventoryScope = nil; callContentRevision = nil; callContentEpoch = nil; callContentVerified = false; callContentStatusRevision = nil; callInventoryContentRevision = nil; retainedReadDevice = nil; readConnectionWasAvailable = false
+    restoringJournal = true
+    defer { restoringJournal = false }
+    journalDevice = nil; messageStateDevice = nil; messagePersistenceFailure = nil; messageJournalRecoveryNotice = nil
+    for task in receiptTasks.values { task.cancel() }
+    for task in receiptCheckTasks.values { task.cancel() }
+    for task in actionReceiptCheckTasks.values { task.cancel() }
+    actionReceiptCheckTasks.removeAll()
+    receiptCheckTasks.removeAll(); checkingMessageIDs = []; messageReceiptCheckResults = [:]
+    activeMessageSendIDs = []; messageRecordCleanupInProgress = false
+    receiptTasks.removeAll(); sendDetails = [:]; receiptConnectionWasReady = false
+    cancelSelectionRead()
+    draftKeys = []; threadsComplete = false; messagesComplete = false; messagePagingAvailable = false
+    threadsCapturedComplete = false; messagesCapturedComplete = false; messagesAreStale = false; messageSearchAreStale = false
+    messageLimitsRefreshTask?.cancel(); messageLimitsRefreshTask = nil; messageLimitsRefreshID = UUID()
+    messageLimitsRequestTask?.cancel(); messageLimitsRequestTask = nil
+    subscriptionsRefreshTask?.cancel(); subscriptionsRefreshTask = nil; subscriptionsRefreshID = UUID()
+    subscriptionsRefreshRequested = false; subscriptionsRefreshFeature = nil
+    mmsLimitsAvailable = false; mmsLimits = nil; mmsLimitsLoadState = .notRequested
+    messageSubscriptionsLoadState = .notRequested
+    messageSendFailure = nil; messageSendSizeFailure = nil; observedSubscriptionsRevision = nil
+    observedSubscriptionsSourceEpoch = nil; loadedSubscriptionsSourceEpoch = nil
+    messageSearchResults = []; messageSearchFailure = nil; messageSearchID = UUID()
+    contextGeneration = UUID()
+    messageThumbnails.reset()
+    generation = UUID()
+    latestID = nil
+    localMessageRevision = nil; localMessageCapturedRevision = nil; localCallRevision = nil; contactRevision = nil
+    callHistoryRetryTask?.cancel(); callHistoryRetryTask = nil; callHistoryRetryCount = 0
+    callHistoryAttemptedRevision = nil; callAudioOwnerResult = nil; callAudioFailure = nil
+    contactsRevisionEpoch = nil; contactsReadScope = nil; callCommandRequestID = nil; callCommandOutcome = .idle; callAudioOutcome = .phoneControlled
+    callSessionID = UUID().uuidString; unavailableCallIdentity = nil; activeIdentityBeforeWaiting = nil; callObservedAtUptime = nil
+    callRingingStartedAt = nil; callRingingObservedAt = nil; callHistoryAtRing = []; missedCallCandidates = []
+    refreshingMessages = false; readingCalls = false; readingContacts = false
+    refreshRequested = false; refreshHistoryRequested = false; lastMessagePagedPush = nil; lastMessagePagedPushContentRevision = nil
+    messageReadRequested = false; contactsRequested = false
+    subscriptionsDevice = nil; threadSnapshotVersion += 1
+    sending = false; sendState = ""; callActionPending = false; callActionError = nil
+    composeNumber = nil; newMessageRecipient = ""
+    threads = []
+    messages = []
+    phoneNumberIdentities.removeAll(); recipientValidationCountryISO = nil
+    threadsLoadState = .notRequested; messagesLoadState = .notRequested; threadsAreStale = false; staleThreadIDs = []
+    contacts = []
+    calls = []
+    callsAreStale = false; callSnapshotVersion += 1
+    callsLoadState = .notRequested; contactsLoadState = .notRequested
+    callsRequested = false
+    callDirectory.invalidate()
+    callPoller.setEnabled(false)
+    callPanelTracker.reset()
+    callState = ProductCallState(state: .unavailable, controlReady: false)
+    callStateObservedAt = nil
+    callStateSourceObservedAt = nil
+    activeCallStartedAt = nil; currentCallNumber = nil
+    onCallStateChange?(callState)
+    selected = nil
+    drafts = ConversationDraftStore()
+    attachmentChanges = [:]; outgoingAttachments = [:]; outgoingMessages = []
+    dialNumber = ""; requestedDial = nil
+    subscriptions = []; defaultSubscriptionID = nil; subscriptionsRevision = nil; subscriptionRosterState = .notRequested
+  }
+  func reconcileVisibility(_ status: ProductStatus?, policy: ProductPolicy? = nil) {
+    Task { [weak self] in
+      self?.reconcileCallMonitoring()
+      self?.reconcileRecipientComparisonCountry()
+    }
+    let policy = policy ?? service.phonePolicy
+    if let retainedReadDevice, let device = status?.deviceID, retainedReadDevice != device { reset() }
+    if let device = status?.deviceID { retainedReadDevice = device }
+    let connected = policy.connectionPermitted && status?.connected == true
+    if !connected || status?.eventDrivenUpdates != true {
+      messageContentVerified = false; callContentVerified = false
+    }
+    let messagesAllowed = connected && policy.permits(.messages) && status?.policy["messages"] == true && status?.messagesReady == true
+    let callsAllowed = connected && policy.permits(.calls) && status?.policy["calls"] == true
+    let rosterChanged = status?.subscriptionsRevision != nil &&
+      (status?.subscriptionsRevision != observedSubscriptionsRevision || status?.subscriptionsSourceEpoch != observedSubscriptionsSourceEpoch)
+    if callsAllowed || messagesAllowed {
+      if rosterChanged {
+        observedSubscriptionsRevision = status?.subscriptionsRevision
+        observedSubscriptionsSourceEpoch = status?.subscriptionsSourceEpoch
+        subscriptionsRefreshRequested = true
+      }
+      if subscriptionsDevice != status?.deviceID || rosterChanged {
+        Task { [weak self] in
+          do { try await self?.refreshSubscriptions(feature: messagesAllowed ? .messages : .calls) }
+          catch { self?.service.report(error) }
+        }
+      }
+    } else {
+      subscriptionsRefreshTask?.cancel(); subscriptionsRefreshTask = nil; subscriptionsRefreshID = UUID()
+      subscriptionsRefreshRequested = false; subscriptionsRefreshFeature = nil
+      subscriptionsDevice = nil; subscriptions = []; subscriptionsRevision = nil
+      defaultSubscriptionID = nil; subscriptionRosterState = .notRequested
+      messageSubscriptionsLoadState = .notRequested
+    }
+    let messageDenied = !policy.permits(.messages) || contentFeatureDenied(.messages, status: status)
+    if messageDenied {
+      revokeOfflineMessages(); generation = UUID(); cancelSelectionRead()
+      lastMessagePagedPush = nil
+      threadSnapshotVersion += 1
+      messageThumbnails.reset()
+      threads = []; messages = []; staleThreadIDs = []; localMessageRevision = nil; localMessageCapturedRevision = nil
+      threadsAreStale = false; threadsCapturedComplete = false; messagesAreStale = false; messagesCapturedComplete = false; messagesComplete = false
+      threadsLoadState = .notRequested; messagesLoadState = .notRequested
+    }
+    else if !connected {
+      if readConnectionWasAvailable || selectionReadTask != nil || refreshingMessages { generation = UUID(); threadSnapshotVersion += 1; cancelSelectionRead() }
+      localMessageCapturedRevision = nil; localMessageCapturedEpoch = nil; localMessageRevision = nil; lastMessagePagedPush = nil; lastMessagePagedPushContentRevision = nil
+      threadsAreStale = !threads.isEmpty; messagesAreStale = selected != nil
+      staleThreadIDs.formUnion(threads.filter { !$0.id.hasPrefix("local:") }.map(\.id))
+      threadsComplete = false; messagesComplete = false
+      threadsLoadState = threads.isEmpty ? .notRequested : .loaded
+      messagesLoadState = selected == nil || !messagesCapturedComplete ? .notRequested : .loaded
+    }
+    let contactsAllowed = (callsAllowed || messagesAllowed) && status?.contactsReady == true
+    let contactsDenied = (messageDenied && (!policy.permits(.calls) || contentFeatureDenied(.calls, status: status))) ||
+      (status?.connected == true && status?.contactsReady == false && !phonePauseIsActive(status))
+    if contactsDenied {
+      revokeOfflineContacts(); contacts = []; contactsAreStale = false
+      contactRevision = nil; contactsRevisionEpoch = nil; contactsReadScope = nil
+      contactsLoadState = .permissionRequired
+    } else if !contactsAllowed {
+      contactsAreStale = true; contactRevision = nil; contactsRevisionEpoch = nil; contactsReadScope = nil
+      contactsLoadState = contacts.isEmpty ? .notRequested : .loaded
+    }
+    let callsDenied = !policy.permits(.calls) || contentFeatureDenied(.calls, status: status)
+    if callsDenied {
+      revokeOfflineCalls()
+      callInventoryFreshness = nil
+      callInventoryScope = nil; callContentRevision = nil; callContentEpoch = nil; callInventoryContentRevision = nil; callContentVerified = false
+      callSnapshotVersion += 1; callsAreStale = false
+      callPoller.setEnabled(false)
+      if !calls.isEmpty { calls = [] }
+      callsLoadState = .notRequested
+      localCallRevision = nil; setCallState(ProductCallState(state: .unavailable, controlReady: false))
+    }
+    else if !connected {
+      if readConnectionWasAvailable || readingCalls { callSnapshotVersion += 1 }
+      localCallRevision = nil; localCallCapturedEpoch = nil; callHistoryRetryTask?.cancel(); callHistoryRetryTask = nil
+      callsAreStale = !calls.isEmpty; callsLoadState = calls.isEmpty ? .notRequested : .loaded
+      callPoller.setEnabled(false); setCallState(ProductCallState(state: .unavailable, controlReady: false))
+    }
+    if connected && !readConnectionWasAvailable { callHistoryRetryCount = 0 }
+    readConnectionWasAvailable = connected
+    if contactsAllowed, contactRevision == nil || (status?.contactsRevisionV2.map { Int64($0.revision) ?? 0 } ?? contactRevision) != contactRevision || status?.contactsRevisionV2?.observation.sourceEpoch != contactsRevisionEpoch {
+      Task { [weak self] in await self?.refreshContacts() }
+    }
+    if messagesAllowed && !receiptConnectionWasReady {
+      receiptConnectionWasReady = true
+      Task { [weak self] in await self?.restoreMessagesIfNeeded(); self?.resumeMessageReceipts() }
+    } else if !messagesAllowed { receiptConnectionWasReady = false }
+    if messagesAllowed, service.activeTransport == .local, status?.messageRevision != nil,
+      (readCacheScope(messages: true).map { $0 != messageInventoryScope } ?? (localMessageCapturedRevision != status?.messageRevision || localMessageCapturedEpoch != status?.subscriptionsSourceEpoch)) {
+      Task { [weak self] in await self?.refreshMessages(includeHistory: self?.messagesVisible == true) }
+    }
+    if messagesAllowed, messagesVisible, messagesLoadState == .failed {
+      Task { [weak self] in await self?.readSelectedMessages(automatic: true) }
+    }
+    guard service.activeTransport == .local else { return }
+    if callsAllowed, let next = status?.callRevision,
+      (readCacheScope(messages: false).map { $0 != callInventoryScope } ?? (localCallRevision != status?.callRevision || localCallCapturedEpoch != status?.subscriptionsSourceEpoch)) {
+      if next != callHistoryAttemptedRevision {
+        callHistoryRetryCount = 0
+        callHistoryRetryTask?.cancel(); callHistoryRetryTask = nil
+      }
+      if callHistoryRetryCount < 3, callHistoryRetryTask == nil { Task { [weak self] in await self?.refreshCalls() } }
+    }
+  }
+  @Published var callActionPending = false
+  @Published var callActionError: String?
+}

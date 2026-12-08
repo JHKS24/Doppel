@@ -1,0 +1,146 @@
+package local.androidrelay.companion.product
+
+import local.androidrelay.companion.UiText
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
+import local.androidrelay.companion.QuickShareNotificationActions
+import local.androidrelay.companion.maccontrol.MacControlClient
+import local.androidrelay.companion.maccontrol.MacControlPolicy
+import java.util.Calendar
+
+internal class PhoneOffPendingAction(private val remove: (Runnable) -> Unit) {
+    private var pending: Runnable? = null
+    @Synchronized fun replace(action: () -> Unit): Runnable {
+        cancel()
+        lateinit var task: Runnable
+        task = Runnable {
+            synchronized(this) {
+                if (pending !== task) return@Runnable
+                pending = null
+                remove(task)
+                action()
+            }
+        }
+        pending = task
+        return task
+    }
+    @Synchronized fun cancel() { pending?.let(remove); pending = null }
+    @Synchronized fun schedule(task: Runnable, enqueue: () -> Unit) { if (pending === task) enqueue() }
+}
+
+internal object PhoneOff {
+    const val UNTIL_TURNED_ON = Long.MAX_VALUE
+    private const val MAC_NOTICE_WAIT_MILLISECONDS = 1_500L
+    private const val OTHER_MACS_FLUSH_MILLISECONDS = 1_500L
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
+    private val pending by lazy { PhoneOffPendingAction { handler.removeCallbacks(it) } }
+    fun cancelPending() = pending.cancel()
+
+    fun request(context: Context, until: Long) {
+        val app = context.applicationContext
+        val finish = pending.replace {
+            runCatching { ProductSettings(app).turnOff(until) }
+                .onSuccess { Toast.makeText(app, noticeText(app, until), Toast.LENGTH_LONG).show() }
+                .onFailure { Toast.makeText(app, UiText.text("끄지 못했어요. 앱에서 다시 시도해 주세요."), Toast.LENGTH_LONG).show() }
+        }
+        val seconds = macSeconds(until, System.currentTimeMillis())
+        val others = local.androidrelay.companion.relay.RelayPhoneSessions.sendToOtherMacs(
+            local.androidrelay.companion.maccontrol.MacControlCommand(local.androidrelay.companion.maccontrol.MacControlAction.PHONE_OFF, value = seconds.toDouble()))
+        val earliest = android.os.SystemClock.uptimeMillis() + if (others > 0) OTHER_MACS_FLUSH_MILLISECONDS else 0L
+        if (MacControlClient.quickControlsBlocker == null) {
+            MacControlClient.phoneOff(seconds) {
+                pending.schedule(finish) { handler.postAtTime(finish, maxOf(earliest, android.os.SystemClock.uptimeMillis())) }
+            }
+            pending.schedule(finish) { handler.postDelayed(finish, MAC_NOTICE_WAIT_MILLISECONDS) }
+        } else pending.schedule(finish) { handler.postAtTime(finish, earliest) }
+    }
+
+    internal fun macSeconds(until: Long, now: Long): Long =
+        if (until == UNTIL_TURNED_ON) 0L
+        else ((until - now + 999) / 1_000).coerceIn(1L, MacControlPolicy.PHONE_OFF_MAX_SECONDS.toLong())
+
+    internal fun untilClock(now: Long, hour: Int, minute: Int): Long {
+        val calendar = Calendar.getInstance().apply {
+            timeInMillis = now
+            set(Calendar.HOUR_OF_DAY, hour); set(Calendar.MINUTE, minute); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        if (calendar.timeInMillis <= now + 60_000) calendar.add(Calendar.DAY_OF_YEAR, 1)
+        return calendar.timeInMillis
+    }
+
+    fun restore(context: Context) {
+        val app = context.applicationContext
+        val alarm = app.getSystemService(AlarmManager::class.java) ?: return
+        val intent = expiryIntent(app)
+        alarm.cancel(intent)
+        val until = ProductSettings(app).offUntil
+        if (until <= 0L || until == UNTIL_TURNED_ON) return
+        if (Build.VERSION.SDK_INT < 31 || alarm.canScheduleExactAlarms())
+            alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, until, intent)
+        else alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, until, intent)
+    }
+
+    fun expired(context: Context) {
+        val app = context.applicationContext
+        val settings = ProductSettings(app)
+        val until = settings.offUntil
+        if (until == 0L || until == UNTIL_TURNED_ON) return
+        if (until > System.currentTimeMillis()) { restore(app); return }
+        QuickShareNotificationActions.clearDisconnected(app)
+        val started = settings.turnOn()
+        val expected = local.androidrelay.companion.relay.RelayStartupCoordinator.serviceMode(app, settings.connected,
+            settings.connectionEnabled, settings.mobileDataEnabled)
+        if (expected != null && !started) {
+            QuickShareNotificationActions.postStandalone(app, QuickShareNotificationActions.standaloneBuilder(app,
+                QuickShareNotificationActions.Status(UiText.format("{0} 다시 켤 시간이에요", ProductName.app)), UiText.text("켜기를 누르면 연결을 시작해요"),
+                QuickShareNotificationActions.Mode.OFF).setAutoCancel(true).build())
+        }
+    }
+
+    fun showNotice(context: Context) {
+        val app = context.applicationContext
+        val until = ProductSettings(app).offUntil
+        if (until <= System.currentTimeMillis()) return
+        val title = UiText.format("{0} 꺼짐", ProductName.app)
+        val text = noticeText(app, until)
+        val builder = QuickShareNotificationActions.standaloneBuilder(app, QuickShareNotificationActions.Status(title, text), text, QuickShareNotificationActions.Mode.OFF)
+        if (until != UNTIL_TURNED_ON) builder.setTimeoutAfter(until - System.currentTimeMillis())
+        QuickShareNotificationActions.postStandalone(app, builder.build())
+    }
+
+    internal fun noticeText(context: Context, until: Long): String =
+        if (until == UNTIL_TURNED_ON) UiText.text("켜기를 누를 때까지 꺼져 있어요")
+        else UiText.format("{0}에 다시 켜져요", clock(context, until, System.currentTimeMillis()))
+
+    internal fun clock(context: Context, at: Long, now: Long): String {
+        val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(at))
+        return when (dayIndex(at) - dayIndex(now)) {
+            0L -> time
+            1L -> UiText.format("내일 {0}", time)
+            else -> "${android.text.format.DateFormat.getMediumDateFormat(context).format(java.util.Date(at))} $time"
+        }
+    }
+
+    private fun dayIndex(at: Long): Long = Calendar.getInstance().run {
+        timeInMillis = at
+        get(Calendar.YEAR) * 400L + get(Calendar.DAY_OF_YEAR)
+    }
+
+    private fun expiryIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(context, 32043,
+        Intent(context, PhoneOffExpiryReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+}
+
+class PhoneOffExpiryReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) PhoneOff.restore(context)
+        else PhoneOff.expired(context)
+    }
+}

@@ -1,0 +1,153 @@
+import AndroidRelayCore
+import Foundation
+
+struct NotificationAppGroup: Identifiable, Equatable {
+  let packageName: String
+  let appName: String
+  let items: [AndroidNotificationSnapshot]
+  let clearableCount: Int
+  let profileID: String?
+  var id: String { profileID.map { packageName + "/" + $0 } ?? packageName }
+
+  init(packageName: String, appName: String, profileID: String? = nil, items: [AndroidNotificationSnapshot]) {
+    self.packageName = packageName
+    self.appName = appName
+    self.profileID = profileID
+    self.items = items
+    clearableCount = items.reduce(0) { $0 + ($1.isBulkDismissible ? 1 : 0) }
+  }
+}
+
+enum NotificationListMode: String, CaseIterable {
+  case grouped, chronological
+}
+
+enum NotificationClearTargets {
+  static func visible(_ snapshot: NotificationListSnapshot, mode: NotificationListMode,
+    expanded: Set<String>) -> [AndroidNotificationSnapshot] {
+    guard mode == .grouped else { return snapshot.chronological.filter(\.isBulkDismissible) }
+    let shown = Set(snapshot.groups.flatMap { expanded.contains($0.id) ? $0.items : Array($0.items.prefix(1)) }.map(\.id))
+    return snapshot.chronological.filter { shown.contains($0.id) && $0.isBulkDismissible }
+  }
+
+  static func hiddenCount(_ snapshot: NotificationListSnapshot, mode: NotificationListMode, expanded: Set<String>) -> Int {
+    guard mode == .grouped else { return 0 }
+    return snapshot.groups.filter { !expanded.contains($0.id) }
+      .reduce(0) { $0 + $1.items.dropFirst().filter(\.isBulkDismissible).count }
+  }
+}
+
+struct NotificationListSnapshot: Equatable {
+  let ongoing: [AndroidNotificationSnapshot]
+  let chronological: [AndroidNotificationSnapshot]
+  let groups: [NotificationAppGroup]
+  var isEmpty: Bool { ongoing.isEmpty && chronological.isEmpty }
+  var ongoingWithActions: [AndroidNotificationSnapshot] { ongoing.filter { !$0.additionalActions.isEmpty } }
+  var ongoingFolded: [AndroidNotificationSnapshot] { ongoing.filter { $0.additionalActions.isEmpty } }
+
+  init(_ notifications: [AndroidNotificationSnapshot], search: String = "") {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    let sorted = (query.isEmpty ? notifications : notifications.filter { Self.matches($0, query: query) })
+      .sorted(by: Self.newestFirst)
+    var retained: [AndroidNotificationSnapshot] = []
+    var regular: [AndroidNotificationSnapshot] = []
+    for item in sorted {
+      if Self.isRetainedStatus(item) { retained.append(item) } else { regular.append(item) }
+    }
+    self.init(ongoing: retained, chronological: regular)
+  }
+
+  private init(ongoing: [AndroidNotificationSnapshot], chronological: [AndroidNotificationSnapshot]) {
+    self.ongoing = ongoing
+    self.chronological = chronological
+    struct GroupKey: Hashable { let packageName: String; let profileID: String? }
+    groups = Dictionary(grouping: chronological, by: { GroupKey(packageName: $0.packageName, profileID: $0.sourceProfileID) })
+      .map { key, items in
+        NotificationAppGroup(packageName: key.packageName, appName: items[0].appName, profileID: key.profileID, items: items)
+      }.sorted { lhs, rhs in
+        if lhs.items[0].postedAtEpochMilliseconds != rhs.items[0].postedAtEpochMilliseconds {
+          return lhs.items[0].postedAtEpochMilliseconds > rhs.items[0].postedAtEpochMilliseconds
+        }
+        return lhs.id < rhs.id
+      }
+  }
+
+  func filtered(search: String) -> Self {
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return self }
+    return Self(ongoing: ongoing.filter { Self.matches($0, query: query) },
+      chronological: chronological.filter { Self.matches($0, query: query) })
+  }
+
+  func unseenCount(lastViewed: Date?) -> Int {
+    let cutoff = (lastViewed ?? .distantPast).timeIntervalSince1970 * 1_000
+    var lower = 0, upper = chronological.count
+    while lower < upper {
+      let middle = lower + (upper - lower) / 2
+      if Double(chronological[middle].postedAtEpochMilliseconds) > cutoff { lower = middle + 1 }
+      else { upper = middle }
+    }
+    return lower
+  }
+
+  private static func matches(_ item: AndroidNotificationSnapshot, query: String) -> Bool {
+    item.appName.localizedStandardContains(query) || item.packageName.localizedStandardContains(query)
+      || item.title.localizedStandardContains(query) || item.body.localizedStandardContains(query)
+  }
+
+  static func isRetainedStatus(_ item: AndroidNotificationSnapshot) -> Bool {
+    item.isOngoing == true || item.usesChronometer == true || !item.isBulkDismissible
+  }
+
+  static func newestFirst(_ lhs: AndroidNotificationSnapshot, _ rhs: AndroidNotificationSnapshot) -> Bool {
+    if lhs.postedAtEpochMilliseconds != rhs.postedAtEpochMilliseconds {
+      return lhs.postedAtEpochMilliseconds > rhs.postedAtEpochMilliseconds
+    }
+    return lhs.id < rhs.id
+  }
+}
+
+enum NotificationDateLabel {
+  enum Day: Equatable { case today, yesterday, older }
+
+  static func day(for date: Date, now: Date, calendar: Calendar) -> Day {
+    if calendar.isDate(date, inSameDayAs: now) { return .today }
+    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+      calendar.isDate(date, inSameDayAs: yesterday) { return .yesterday }
+    return .older
+  }
+
+  static func text(for milliseconds: Int64, now: Date = Date(), calendar: Calendar = .current,
+                   language: AppLanguage = L10n.language) -> String {
+    NotificationDateFormatCache.shared.text(for: milliseconds, now: now, calendar: calendar, language: language)
+  }
+}
+
+final class NotificationSnapshotCache {
+  private var revision: UInt64?
+  private var base = NotificationListSnapshot([])
+  private var searchKey = ""
+  private var searchLocale = ""
+  private var searchResult: NotificationListSnapshot?
+  private(set) var buildCount = 0
+  private(set) var filterCount = 0
+
+  func value(revision: UInt64, notifications: [AndroidNotificationSnapshot], search: String = "") -> NotificationListSnapshot {
+    if self.revision != revision {
+      base = NotificationListSnapshot(notifications)
+      self.revision = revision
+      searchResult = nil
+      buildCount += 1
+    }
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return base }
+    let locale = Locale.current.identifier
+    if query != searchKey || locale != searchLocale || searchResult == nil {
+      searchResult = base.filtered(search: query)
+      searchKey = query
+      searchLocale = locale
+      filterCount += 1
+    }
+    return searchResult ?? base
+  }
+}

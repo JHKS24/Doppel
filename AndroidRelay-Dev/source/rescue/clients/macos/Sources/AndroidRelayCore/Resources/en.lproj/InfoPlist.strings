@@ -1,0 +1,4 @@
+"NSAppleEventsUsageDescription" = "Your paired phone can control playback in Music and Spotify on this Mac.";
+"NSBluetoothAlwaysUsageDescription" = "Bluetooth connects call controls and audio for calls on your Android phone.";
+"NSLocalNetworkUsageDescription" = "Find and connect to your phone on the same Wi-Fi network.";
+"NSMicrophoneUsageDescription" = "Use the Mac microphone for calls on your Android phone.";

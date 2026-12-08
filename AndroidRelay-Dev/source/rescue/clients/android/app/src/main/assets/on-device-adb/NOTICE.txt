@@ -1,0 +1,22 @@
+On-device ADB transport adapted from ShutterSoundZero
+https://github.com/hoons1994/ShutterSoundZero
+Revision: 27c27a9f35564491f5317564ae49cf188c2a7b5f
+Copyright ShutterSoundZero contributors; GPL-3.0-or-later.
+Adapted files: CancellableAdbConnection, CancellablePairingConnection, CancellableSocket, LocalAdbTls, AdbShellIdentity, PairingPeerInfo, AdbIdentityProvider.
+Modifications: AdbIdentityProvider package renamed for Android Relay. LocalAdbTls selects the bundled Conscrypt provider for local ADB only; CancellablePairingConnection calls its public TLS exporter directly, avoiding Android hidden APIs.
+Setup guidance, developer-options highlighting and notification states also follow the referenced app; the optional floating keypad and Android Relay guide implementation are new.
+Uses libadb-android 3.1.1 by Muntashir Al-Islam (Apache-2.0 option), spake2-android 2.2.1, Conscrypt 2.7.0 and Bouncy Castle 1.86.
+Doppel is GPL-3.0-or-later; included code and dependency licenses apply.
+
+Dependency license texts in this directory:
+Conscrypt-BoringSSL-LICENSE.txt
+Conscrypt-LICENSE.harmony.txt
+Conscrypt-LICENSE.netty.txt
+Conscrypt-LICENSE.txt
+Conscrypt-NOTICE.txt
+libadb-Apache-2.0.txt
+libadb-BSD-3-Clause.txt
+spake2-LGPL-3.0.txt
+spake2-NOTICE.txt
+spake2-SHA512-LGPL-2.1.txt
+video-MIT.txt

@@ -1,0 +1,562 @@
+import AndroidRelayCore
+import Combine
+import Foundation
+
+extension ProductPhoneModel {
+  func moveCallAudioToMac(using controller: BluetoothCallController, isCurrent: @escaping () -> Bool) async {
+    guard let audioRequest = controller.beginAudioRequest() else { return }
+    defer { controller.finishAudioRequest(audioRequest) }
+    callAudioFailure = nil
+    guard service.allows(.calls), let expected = callState.identity else { callAudioFailure = .staleEvidence; return }
+    let context = contextGeneration, target = service.status?.deviceID
+    controller.setAutomaticConnectionEnabled(true)
+    guard await controller.prepareAudioRequest(), controller.audioRequestIsCurrent(audioRequest), isCurrent(), context == contextGeneration,
+          target == service.status?.deviceID, callState.identity == expected, service.allows(.calls) else { return }
+    let requestID = UUID().uuidString.lowercased()
+    var parameters = ["audioEvidenceRequestID": requestID]
+    if let address = controller.localAdapterAddress { parameters["localAdapterAddress"] = address }
+    do {
+      let fresh: ProductCallState = try await service.request("callState", parameters: parameters,
+        feature: .calls, target: target, as: ProductCallState.self)
+      guard !Task.isCancelled, controller.audioRequestIsCurrent(audioRequest), isCurrent(), context == contextGeneration,
+            target == service.status?.deviceID, service.allows(.calls) else { return }
+      guard fresh.identity == expected, callState.identity == expected,
+            fresh.state == .active || fresh.state == .ringing,
+            let evidence = fresh.bluetoothAudio?.fieldsV2 else { callAudioFailure = .staleEvidence; return }
+      setCallState(fresh)
+      guard controller.authorizeAudio(for: expected, evidence: evidence, requestID: requestID), controller.connect() else {
+        callAudioFailure = controller.failure ?? .staleEvidence; return
+      }
+      callAudioOutcome = .requestingMac
+    } catch {
+      if !Task.isCancelled, controller.audioRequestIsCurrent(audioRequest), isCurrent(), context == contextGeneration,
+         target == service.status?.deviceID { callAudioFailure = .staleEvidence }
+    }
+  }
+  var currentCallDisplayName: String {
+    guard let number = currentCallNumber else { return L10n.render("통화 중") }
+    return contactName(for: number) ?? number
+  }
+  func contactName(for number: String) -> String? {
+    let directory = callDirectory.snapshot(contacts: contacts, calls: calls, countryISO: phoneNumberCountryISO)
+    if phoneNumberCountryISO != nil { return directory.name(for: recipientKey(number)) }
+    return PhoneNumberFormatting.koreanLookupAliases(number).lazy.compactMap { directory.name(for: $0) }.first
+  }
+  func visibleContacts(category: ContactListCategory, query: String) -> [ProductContact] {
+    callDirectory.contacts(contacts, calls: calls, category: category, query: query, countryISO: phoneNumberCountryISO)
+  }
+  func visibleCalls(query: String) -> [CallHistoryPayload] {
+    callDirectory.calls(calls, contacts: contacts, query: query, countryISO: phoneNumberCountryISO)
+  }
+  func quickDialCandidates(query: String) -> [QuickDialCandidate] {
+    callDirectory.quickDial(contacts: contacts, calls: calls, query: query, countryISO: phoneNumberCountryISO)
+  }
+  func setCallsVisible(_ visible: Bool) {
+    callsVisible = visible
+    if visible { markCallsViewed() }
+  }
+  var currentMissedCallCount: Int {
+    guard let device = seenDevice else { return 0 }
+    return seenState.missedCount(calls, device: device)
+  }
+  func markCallsViewed(at date: Date = Date()) {
+    guard service.isConnected, !callsAreStale, callInventoryFreshness?.observation == nil || readEvidenceIsFresh(callInventoryFreshness), let device = seenDevice else { return }
+    seenState.markCallsViewed(device: device, at: Int64(date.timeIntervalSince1970 * 1_000), calls: calls)
+    saveSeenState()
+  }
+  func refreshCalls(force: Bool = false) async {
+    guard force || callRefreshForceRequested || permitsContentRead else { return }
+    callRefreshForceRequested = callRefreshForceRequested || force || ContentDownloadExecution.userInitiated
+    if !callRefreshForceRequested, reuseCallInventory() { return }
+    let requestedContext = contextGeneration, requestedDevice = service.status?.deviceID
+    try? await refreshSubscriptions(feature: .calls)
+    guard requestedContext == contextGeneration, requestedDevice == service.status?.deviceID,
+      !Task.isCancelled else { return }
+    callsRequested = true
+    guard !readingCalls else { return }
+    readingCalls = true
+    defer {
+      if requestedContext == contextGeneration {
+        readingCalls = false
+        if callsRequested { Task { [weak self] in await self?.refreshCalls() } }
+      }
+    }
+    repeat {
+      let force = callRefreshForceRequested
+      callRefreshForceRequested = false
+      callsRequested = false
+      guard force || permitsContentRead else { return }
+      if !force, reuseCallInventory() { return }
+      guard service.allows(.calls), let target = service.status?.deviceID else { return }
+      let context = contextGeneration
+      let snapshot = callSnapshotVersion
+      let revision = service.status?.callRevision
+      let readScope = readCacheScope(messages: false), readEpoch = service.status?.subscriptionsSourceEpoch
+      if revision != callHistoryAttemptedRevision { callHistoryRetryCount = 0 }
+      callHistoryAttemptedRevision = revision
+      callsLoadState = .loading
+      do {
+        let read: ObservedProductRead<AndroidCallHistoryResponse> = try await AutomaticReadExecution.$prefetch.withValue(!force) {
+          try await service.phoneRequest("calls", feature: .calls, target: target)
+        }
+        let data = read.value
+        guard context == contextGeneration, service.allows(.calls), target == service.status?.deviceID, !Task.isCancelled else { return }
+        guard snapshot == callSnapshotVersion else { continue }
+        let freshness = SnapshotFreshness(evidence: read.evidence, legacy: service.status?.protocolVersion == 1)
+        if !data.permissionGranted, !readEvidenceIsFresh(freshness) {
+          callsAreStale = true; callsLoadState = .failed; callInventoryFreshness = nil; callInventoryScope = nil
+          continue
+        }
+        let next = data.permissionGranted ? data.calls.uniqueIdentities() : []
+        if calls != next { calls = next }
+        callsLoadState = data.permissionGranted ? .loaded : .permissionRequired
+        let unchanged = readScope == readCacheScope(messages: false) && revision == service.status?.callRevision && readEpoch == service.status?.subscriptionsSourceEpoch
+        callsAreStale = !readEvidenceIsFresh(freshness) || !unchanged
+        localCallRevision = revision; localCallCapturedEpoch = readEpoch
+        callInventoryScope = data.permissionGranted && unchanged ? capturedScope(freshness, messages: false) : nil
+        callInventoryFreshness = data.permissionGranted ? freshness : nil
+        callInventoryContentRevision = callInventoryScope?.contentRevision
+        callHistoryRetryCount = 0
+        callHistoryRetryTask?.cancel(); callHistoryRetryTask = nil
+        if data.permissionGranted {
+          offlineDeniedFeatures.remove(.calls)
+          emitOfflineContent(OfflinePhoneContent(calls: calls), device: target)
+        } else { revokeOfflineCalls() }
+        if !callsAreStale { reconcileMissedCalls() }
+        if callsVisible { markCallsViewed() }
+      } catch {
+        guard context == contextGeneration else { return }
+        guard snapshot == callSnapshotVersion, target == service.status?.deviceID, service.allows(.calls), !Task.isCancelled else { continue }
+        callsLoadState = .failed
+        callsAreStale = true
+        callHistoryRetryCount += 1
+        if callHistoryRetryCount < 3, callHistoryRetryTask == nil {
+          callHistoryRetryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, context == contextGeneration else { return }
+            callHistoryRetryTask = nil
+            await refreshCalls()
+          }
+        }
+        service.report(error)
+      }
+    } while callsRequested && !Task.isCancelled
+  }
+  func applyRemoteCalls(_ response: AndroidCallHistoryResponse, freshness: SnapshotFreshness = SnapshotFreshness(), contentRevision: String? = nil) {
+    if !service.isConnected { callContentVerified = false; callSnapshotVersion += 1; callsAreStale = !calls.isEmpty; callsLoadState = calls.isEmpty ? .notRequested : .loaded; return }
+    if readEvidenceIsFresh(freshness), contentRevision == nil { callContentVerified = false }
+    if readEvidenceIsFresh(freshness), let observation = freshness.observation, observation.delivery == .live, observation.domain == .calls,
+      observation.sourceEpoch == service.status?.subscriptionsSourceEpoch, let contentRevision {
+      callContentRevision = contentRevision; callContentEpoch = observation.sourceEpoch; callContentVerified = true
+      callContentStatusRevision = service.status?.callRevision
+      if response.permissionGranted, callsLoadState == .loaded, callInventoryContentRevision == contentRevision,
+        let scope = readCacheScope(messages: false), scope == callInventoryScope { _ = reuseCallInventory(); return }
+    }
+    let allowed = service.allows(.calls)
+    guard allowed || contentFeatureDenied(.calls, status: service.status) else { return }
+    callSnapshotVersion += 1
+    guard !allowed || readEvidenceIsFresh(freshness) else {
+      callsAreStale = true
+      callsLoadState = .notRequested
+      let context = contextGeneration, snapshot = callSnapshotVersion, device = service.status?.deviceID
+      Task { [weak self] in
+        guard let self, context == contextGeneration, snapshot == callSnapshotVersion,
+          device == service.status?.deviceID, service.allows(.calls), permitsContentRead else { return }
+        await refreshCalls()
+      }
+      return
+    }
+    callHistoryRetryTask?.cancel(); callHistoryRetryTask = nil; callHistoryRetryCount = 0
+    if !allowed || !response.permissionGranted { callInventoryFreshness = nil; callInventoryScope = nil; callContentRevision = nil; callContentEpoch = nil; callInventoryContentRevision = nil; callContentVerified = false }
+    let next = allowed && response.permissionGranted ? response.calls.uniqueIdentities() : []
+    if calls != next { calls = next }
+    callsLoadState = !allowed ? .notRequested : response.permissionGranted ? .loaded : .permissionRequired
+    callsAreStale = false
+    callInventoryScope = response.permissionGranted ? capturedScope(freshness, messages: false) : nil
+    callInventoryFreshness = allowed && response.permissionGranted ? freshness : nil
+    callInventoryContentRevision = callInventoryScope?.contentRevision
+    if allowed && response.permissionGranted, let device = service.status?.deviceID {
+      offlineDeniedFeatures.remove(.calls)
+      emitOfflineContent(OfflinePhoneContent(calls: calls), device: device)
+    } else { revokeOfflineCalls() }
+    reconcileMissedCalls()
+    if callsVisible { markCallsViewed() }
+  }
+  func applyRemoteCallState(_ response: ProductCallState, observedAt: Date = Date()) {
+    if service.allows(.calls) { setCallState(response, observedAt: observedAt) }
+  }
+  func applyRemoteCallObservation(_ response: ProductCallState, observedAt: Date) {
+    guard service.allows(.calls) else { return }
+    setCallState(response, observedAt: nil, sourceObservedAt: observedAt)
+  }
+  func monitorCallState() async {
+    guard !callPoller.isRunning else { return }
+    let events = (service as? any CallMonitoringEventSource)?.callMonitoringEvents.sink { [weak self] in
+      Task { @MainActor [weak self] in self?.reconcileCallMonitoring() }
+    }
+    defer { events?.cancel() }
+    reconcileCallMonitoring()
+    await callPoller.run { [weak self] in
+      guard let self else { return }
+      reconcileCallMonitoring()
+      guard CallPollingPolicy.enabled(status: service.status, transport: service.activeTransport,
+        connected: service.isConnected, policy: service.phonePolicy) else { return }
+      await refreshCallState(reportError: false)
+    }
+  }
+  func reconcileCallMonitoring() {
+    callPoller.setEnabled(CallPollingPolicy.enabled(status: service.status, transport: service.activeTransport,
+      connected: service.isConnected, policy: service.phonePolicy))
+  }
+  func answerIncomingCall() async {
+    guard !preparingMacAudio, !callActionPending else { return }
+    preparingMacAudio = true
+    defer { preparingMacAudio = false }
+    if let answerOnMac { await answerOnMac() }
+  }
+  func answerUsingPhoneControl() async -> Bool {
+    let identity = callState.identity, session = callSessionID
+    let answered = await callAction("callAnswer")
+    return answered && callState.identity == identity && callSessionID == session
+  }
+  func rejectIncomingCall() async {
+    guard callState.isRinging, !callActionPending, !preparingMacAudio else { return }
+    let intent = callPanelTracker.beginRejection()
+    let succeeded = await callAction("callReject")
+    callPanelTracker.finishRejection(intent, succeeded: succeeded)
+  }
+  func dial(number: String) async {
+    guard !callActionPending else { return }
+    guard let normalized = CallDialGrammar.normalize(number) else {
+      callCommandRequestID = nil; callCommandAttempt &+= 1
+      callCommandOutcome = .failed(.invalidNumber)
+      callActionError = ProductError.remote("invalid_number").localizedDescription
+      return
+    }
+    dialNumber = normalized
+    requestedDial = (normalized, Date())
+    await callAction("callDial", parameters: ["number": normalized])
+    if callCommandOutcome != .confirmed { requestedDial = nil }
+  }
+  func endCall() async { await callAction("callEnd") }
+  private func refreshCallState(reportError: Bool) async {
+    guard !readingCallState, service.allows(.calls), !Task.isCancelled else { return }
+    readingCallState = true
+    defer { readingCallState = false }
+    let context = contextGeneration
+    do {
+      let next: ProductCallState = try await service.phoneRequest("callState", feature: .calls)
+      guard context == contextGeneration, service.allows(.calls), !Task.isCancelled else { return }
+      setCallState(next)
+    } catch {
+      if reportError { service.report(error) }
+    }
+  }
+  @discardableResult
+  private func callAction(_ action: String, parameters: [String: String] = [:]) async -> Bool {
+    guard !callActionPending else { return false }
+    guard service.allows(.calls), let device = service.status?.deviceID else {
+      callCommandRequestID = nil; callCommandAttempt &+= 1
+      callCommandOutcome = .failed(service.allows(.calls) ? .unavailable : .disabled)
+      callActionError = ProductError.remote(service.allows(.calls) ? "unavailable" : "disabled").localizedDescription
+      return false
+    }
+    let requestID = UUID().uuidString.lowercased()
+    callCommands[requestID] = .init(requestID: requestID, deviceID: device, action: action,
+      expectedIdentity: callState.identity, outcome: .requested)
+    callCommandRequestID = requestID; callCommandAttempt &+= 1
+    callActionError = nil; callCommandOutcome = .requested
+    let context = contextGeneration, session = callSessionID, expected = callState.identity
+    let deadline = ProcessInfo.processInfo.systemUptime + callCommandTimeout
+    var safeErrorCode = "unavailable"
+    callActionPending = true
+    defer {
+      if let outcome = callCommands[requestID]?.outcome, !outcome.isTerminal {
+        callCommands[requestID]?.outcome = .unknown
+        if callCommandRequestID == requestID { callCommandOutcome = .unknown; callActionError = nil }
+      }
+      if context == contextGeneration { callActionPending = false }
+    }
+    func remaining() -> TimeInterval { deadline - ProcessInfo.processInfo.systemUptime }
+    do {
+      var args = parameters
+      if let expected {
+        args["sourceEpoch"] = expected.sourceEpoch; args["expectedGeneration"] = expected.generation
+      }
+      let commandParameters = args
+      let reply: CallCommandReply = try await withCallDeadline(remaining()) { [service] in
+        try await service.phoneRequest(action, parameters: commandParameters, feature: .calls, target: device, requestID: requestID)
+      }
+      guard context == contextGeneration, service.allows(.calls) else { return false }
+      callCommandOutcome = .accepted
+      if let receipt = reply.receipt {
+        try receipt.validate()
+        guard receipt.requestID == requestID else { throw V2Error.invalid }
+        guard let expected, callState.identity?.sourceEpoch == expected.sourceEpoch else { throw ProductError.remote("stale_call") }
+        let old = Int64(expected.generation), next = Int64(receipt.generation)
+        let matches = action == "callAnswer" ? next == old : old.map { $0 < Int64.max && next == $0 + 1 } == true
+        guard matches || !receipt.confirmed else { throw ProductError.remote("stale_call") }
+        if receipt.confirmed {
+          callCommandOutcome = .confirmed
+          Task { [weak self] in
+            guard let self, context == contextGeneration else { return }
+            await refreshCallState(reportError: false)
+          }
+          return true
+        }
+        callCommandOutcome = .unknown
+      } else if let next = reply.state {
+        setCallState(next)
+        while remaining() > 0 {
+          guard context == contextGeneration, service.allows(.calls) else { return false }
+          let confirmed: Bool
+          switch action {
+          case "callAnswer", "callDial": confirmed = callState.state == .active
+          case "callReject", "callEnd": confirmed = callState.state == .idle
+          default: confirmed = false
+          }
+          if confirmed { callCommandOutcome = .confirmed; return true }
+          if callSessionID != session && callState.isRinging { throw ProductError.remote("stale_call") }
+          try await Task.sleep(for: callObservationInterval)
+          let next: ProductCallState = try await withCallDeadline(remaining()) { [service] in
+            try await service.phoneRequest("callState", feature: .calls)
+          }
+          guard context == contextGeneration else { return false }
+          setCallState(next)
+        }
+        callCommandOutcome = .unknown
+      }
+    } catch {
+      guard context == contextGeneration else { return false }
+      let code: String
+      if case ProductError.remote(let remote) = error { code = remote } else { code = "unavailable" }
+      if action == "callDial" {
+        safeErrorCode = code == "permission" ? "dial_permission"
+          : ["emergency_unsupported", "call_in_progress", "invalid_number", "disabled"].contains(code) ? code : "unavailable"
+      } else {
+        safeErrorCode = ["permission", "stale_call", "disabled"].contains(code) ? code : "unavailable"
+      }
+      let reason: CallCommandOutcome.Failure? = switch code {
+      case "permission": .permission
+      case "stale_call": .staleCall
+      case "invalid_number": .invalidNumber
+      case "emergency_unsupported": .emergencyUnsupported
+      case "call_in_progress": .callInProgress
+      case "disabled": .disabled
+      default: nil
+      }
+      callCommandOutcome = reason.map(CallCommandOutcome.failed) ?? .unknown
+    }
+    if case .failed = callCommandOutcome {
+      let safeError = ProductError.remote(safeErrorCode)
+      callActionError = safeError.localizedDescription
+      service.report(safeError)
+    } else { callActionError = nil }
+    return false
+  }
+
+  @discardableResult
+  func checkCallCommandReceipt(_ requestID: String) async -> ActionReceiptResult {
+    guard let operation = callCommands[requestID] else { return .unknown }
+    if operation.receiptResult == .confirmed { return .confirmed }
+    if case .failed = operation.receiptResult { return operation.receiptResult }
+    let lookup = await service.lookupActionReceipt(requestID: requestID, action: operation.action,
+      device: operation.deviceID, feature: .calls)
+    guard service.status?.deviceID == operation.deviceID, callCommands[requestID] != nil else { return .unknown }
+    var result = lookup.result
+    if let receipt = try? lookup.receipt?.decodeReply(V2CallActionResult.self), receipt.requestID == requestID,
+      let old = operation.expectedIdentity.flatMap({ Int64($0.generation) }), let next = Int64(receipt.generation) {
+      let matches = operation.action == "callAnswer" ? next == old : old < Int64.max && next == old + 1
+      if receipt.confirmed && matches { result = .confirmed }
+    }
+    callCommands[requestID]?.receiptResult = result
+    if result == .confirmed { callCommands[requestID]?.outcome = .confirmed }
+    if case .failed(let failure) = result {
+      let reason: CallCommandOutcome.Failure
+      switch failure {
+      case .remote(.permission): reason = .permission
+      case .remote(.stale_call): reason = .staleCall
+      case .remote(.cancelled): reason = .cancelled
+      default: reason = .unavailable
+      }
+      callCommands[requestID]?.outcome = .failed(reason)
+    }
+    if callCommandRequestID == requestID {
+      callCommandOutcome = callCommands[requestID]!.outcome
+      if callCommandOutcome == .unknown || callCommandOutcome == .confirmed { callActionError = nil }
+    }
+    return result
+  }
+
+  var supportsInCallKeypad: Bool { false }
+  var supportsMicrophoneMute: Bool { false }
+  var canEditNextDialNumber: Bool { callState.state == .idle && !callActionPending }
+  func hideOverlayForCurrentCall() { overlayPreferences.hide(session: callSessionID) }
+  var shouldShowCallOverlay: Bool {
+    overlayPreferences.shouldShow(session: callSessionID, explicitlyHandledOnMac: callAudioOutcome == .macConfirmed)
+  }
+
+  private func reconcileMissedCalls() {
+    guard !missedCallCandidates.isEmpty else { return }
+    func numberKey(_ value: String) -> String {
+      if phoneNumberCountryISO != nil { return recipientKey(value) }
+      let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+      var digits = text.filter(\.isNumber)
+      if text.hasPrefix("+82"), digits.count >= 11 { digits = "0" + digits.dropFirst(2) }
+      if text.hasPrefix("0082"), digits.count >= 13 { digits = "0" + digits.dropFirst(4) }
+      return digits
+    }
+    var unresolved: [(CallIdentity?, Set<String>, String?, Date, TimeInterval)] = []
+    for candidate in missedCallCandidates {
+      let (_, previousIDs, number, sourceDate, expiresAt) = candidate
+      guard expiresAt > ProcessInfo.processInfo.systemUptime else { continue }
+      let normalized = number.map(numberKey)
+      guard let normalized, !normalized.isEmpty else { continue }
+      let matching = calls.filter {
+        !previousIDs.contains($0.id) && numberKey($0.number) == normalized
+          && abs(Double($0.startedAtEpochMilliseconds) / 1000 - sourceDate.timeIntervalSince1970) <= 5
+      }
+      if matching.count == 1, let row = matching.first, row.direction == .missed { onConfirmedMissedCall?(row) }
+      if matching.isEmpty { unresolved.append(candidate) }
+    }
+    missedCallCandidates = unresolved
+  }
+  func setCallState(_ next: ProductCallState, observedAt: Date? = Date(), sourceObservedAt: Date? = nil) {
+    let previous = callState
+    if previous.fieldsV2?.subscriptionID != next.fieldsV2?.subscriptionID {
+      Task { [weak self] in try? await self?.refreshSubscriptions(feature: .calls) }
+    }
+    callStateObservedAt = next.state == .unavailable ? nil : observedAt
+    callObservedAtUptime = observedAt == nil ? nil : ProcessInfo.processInfo.systemUptime
+    callStateSourceObservedAt = sourceObservedAt
+    if next.state == .unavailable, previous.state != .unavailable { unavailableCallIdentity = previous.identity }
+    let resumingSameCall = previous.state == .unavailable && next.identity != nil && next.identity == unavailableCallIdentity
+    let newRing = !resumingSameCall && next.isRinging && (!previous.isRinging || next.identity != previous.identity)
+    let newActiveCall = !resumingSameCall && next.state == .active && (next.identity != previous.identity ||
+      previous.state == .idle || previous.state == .unavailable)
+    if newRing || newActiveCall { callSessionID = UUID().uuidString }
+    if next.state == .idle { overlayPreferences.clearHiddenCall() }
+    if next.state != .unavailable { unavailableCallIdentity = nil }
+    if newRing {
+      callRingingStartedAt = sourceObservedAt; callHistoryAtRing = Set(calls.map(\.id))
+      callRingingObservedAt = observedAt
+      if next.fieldsV2?.waiting == true { activeIdentityBeforeWaiting = currentCallNumber }
+      else { activeIdentityBeforeWaiting = nil }
+      currentCallNumber = next.fieldsV2?.identityKnown == false ? nil : next.incomingNumber
+    } else if next.isRinging, next.incomingNumber != previous.incomingNumber {
+      currentCallNumber = next.fieldsV2?.identityKnown == false ? nil : next.incomingNumber
+    } else if next.isRinging, callRingingStartedAt == nil, let sourceObservedAt {
+      callRingingStartedAt = sourceObservedAt
+    } else if next.state == .active {
+      if previous.fieldsV2?.waiting == true {
+        currentCallNumber = next.fieldsV2?.identityKnown == false ? nil : next.incomingNumber
+        activeIdentityBeforeWaiting = nil
+      } else if currentCallNumber == nil, let number = next.incomingNumber ?? requestedDial.flatMap({
+        Date().timeIntervalSince($0.at) < CallTiming.outgoingIdentityLifetime ? $0.number : nil
+      }) { currentCallNumber = number }
+      requestedDial = nil
+    } else if next.state == .idle || next.state == .unavailable {
+      if currentCallNumber != nil { currentCallNumber = nil }
+      activeIdentityBeforeWaiting = nil; requestedDial = nil
+    }
+    if previous.isRinging, next.state == .idle || (previous.fieldsV2?.waiting == true && next.state == .active),
+       let sourceDate = callRingingStartedAt ?? callRingingObservedAt {
+      missedCallCandidates.append((previous.identity, callHistoryAtRing, previous.incomingNumber, sourceDate,
+          ProcessInfo.processInfo.systemUptime + 30))
+      if missedCallCandidates.count > 8 { missedCallCandidates.removeFirst() }
+      let context = contextGeneration
+      Task { [weak self] in
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        guard let self, context == contextGeneration else { return }
+        await refreshCalls(force: true)
+      }
+    }
+    if activeCallStartedAt != nil { activeCallStartedAt = nil }
+    guard next != previous else { return }
+    rememberPhoneNumberIdentity(next.phoneNumberIdentity)
+    callState = next
+    onCallStateChange?(next)
+    if newRing { onIncomingCall?() }
+  }
+  private func currentContactsReadScope() -> ContactReadScope? {
+    guard service.isConnected, let status = service.status, status.contactsReady == true,
+      status.eventDrivenUpdates == true, let revision = status.contactsRevisionV2,
+      revision.observation.domain == .contacts, revision.observation.delivery == .live else { return nil }
+    return ContactReadScope(device: status.deviceID, context: contextGeneration,
+      epoch: revision.observation.sourceEpoch, revision: revision.revision,
+      numberCountryISO: status.phoneNumberIdentityCountryISO)
+  }
+
+  func refreshContacts(force: Bool = false) async {
+    guard force || contactsRefreshForceRequested || permitsContentRead else { return }
+    contactsRefreshForceRequested = contactsRefreshForceRequested || force || ContentDownloadExecution.userInitiated
+    contactsRequested = true
+    guard !readingContacts else { return }
+    readingContacts = true
+    let refreshContext = contextGeneration
+    defer {
+      if refreshContext == contextGeneration {
+        readingContacts = false
+        if contactsRequested { Task { [weak self] in await self?.refreshContacts() } }
+      }
+    }
+    repeat {
+      let force = contactsRefreshForceRequested
+      contactsRefreshForceRequested = false
+      contactsRequested = false
+      guard force || permitsContentRead else { return }
+      let context = contextGeneration
+      let revision = service.status?.contactsRevisionV2
+      let directoryFeature: ProductFeature = service.allows(.calls) ? .calls : .messages
+      let directoryAction = directoryFeature == .calls ? "contacts" : "messageContacts"
+      guard service.allows(directoryFeature), directoryFeature == .calls || messagePagingAvailable, service.status?.contactsReady == true,
+        let target = service.status?.deviceID else { return }
+      let scope = currentContactsReadScope()
+      if !force, contactsLoadState == .loaded, !contactsAreStale,
+        let scope, scope == contactsReadScope { continue }
+      contactsReadScope = nil
+      contactsLoadState = .loading
+      do {
+        var entries: [ProductContact] = []
+        var offset = 0
+        var snapshotRevision: String?
+        var granted = true
+        repeat {
+          var parameters = ["offset": String(offset)]
+          if let snapshotRevision { parameters["snapshotRevision"] = snapshotRevision }
+          let data: ProductContacts = try await AutomaticReadExecution.$prefetch.withValue(!force) {
+            try await service.phoneRequest(directoryAction, parameters: parameters, feature: directoryFeature, target: target)
+          }
+          if let previous = snapshotRevision, previous != data.snapshotRevision { throw ProductError.remote("source_changed") }
+          snapshotRevision = data.snapshotRevision
+          guard context == contextGeneration, target == service.status?.deviceID, !Task.isCancelled, service.allows(directoryFeature), service.status?.contactsReady == true else { return }
+          guard data.granted else { entries = []; granted = false; break }
+          entries.append(contentsOf: data.contacts)
+          guard let next = data.nextOffset else { break }
+          guard next > offset, !data.contacts.isEmpty else { throw ProductError.invalidFile }
+          offset = next
+          try Task.checkCancellation()
+        } while true
+        guard context == contextGeneration, target == service.status?.deviceID, !Task.isCancelled,
+          service.allows(directoryFeature), service.status?.contactsReady == true else { return }
+        let next = entries.uniqueIdentities()
+        if contacts != next { contacts = next }
+        contactsLoadState = granted ? .loaded : .permissionRequired
+        let unchanged = scope != nil && scope == currentContactsReadScope()
+        contactsAreStale = granted && scope != nil && !unchanged
+        contactsReadScope = granted && unchanged ? scope : nil
+        if granted {
+          offlineContactsDenied = false
+          emitOfflineContent(OfflinePhoneContent(contacts: contacts), device: target)
+        } else { revokeOfflineContacts() }
+        contactRevision = granted && (unchanged || scope == nil) ? (revision.flatMap { Int64($0.revision) } ?? 0) : nil
+        contactsRevisionEpoch = granted && (unchanged || scope == nil) ? revision?.observation.sourceEpoch : nil
+      } catch {
+        if context == contextGeneration, target == service.status?.deviceID, !Task.isCancelled {
+          contactRevision = nil; contactsRevisionEpoch = nil
+          contactsAreStale = true; contactsLoadState = .failed; service.report(error)
+        }
+      }
+    } while contactsRequested && !Task.isCancelled
+  }
+}

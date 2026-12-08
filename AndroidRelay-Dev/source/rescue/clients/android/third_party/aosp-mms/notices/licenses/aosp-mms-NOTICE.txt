@@ -1,0 +1,5 @@
+AOSP ApiDemos MMS PDU library
+Copyright The Android Open Source Project; original per-file notices are retained in source.
+Apache License, Version 2.0 (see aosp-mms-LICENSE.txt).
+Source: https://android.googlesource.com/platform/development/+/88f7870b2c652922dc2afb01c076737e8bc50130/samples/ApiDemos/src/com/example/android/mmslib/
+The included Java source files are unchanged from the pinned revision.

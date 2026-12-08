@@ -1,0 +1,20 @@
+-keepattributes SourceFile,LineNumberTable
+-keep class local.androidrelay.companion.relay.IndependentVideoNative { *; }
+-keepclassmembers class * implements local.androidrelay.companion.relay.IndependentVideoNative$ReceiverCallbacks { *; }
+-keep class io.github.muntashirakon.crypto.spake2.** { *; }
+-keep class local.androidrelay.companion.bridge.BridgeShellMain { public static void main(java.lang.String[]); }
+-keep class local.androidrelay.companion.bridge.SecureBridgePipe { *; }
+-keep class local.androidrelay.companion.guard.shell.** { *; }
+-keep class local.androidrelay.companion.relay.RelayNativePeer { *; }
+-keep class local.androidrelay.companion.clipboard.ClipboardUserService { *; }
+-keep class local.androidrelay.companion.clipboard.NativeClipboardMain { public static void main(java.lang.String[]); }
+-keep class local.androidrelay.companion.relay.ScreenStreamShellMain { public static void main(java.lang.String[]); }
+-keep class local.androidrelay.companion.relay.GatewayShellMain { public static void main(java.lang.String[]); }
+-keep class org.webrtc.** { *; }
+-keep class org.jni_zero.** { *; }
+
+-keep class local.androidrelay.companion.adb.RetainedShellMain { public static void main(java.lang.String[]); }
+-keep class local.androidrelay.companion.adb.HelperPhoneShellMonitorMain { public static void main(java.lang.String[]); }
+-keep class local.androidrelay.companion.adb.HelperPhoneShellChildMain { public static void main(java.lang.String[]); }
+-keep class local.androidrelay.companion.adb.HelperPhoneShellReaperMain { public static void main(java.lang.String[]); }
+-keep class local.androidrelay.companion.adb.HelperPhoneShellRecoveryMain { public static void main(java.lang.String[]); }
