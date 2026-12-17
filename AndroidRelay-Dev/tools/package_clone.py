@@ -37,7 +37,7 @@ def sign_code(path, entitlements):
             raise ValueError("Refusing to sign a non-clone app.")
         requirement = ('=designated => identifier ' + json.dumps(identifier)
             + ' and anchor apple generic and certificate leaf[subject.OU] = ' + json.dumps(TEAM))
-        if IDENTITY != "-":
+        if IDENTITY != "-" and TEAM:
             arguments += ["--requirements", requirement]
     run(*arguments, path)
 
@@ -51,9 +51,9 @@ def copy(source, dest):
 
 
 def package(binaries: Path, apk: Path, engine_source: Path, relay_source: Path):
-    if IDENTITY != "-" and not TEAM:
-        raise ValueError("Set ANDROID_RELAY_SIGN_TEAM for the signing identity.")
     entitlements = signing_entitlements(plistlib.loads((MAC / "Resources/Entitlements/AudioInput.plist").read_bytes()))
+    if IDENTITY != "-" and not TEAM:
+        entitlements["com.apple.security.cs.disable-library-validation"] = True
     app = KIT / "work/build/clone-package/Doppel.app"
     if app.exists():
         raise ValueError("Doppel package already exists; remove the previous build output before packaging again.")
@@ -144,7 +144,7 @@ def package(binaries: Path, apk: Path, engine_source: Path, relay_source: Path):
         if macho or (path.is_dir() and path.suffix in (".app", ".framework", ".bundle")):
             sign_code(path, ent)
     sign_code(app, ent)
-    run("python3", ROOT / "Scripts/bundle_screen_libraries.py", "--engine", engine / "scrcpy", "--nested", screen, "--refresh-personal-hashes")
+    run("python3", ROOT / "Scripts/bundle_screen_libraries.py", "--engine", engine / "scrcpy", "--nested", screen, "--verify")
     for bundle in (screen, app):
         sign_code(bundle, ent)
     run("codesign", "--verify", "--deep", "--strict", app)

@@ -33,7 +33,7 @@ mkdir -p "$build/bundle"
 for name in Libraries LibraryNotices; do
     [[ ! -e "$build/bundle/$name" ]] || rm -rf "$build/bundle/$name"
 done
-python3 "$KIT/source/rescue/Scripts/bundle_screen_libraries.py" \
+ANDROID_RELAY_PERSONAL_BUILD=0 python3 "$KIT/source/rescue/Scripts/bundle_screen_libraries.py" \
     --engine "$build/app/scrcpy" --output "$build/bundle/scrcpy" \
     --manifest "$resources/DEPENDENCIES.json"
 for name in scrcpy-server SOURCE.txt LICENSE SDL-LICENSE.txt; do

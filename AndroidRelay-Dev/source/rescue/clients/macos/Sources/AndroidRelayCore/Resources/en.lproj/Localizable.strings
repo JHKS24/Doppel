@@ -4237,7 +4237,8 @@
 "폰 복사 감지 확인 대기" = "Waiting to Confirm Phone Clipboard Monitor";
 "폰 상태" = "Phone Status";
 "폰 앱 설치 중, 기존 데이터 유지" = "Installing the phone app, keeping existing data";
-"폰 앱({0})이 포함된 버전({1})보다 새로워요. 이전 버전으로 되돌리지 않았어요." = "The phone app ({0}) is newer than the bundled version ({1}). It was not downgraded.";
+"폰에 이 Mac 앱에 포함된 것보다 새로운 버전이 있어요. 이전 버전으로 되돌리지 않았어요." = "The phone already has a newer version than the one included with this Mac app. It was not downgraded.";
+"{0}에 관하여" = "About {0}";
 "폰 앱을 USB로 한 번 업데이트해 주세요. 이후에는 인터넷으로 업데이트할 수 있어요." = "Update the phone app once over USB. Future updates can use the Internet.";
 "폰 앱을 {0}(으)로 업데이트했어요." = "Updated the phone app to {0}.";
 "폰 앱이 다시 연결되기를 기다리는 중" = "Waiting for Phone App to Reconnect";

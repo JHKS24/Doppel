@@ -29,5 +29,10 @@ import SwiftUI
         .defaultSize(width: RelayPhoneHandoffMetrics.width, height: RelayPhoneHandoffMetrics.height)
         .windowResizability(.contentSize)
         .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button(MacAboutPanel.title) { MacAboutPanel.show() }
+            }
+        }
     }
 }

@@ -252,8 +252,8 @@ public enum CompanionUpdateError: LocalizedError, Equatable, Sendable {
             L10n.render("폰 연결이 끊겼어요. 다시 연결한 뒤 업데이트하세요.")
         case .changedDevice:
             L10n.render("폰이나 연결이 바뀌어 업데이트를 멈췄어요. 새로 선택한 폰에는 설치하지 않았어요.")
-        case .downgrade(let installed, let bundled):
-            L10n.render("폰 앱(\(installed))이 포함된 버전(\(bundled))보다 새로워요. 이전 버전으로 되돌리지 않았어요.")
+        case .downgrade:
+            L10n.render("폰에 이 Mac 앱에 포함된 것보다 새로운 버전이 있어요. 이전 버전으로 되돌리지 않았어요.")
         case .installedVersionUnknown:
             L10n.render("폰에 설치된 앱 버전을 확인하지 못해 업데이트하지 않았어요.")
         case .primaryUserInstallerRequired:

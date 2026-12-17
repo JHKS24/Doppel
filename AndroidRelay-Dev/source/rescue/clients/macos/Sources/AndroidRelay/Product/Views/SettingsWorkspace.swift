@@ -180,16 +180,19 @@ public struct RelaySettingsView: View {
 enum MacAppVersion {
     static let display: String = {
         let info = Bundle.main.infoDictionary
-        let name =
-            (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let build = (info?["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        switch (name.isEmpty, build.isEmpty) {
-        case (false, false): return "\(name) (\(build))"
-        case (false, true): return name
-        case (true, false): return build
-        case (true, true): return "--"
-        }
+        return shown(info?["CFBundleShortVersionString"] as? String)
     }()
+    static func shown(_ versionName: String?) -> String {
+        let name = versionName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "--" : name
+    }
+}
+
+public enum MacAboutPanel {
+    public static var title: String { L10n.render("\(ProductName.app)에 관하여") }
+    @MainActor public static func show() {
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: MacAppVersion.display, .version: ""])
+    }
 }
 
 enum SettingsPrivacyCopy {

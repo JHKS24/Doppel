@@ -92,6 +92,11 @@ Supply its password as `ANDROID_RELAY_CLONE_SIGNING_PASSWORD` in the environment
 the key alias is `android-relay-clone`. Native compiler probes use
 `ANDROID_RELAY_TEST_SIGN_IDENTITY` if set, otherwise ad hoc signing.
 
+A self-signed code signing certificate also works: set `ANDROID_RELAY_SIGN_IDENTITY` to it and leave
+`ANDROID_RELAY_SIGN_TEAM` empty. The app is then signed with the hardened runtime and the designated
+requirement that codesign derives from the certificate, and library validation is turned off so the
+bundled libraries load without a team ID. macOS asks the user to allow such an app once in System Settings.
+
 ```bash
 bash "$KIT/tools/clone_android.sh" :app:assembleCloneRelease
 bash "$KIT/tools/clone_mac.sh"
@@ -99,5 +104,5 @@ codesign --verify --deep --strict "$KIT/work/build/clone-package/Doppel.app"
 ```
 
 The signed APK is under `clients/android/app/build/outputs/apk/clone/release`.
-The version is 1.0.1, with Mac build 335 and Android versionCode
-267. Use higher, unused build numbers before distributing an update.
+The version is 1.0.1, with Mac build 336 and Android versionCode
+268. Use higher, unused build numbers before distributing an update.

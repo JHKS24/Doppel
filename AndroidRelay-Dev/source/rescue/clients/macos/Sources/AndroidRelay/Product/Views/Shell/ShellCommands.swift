@@ -36,7 +36,8 @@ public struct RelayShellCommands: Commands {
                 : PhoneConnectAction.resolve(paired: pairings.hasSavedDevice, phase: service.phase))
     }
     public var body: some Commands {
-        CommandGroup(after: .appInfo) {
+        CommandGroup(replacing: .appInfo) {
+            Button(MacAboutPanel.title) { MacAboutPanel.show() }
             Button(L10n.render("업데이트 확인")) { root.appUpdate.checkFromMenu() }
         }
         CommandGroup(replacing: .sidebar) {

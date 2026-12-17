@@ -93,6 +93,11 @@ export ANDROID_RELAY_CLONE_SIGNING_STORE=/path/to/doppel-clone.p12
 키 별칭은 `android-relay-clone`입니다. 네이티브 컴파일러 확인에는
 `ANDROID_RELAY_TEST_SIGN_IDENTITY`가 있으면 쓰고, 없으면 임시 서명합니다.
 
+자체 서명한 코드 서명 인증서도 쓸 수 있습니다. `ANDROID_RELAY_SIGN_IDENTITY`에 그 인증서를 넣고
+`ANDROID_RELAY_SIGN_TEAM`은 비워 둡니다. 그러면 강화된 런타임과 인증서에서 나온 기본 지정 요구 사항으로
+서명하고, 팀 ID 없이도 묶인 라이브러리를 불러오도록 라이브러리 검증을 끕니다. 이런 앱은 처음 열 때
+시스템 설정에서 한 번 허용해야 합니다.
+
 ```bash
 bash "$KIT/tools/clone_android.sh" :app:assembleCloneRelease
 bash "$KIT/tools/clone_mac.sh"
@@ -100,5 +105,5 @@ codesign --verify --deep --strict "$KIT/work/build/clone-package/Doppel.app"
 ```
 
 서명된 APK는 `clients/android/app/build/outputs/apk/clone/release`에 생깁니다.
-버전은 1.0.1, Mac 빌드는 335, Android versionCode는 267입니다.
+버전은 1.0.1, Mac 빌드는 336, Android versionCode는 268입니다.
 업데이트를 배포하기 전에는 사용하지 않은 더 높은 빌드 번호를 지정합니다.

@@ -456,7 +456,7 @@ internal class ProductPages(
 
     fun diagnostic() = buildString {
         appendLine("${ProductName.app} / product-v1")
-        appendLine("App version: ${ProductAppVersion.label(activity)}")
+        appendLine("App version: ${ProductAppVersion.diagnostic(activity)}")
         appendLine("Android ${android.os.Build.VERSION.RELEASE}")
         appendLine("ADB protected provider / ${if (settings.connected) "enabled" else "paused"}")
         appendLine("Notification listener: ${RelayNotificationListenerService.isConnected()}")
@@ -573,16 +573,20 @@ internal object ProductHomeShortcutPresentation {
 }
 
 internal object ProductAppVersion {
-    @Volatile private var cached: String? = null
+    @Volatile private var cached: android.content.pm.PackageInfo? = null
 
-    fun label(context: android.content.Context): String = cached ?: synchronized(this) {
-        cached ?: read(context).also { cached = it }
+    fun label(context: android.content.Context): String = shown(info(context)?.versionName)
+
+    fun diagnostic(context: android.content.Context): String =
+        info(context)?.let { "${shown(it.versionName)} (${it.longVersionCode})" } ?: "--"
+
+    fun shown(versionName: String?): String = versionName?.trim()?.takeIf { it.isNotEmpty() } ?: "--"
+
+    private fun info(context: android.content.Context): android.content.pm.PackageInfo? = cached ?: synchronized(this) {
+        cached ?: try {
+            context.packageManager.getPackageInfo(context.packageName, 0).also { cached = it }
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
     }
-
-    private fun read(context: android.content.Context): String = try {
-        val info = context.packageManager.getPackageInfo(context.packageName, 0)
-        "${info.versionName ?: "--"} (${info.longVersionCode})"
-    } catch (_: android.content.pm.PackageManager.NameNotFoundException) { "--" }
 }
 
 private fun phoneNetworkLabel(activity: Activity): String? {

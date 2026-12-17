@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "buildMode": "personal",
+  "buildMode": "distribution",
   "artifacts": {
     "scrcpy": "9915b6fab195b4195dbdc458b96d8af8fa3d185c63f15ce9d4159feb553b2ed8",
     "scrcpy-server": "7d4c0a797ecd919db978e82036ed53893676892b0941da23d98c470515c9b028"

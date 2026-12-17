@@ -266,12 +266,10 @@ struct CompanionUpdateSection: View {
     var body: some View {
         Section(L10n.render("폰 앱 업데이트")) {
             if let bundle = update.bundled {
-                LabeledContent(L10n.render("설치 가능한 폰 버전"), value: "\(bundle.versionName) (\(bundle.versionCode))")
+                LabeledContent(L10n.render("설치 가능한 폰 버전"), value: MacAppVersion.shown(bundle.versionName))
             }
             if let installed = service.status?.appVersionName {
-                LabeledContent(
-                    L10n.render("폰 버전"),
-                    value: service.status?.appVersionCode.map { "\(installed) (\($0))" } ?? installed)
+                LabeledContent(L10n.render("폰 버전"), value: MacAppVersion.shown(installed))
             }
             HStack(spacing: RelayMetrics.Spacing.m) {
                 Spacer(minLength: 0)
