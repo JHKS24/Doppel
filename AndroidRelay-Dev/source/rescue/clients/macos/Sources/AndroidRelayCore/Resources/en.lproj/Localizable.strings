@@ -4245,7 +4245,6 @@
 "폰 앱이 더 새로운 버전이라 설치하지 않았어요." = "The phone app is a newer version. Nothing was installed.";
 "폰 앱이 실시간 영상을 지원하지 않아요." = "The phone app does not support live video.";
 "폰 앱이 아직 CPU와 메모리 정보를 보내지 않아요" = "The phone app doesn't send CPU and memory data yet";
-"폰 앱이 이미 {0} 이상이에요." = "The phone app is already at version {0} or later.";
 "폰 연결 대기" = "Waiting for Phone Connection";
 "폰 연결을 확인하세요" = "Check the phone connection.";
 "폰 연결이 끊겼어요. 다시 연결한 뒤 시도하세요." = "Your phone disconnected. Reconnect and try again.";

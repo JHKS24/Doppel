@@ -208,7 +208,7 @@ struct CompanionUpdateLease {
             case .unknownOutcome:
                 L10n.render("설치 결과를 알 수 없습니다. 폰을 다시 연결해 확인하거나 직접 다시 시도해 주세요.")
             case .completed(let version): L10n.render("폰 앱을 \(version)(으)로 업데이트했어요.")
-            case .upToDate(let version): L10n.render("폰 앱이 이미 \(version) 이상이에요.")
+            case .upToDate: L10n.render("최신 버전이에요")
             case .failed(let message): message
             }
         }

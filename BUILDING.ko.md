@@ -105,5 +105,5 @@ codesign --verify --deep --strict "$KIT/work/build/clone-package/Doppel.app"
 ```
 
 서명된 APK는 `clients/android/app/build/outputs/apk/clone/release`에 생깁니다.
-버전은 1.0.1, Mac 빌드는 336, Android versionCode는 268입니다.
+버전은 1.0.1, Mac 빌드는 337, Android versionCode는 270입니다.
 업데이트를 배포하기 전에는 사용하지 않은 더 높은 빌드 번호를 지정합니다.

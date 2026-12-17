@@ -278,12 +278,15 @@ internal class ProductPages(
     }
 
     private fun companionUpdateCheck(status: (String) -> Unit, offer: (Boolean) -> Unit): View = ui.action(UiText.text("업데이트 확인")) {
-        val installed = activity.packageManager.getPackageInfo(activity.packageName, 0).longVersionCode
         offer(false)
+        askCompanionUpdate(quiet = false, status, offer)
+    }
+    private fun askCompanionUpdate(quiet: Boolean, status: (String) -> Unit, offer: (Boolean) -> Unit) {
+        val installed = activity.packageManager.getPackageInfo(activity.packageName, 0).longVersionCode
         local.androidrelay.companion.maccontrol.MacControlClient.companionUpdate(false) { reply ->
             val version = reply?.state?.companionUpdateVersion?.value
-            if (reply?.ok != true || version == null) status(UiText.text("Mac 연결과 업데이트 설정을 확인해 주세요."))
-            else if (version <= installed) status(UiText.text("최신 버전이에요."))
+            if (reply?.ok != true || version == null) { if (!quiet) status(UiText.text("Mac 연결과 업데이트 설정을 확인해 주세요.")) }
+            else if (version <= installed) { status(UiText.text("최신 버전이에요.")); offer(false) }
             else { status(UiText.text("새 버전이 있어요.")); offer(true) }
         }
     }
@@ -301,9 +304,12 @@ internal class ProductPages(
         return button
     }
 
+    private val companionUpdateBusyStates = setOf("transferring", "paused_transfer", "verifying_transfer", "staged",
+        "prepared", "blocked_permission", "pending_consent", "installing", "awaiting_reconnect")
+
     private fun companionUpdatesGroup() = ui.column().apply {
         val installed = activity.packageManager.getPackageInfo(activity.packageName, 0).longVersionCode
-        fun statusText() = when (settings.companionUpdateState(installed)) {
+        fun statusText(): String? = when (settings.companionUpdateState(installed)) {
             "transferring" -> settings.companionUpdateTransferStatus()?.let {
                 UiText.format("업데이트 파일 받는 중 ({0} / {1} 바이트)", it.durableOffset, it.size)
             } ?: UiText.text("업데이트 파일 받는 중")
@@ -316,10 +322,9 @@ internal class ProductPages(
             "installing" -> UiText.text("안드로이드에서 업데이트를 설치하고 있어요.")
             "awaiting_reconnect" -> UiText.text("설치를 진행했어요. 버전을 확인하려면 Mac에 다시 연결해 주세요.")
             "unknown", "revoked" -> UiText.text("설치 결과를 확인할 수 없어요. Mac에 다시 연결해 확인하거나 직접 다시 시도해 주세요.")
-            "completed" -> UiText.text("새 버전을 설치했어요. Mac에 다시 연결해 주세요.")
             "rejected" -> UiText.text("안드로이드에서 업데이트를 취소했어요.")
             "revoked_before_install" -> UiText.text("업데이트가 중단됐어요. 설정을 켜고 다시 진행해 주세요.")
-            else -> UiText.text("진행 중인 업데이트가 없어요.")
+            else -> null
         }
         var restoring = false
         val controls = mutableListOf<Pair<CompoundButton, () -> Boolean>>()
@@ -339,7 +344,7 @@ internal class ProductPages(
         addView(ui.group(null, ui.valueRow(UiText.text("앱 버전"), ProductAppVersion.label(activity)).first.also {
             it.isFocusable = true; anchors["about"] = it
         }))
-        val statusCaption = ui.caption(statusText())
+        val statusCaption = ui.caption(statusText() ?: "").apply { visibility = if (text.isEmpty()) View.GONE else View.VISIBLE }
         addView(statusCaption)
         val kept = CompanionUpdateCheckResult.takeIf { it.installed == installed }
         val checkCaption = ui.caption(kept?.text ?: "").apply { visibility = if (kept?.text.isNullOrEmpty()) View.GONE else View.VISIBLE }
@@ -355,10 +360,11 @@ internal class ProductPages(
             checkResult(text)
         }
         if (kept?.offered == true) download.visibility = View.VISIBLE
-        addView(companionUpdateCheck(checkResult) { offered ->
+        val offer: (Boolean) -> Unit = { offered ->
             CompanionUpdateCheckResult.offered = offered
             download.visibility = if (offered) View.VISIBLE else View.GONE
-        })
+        }
+        addView(companionUpdateCheck(checkResult, offer))
         addView(download)
         addView(ui.settingsGroup().apply {
             addView(toggle(UiText.text("연결된 Mac에서 업데이트 받기"), { settings.companionUpdatesEnabled }, settings::setCompanionUpdatesEnabled))
@@ -369,8 +375,9 @@ internal class ProductPages(
         })
         lateinit var continuation: View
         fun refresh() {
-            val text = statusText()
+            val text = statusText() ?: ""
             if (statusCaption.text.toString() != text) statusCaption.text = text
+            statusCaption.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
             continuation.visibility = if (settings.companionUpdateState(installed) in
                 setOf("prepared", "blocked_permission", "pending_consent", "revoked_before_install")) View.VISIBLE else View.GONE
             restoring = true
@@ -390,8 +397,15 @@ internal class ProductPages(
         addView(continuation)
         refresh()
         val changed: () -> Unit = { post { if (isAttachedToWindow) refresh() } }
+        var asked = false
         addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) { ProductSignals.addListener(changed); refresh() }
+            override fun onViewAttachedToWindow(view: View) {
+                ProductSignals.addListener(changed); refresh()
+                if (!asked && settings.companionUpdateState(installed) !in companionUpdateBusyStates) {
+                    asked = true
+                    askCompanionUpdate(quiet = true, checkResult, offer)
+                }
+            }
             override fun onViewDetachedFromWindow(view: View) { ProductSignals.removeListener(changed) }
         })
         addView(ui.caption(UiText.text("연결된 Mac 앱의 안전한 업데이트 파일만 받아요. 폰에서 권한과 설치 확인이 필요할 수 있고, 무선 디버깅은 필요 없어요.")))
