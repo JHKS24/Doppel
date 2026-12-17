@@ -18,7 +18,8 @@ public enum V2RecordPayload {
             guard bytes.count <= 1_024 else { throw V2Error.size }
             return try V2JSON.decode(V2Failure.self, from: bytes)
         case .bulk:
-            _ = try V2BulkHeader.decodeRecord(bytes); return nil
+            _ = try V2BulkHeader.decodeRecord(bytes)
+            return nil
         case .screenData:
             guard (1...V2JSON.maximumBytes).contains(bytes.count) else { throw V2Error.size }
             return nil
@@ -35,11 +36,14 @@ public enum V2RecordPayload {
             default: throw V2Error.invalid
             }
         case .peerSignal, .screenControl:
-            _ = try V2JSON.decode(V2ObjectPayload.self, from: bytes); return nil
+            _ = try V2JSON.decode(V2ObjectPayload.self, from: bytes)
+            return nil
         case .macControlRequest, .macControlReply:
-            _ = try MacControlV2Adapter.envelope(bytes, kind: kind); return nil
+            _ = try MacControlV2Adapter.envelope(bytes, kind: kind)
+            return nil
         case .screenSignal:
-            _ = try RealtimeScreenSignal.envelope(bytes); return nil
+            _ = try RealtimeScreenSignal.envelope(bytes)
+            return nil
         }
     }
 }
@@ -50,7 +54,12 @@ private struct V2TypeHeader: V2Wire {
 }
 private struct V2ObjectPayload: V2Wire {
     let values: [String: V2JSONValue]
-    init(from decoder: Decoder) throws { values = try decoder.singleValueContainer().decode([String: V2JSONValue].self) }
-    func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(values) }
+    init(from decoder: Decoder) throws {
+        values = try decoder.singleValueContainer().decode([String: V2JSONValue].self)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(values)
+    }
     func validate() throws { try v2Require(values.count <= 256) }
 }

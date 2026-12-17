@@ -1,7 +1,13 @@
 import Foundation
 
 public struct NativeLANCandidateSchedule: Sendable {
-    private struct Failure: Sendable { var attempts: Int; var retryAt: TimeInterval; var persistent: Bool; var compatibility = false; var permission = false }
+    private struct Failure: Sendable {
+        var attempts: Int
+        var retryAt: TimeInterval
+        var persistent: Bool
+        var compatibility = false
+        var permission = false
+    }
     private var failures: [String: Failure] = [:]
     private var discovered: Set<String> = []
     private var cursor = 0
@@ -24,20 +30,24 @@ public struct NativeLANCandidateSchedule: Sendable {
         discovered.compactMap { failures[$0] }.filter { !$0.persistent && $0.attempts < 3 }
             .map { max(0, $0.retryAt - now) }.min()
     }
-    public mutating func select(_ input: [String], now: TimeInterval, limit: Int = .max,
-                                completeDiscovery: Bool = true, deferred: Set<String> = []) -> [String] {
+    public mutating func select(
+        _ input: [String], now: TimeInterval, limit: Int = .max,
+        completeDiscovery: Bool = true, deferred: Set<String> = []
+    ) -> [String] {
         var seen = Set<String>()
         let keys = input.filter { seen.insert($0).inserted }
         if completeDiscovery { discovered = seen } else { discovered.formUnion(seen) }
         if completeDiscovery { failures = failures.filter { !$0.value.persistent || seen.contains($0.key) } }
         guard !keys.isEmpty, limit > 0, now.isFinite else { return [] }
-        let count = keys.count, start = cursor % count
+        let count = keys.count
+        let start = cursor % count
         var selected: [String] = []
         if let preferred, seen.contains(preferred), eligible(preferred, now: now) { selected.append(preferred) }
         var fallback: [String] = []
         for offset in 0..<count {
             if selected.count >= limit { break }
-            let index = (start + offset) % count, key = keys[index]
+            let index = (start + offset) % count
+            let key = keys[index]
             if completeDiscovery {
                 cursor = (index + 1) % count
                 if cursor == start { cursor = (start + 1) % count }
@@ -53,7 +63,8 @@ public struct NativeLANCandidateSchedule: Sendable {
         return !failure.persistent && now >= failure.retryAt
     }
     public mutating func failed(_ key: String, now: TimeInterval, failure: ConnectionFailure) {
-        failed(key, now: now, persistent: failure == .authentication || failure == .permission || failure == .unsupported)
+        failed(
+            key, now: now, persistent: failure == .authentication || failure == .permission || failure == .unsupported)
         if failure == .unsupported {
             failures[key]?.compatibility = true
         }
@@ -65,5 +76,8 @@ public struct NativeLANCandidateSchedule: Sendable {
         failures[key] = Failure(attempts: attempts, retryAt: now + delay, persistent: persistent)
         if preferred == key { preferred = nil }
     }
-    public mutating func succeeded(_ key: String) { failures[key] = nil; preferred = key }
+    public mutating func succeeded(_ key: String) {
+        failures[key] = nil
+        preferred = key
+    }
 }

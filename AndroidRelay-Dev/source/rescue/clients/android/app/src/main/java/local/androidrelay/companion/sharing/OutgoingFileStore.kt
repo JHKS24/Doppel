@@ -19,17 +19,17 @@ import local.androidrelay.companion.product.ProductSignals
 class OutgoingFileStore(private val context: Context) {
     private val root = File(context.filesDir, "sharing/outgoing").apply { check(mkdirs() || isDirectory) }
     private val staging = OutgoingStaging(root)
-    init { staging.sweep() }
 
-    fun stage(uri: Uri, feature: String = SharingPreferences.FILES, authorize: () -> Unit = {}, mimeType: String? = null): SharedFileManifest {
-        val prepared = prepare(uri, feature, authorize, mimeType)
+    fun stage(uri: Uri, feature: String = SharingPreferences.FILES, authorize: () -> Unit = {}, mimeType: String? = null,
+        requested: Boolean = false): SharedFileManifest {
+        val prepared = prepare(uri, feature, authorize, mimeType, requested)
         try { authorize(); return publish(prepared) } finally { discard(prepared) }
     }
 
     internal class Prepared internal constructor(internal val directory: File, internal val manifest: SharedFileManifest,
         internal val feature: String) { internal var published = false }
 
-    internal fun prepare(uri: Uri, feature: String, authorize: () -> Unit, mimeType: String?): Prepared {
+    internal fun prepare(uri: Uri, feature: String, authorize: () -> Unit, mimeType: String?, requested: Boolean = false): Prepared {
         require(uri.scheme == "content")
         authorize()
         val resolver = context.contentResolver
@@ -39,14 +39,14 @@ class OutgoingFileStore(private val context: Context) {
         authorize()
         val normalizedName = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFC)
         ShareFileProblems.name(normalizedName)?.let { throw ShareFileInputException(it) }
-        return prepareSource(normalizedName, mimeType ?: resolver.getType(uri) ?: "application/octet-stream", feature, authorize) {
+        return prepareSource(normalizedName, mimeType ?: resolver.getType(uri) ?: "application/octet-stream", feature, authorize, requested) {
             checkNotNull(resolver.openInputStream(uri))
         }
     }
 
     internal fun stageFile(file: File, feature: String, authorize: () -> Unit): SharedFileManifest {
         val prepared = prepareSource(file.name, android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
-            ?: "application/octet-stream", feature, authorize) {
+            ?: "application/octet-stream", feature, authorize, true) {
             java.nio.file.Files.newInputStream(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
         }
         try { authorize(); return publish(prepared) } finally { discard(prepared) }
@@ -66,20 +66,16 @@ class OutgoingFileStore(private val context: Context) {
         Unit
     }
 
-    private fun prepareSource(name: String, mime: String, feature: String, authorize: () -> Unit,
+    private fun prepareSource(name: String, mime: String, feature: String, authorize: () -> Unit, requested: Boolean,
         open: () -> java.io.InputStream): Prepared {
         requireFeature(feature); authorize()
         val transferName = SharingValidation.transferName(name)
         val directory = synchronized(TransferStagingBudget.lock) {
-            staging.admit()
-            directory(UUID.randomUUID().toString()).also {
-                check(it.mkdir())
-                try { TransferStagingBudget.reserveOutgoing(context.filesDir, it, 0) }
-                catch (error: Exception) { it.deleteRecursively(); throw error }
-            }
+            directory(UUID.randomUUID().toString()).also { check(it.mkdir()) }
         }
         try {
-            val copied = OutgoingFileCopy.copy(context.filesDir, directory, { requireFeature(feature); authorize() }, open)
+            val copied = OutgoingFileCopy.copy(directory, { requireFeature(feature); authorize() }, open)
+            if (requested) check(File(directory, "requested").createNewFile())
             val manifest = SharedFileManifest(directory.name, transferName, copied.size, copied.sha256, mime)
             val atomic = AtomicFile(File(directory, "manifest.pending"))
             val output = atomic.startWrite()
@@ -88,12 +84,11 @@ class OutgoingFileStore(private val context: Context) {
             requireFeature(feature); authorize()
             return Prepared(directory, manifest, feature)
         } catch (error: Exception) { directory.deleteRecursively(); throw error }
-        finally { TransferStagingBudget.releaseOutgoing(directory) }
     }
 
     fun stageBytes(name: String, mimeType: String, bytes: ByteArray, feature: String = "photos"): SharedFileManifest {
         require(mimeType.isNotEmpty() && mimeType.toByteArray(Charsets.UTF_8).size <= 255)
-        val prepared = prepareSource(name, mimeType, feature, {}) { bytes.inputStream() }
+        val prepared = prepareSource(name, mimeType, feature, {}, false) { bytes.inputStream() }
         try { return publish(prepared) } finally { discard(prepared) }
     }
 
@@ -108,7 +103,6 @@ class OutgoingFileStore(private val context: Context) {
         enabled()
         val manifest = manifest(id)
         requireAllowed(manifest)
-        staging.touch(id)
         val directory = directory(id)
         check(File(directory, "manifest.json").isFile)
         return local.androidrelay.companion.bridge.PolicyBoundFilePipe.open(File(directory, "body")) { allowed(manifest) }
@@ -120,7 +114,6 @@ class OutgoingFileStore(private val context: Context) {
         enabled()
         val manifest = manifest(id)
         requireAllowed(manifest)
-        staging.touch(id)
         return OutgoingFileWindow.read(File(directory(id), "body"), manifest.byteCount,
             allowed = { enabled(); requireAllowed(manifest) }, consume = consume)
     }
@@ -135,9 +128,8 @@ class OutgoingFileStore(private val context: Context) {
 
     private fun directory(id: String) = File(root, SharingValidation.id(id))
     private fun manifests(): List<SharedFileManifest> = root.listFiles().orEmpty()
-        .filter { File(it, "manifest.json").isFile }
+        .filter { File(it, "manifest.json").isFile && !File(it, "requested").exists() }
         .sortedByDescending { it.lastModified() }
-        .take(MAX_OUTGOING_FILES)
         .map { SharedFileManifest.parse(JSONObject(File(it, "manifest.json").readText())) }
     private fun enabled() {
         val settings = local.androidrelay.companion.product.ProductSettings(context)
@@ -155,9 +147,5 @@ class OutgoingFileStore(private val context: Context) {
             "photos" -> if (!local.androidrelay.companion.product.ProductSettings(context).allows("photos")) throw SharingDisabledException()
             else -> SharingPreferences.requireEnabled(context, SharingPreferences.FILES)
         }
-    }
-
-    companion object {
-        private const val MAX_OUTGOING_FILES = 200
     }
 }

@@ -13,7 +13,9 @@ public enum PhoneConnectionDebugging {
         public let wirelessEnabled: Bool?
         public let settingsPermission: Bool?
         public init(usbEnabled: Bool?, wirelessEnabled: Bool?, settingsPermission: Bool? = nil) {
-            self.usbEnabled = usbEnabled; self.wirelessEnabled = wirelessEnabled; self.settingsPermission = settingsPermission
+            self.usbEnabled = usbEnabled
+            self.wirelessEnabled = wirelessEnabled
+            self.settingsPermission = settingsPermission
         }
         public var anyEnabled: Bool? {
             if usbEnabled == true || wirelessEnabled == true { return true }

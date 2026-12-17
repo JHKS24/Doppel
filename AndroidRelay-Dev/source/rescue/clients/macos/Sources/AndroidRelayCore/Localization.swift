@@ -25,7 +25,8 @@ public enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
 public enum AppLanguagePreference {
     public static let suiteName = RelayIdentity.current.scoped("local.androidrelay.product")
     public static let key = "appLanguage.v1"
-    public static let changedNotification = Notification.Name(RelayIdentity.current.scoped("local.androidrelay.appLanguage.changed"))
+    public static let changedNotification = Notification.Name(
+        RelayIdentity.current.scoped("local.androidrelay.appLanguage.changed"))
 
     public static func load(from defaults: UserDefaults) -> AppLanguage {
         defaults.string(forKey: key).flatMap(AppLanguage.init(rawValue:)) ?? .fallback
@@ -76,9 +77,12 @@ public final class LocalizationCatalog: @unchecked Sendable {
     public func table(_ language: AppLanguage) -> [String: String] {
         lock.withLock {
             if let table = tables[language] { return table }
-            let table = bundles.lazy.compactMap {
-                $0.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil, localization: language.rawValue)
-            }.first.flatMap { NSDictionary(contentsOf: $0) as? [String: String] } ?? [:]
+            let table =
+                bundles.lazy.compactMap {
+                    $0.url(
+                        forResource: "Localizable", withExtension: "strings", subdirectory: nil,
+                        localization: language.rawValue)
+                }.first.flatMap { NSDictionary(contentsOf: $0) as? [String: String] } ?? [:]
             tables[language] = table
             return table
         }
@@ -98,25 +102,31 @@ public final class LocalizationCatalog: @unchecked Sendable {
 public struct LocalizedContent: ExpressibleByStringLiteral, ExpressibleByStringInterpolation {
     public let key: String
     public let arguments: [String]
-    public init(stringLiteral value: String) { key = value; arguments = [] }
+    public init(stringLiteral value: String) {
+        key = value
+        arguments = []
+    }
     public init(stringInterpolation: StringInterpolation) {
-        key = stringInterpolation.key; arguments = stringInterpolation.arguments
+        key = stringInterpolation.key
+        arguments = stringInterpolation.arguments
     }
     public struct StringInterpolation: StringInterpolationProtocol {
         var key = ""
         var arguments: [String] = []
         public init(literalCapacity: Int, interpolationCount: Int) {
-            key.reserveCapacity(literalCapacity); arguments.reserveCapacity(interpolationCount)
+            key.reserveCapacity(literalCapacity)
+            arguments.reserveCapacity(interpolationCount)
         }
         public mutating func appendLiteral(_ literal: String) { key += literal }
         public mutating func appendInterpolation<T>(_ value: T) {
-            key += "{\(arguments.count)}"; arguments.append(String(describing: value))
+            key += "{\(arguments.count)}"
+            arguments.append(String(describing: value))
         }
         public mutating func appendInterpolation<T: CVarArg>(_ value: T, specifier: String) {
             appendInterpolation(String(format: specifier, locale: L10n.language.locale, value))
         }
         public mutating func appendInterpolation<F: FormatStyle>(_ value: F.FormatInput, format: F)
-            where F.FormatOutput == String { appendInterpolation(format.format(value)) }
+        where F.FormatOutput == String { appendInterpolation(format.format(value)) }
     }
 }
 
@@ -132,12 +142,15 @@ public enum L10n {
     public static func substitute(_ template: String, arguments: [String]) -> String {
         guard !arguments.isEmpty, template.contains("{") else { return template }
         let source = template as NSString
-        var result = "", offset = 0
+        var result = ""
+        var offset = 0
         for match in placeholderPattern.matches(in: template, range: NSRange(location: 0, length: source.length)) {
             result += source.substring(with: NSRange(location: offset, length: match.range.location - offset))
             if let index = Int(source.substring(with: match.range(at: 1))), arguments.indices.contains(index) {
                 result += arguments[index]
-            } else { result += source.substring(with: match.range) }
+            } else {
+                result += source.substring(with: match.range)
+            }
             offset = NSMaxRange(match.range)
         }
         return result + source.substring(from: offset)

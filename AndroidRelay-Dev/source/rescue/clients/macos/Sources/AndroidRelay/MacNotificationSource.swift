@@ -1,6 +1,6 @@
+import AndroidRelayCore
 import Foundation
 import UserNotifications
-import AndroidRelayCore
 
 struct MacLocalNotification: Equatable, Sendable {
     let id: String, title: String, body: String
@@ -9,7 +9,12 @@ struct MacLocalNotification: Equatable, Sendable {
     let kind: Kind
     let canDismiss: Bool
     init(id: String, title: String, body: String, createdAt: Int64, kind: Kind = .ownStatus, canDismiss: Bool = true) {
-        self.id = id; self.title = title; self.body = body; self.createdAt = createdAt; self.kind = kind; self.canDismiss = canDismiss
+        self.id = id
+        self.title = title
+        self.body = body
+        self.createdAt = createdAt
+        self.kind = kind
+        self.canDismiss = canDismiss
     }
 }
 @MainActor protocol MacNotificationSourceReading: Sendable {
@@ -25,8 +30,12 @@ struct MacLocalNotification: Equatable, Sendable {
     nonisolated init() {}
     private func approvedCenter() throws -> any RelayNotificationCenterClient {
         if let center { return center }
-        guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else { throw MacControlErrorCode.unsupported }
-        let value = SystemRelayNotificationCenter(); center = value; return value
+        guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else {
+            throw MacControlErrorCode.unsupported
+        }
+        let value = SystemRelayNotificationCenter()
+        center = value
+        return value
     }
     func read() async throws -> [MacLocalNotification] {
         let center = try approvedCenter()
@@ -45,19 +54,26 @@ struct MacLocalNotification: Equatable, Sendable {
         let after = await center.deliveredRequests()
         guard authorized() else { throw MacControlErrorCode.stale }
         let permission = await center.authorizationStatus()
-        guard permission == .authorized || permission == .provisional else { throw MacControlErrorCode.permissionDenied }
+        guard permission == .authorized || permission == .provisional else {
+            throw MacControlErrorCode.permissionDenied
+        }
         guard authorized() else { throw MacControlErrorCode.stale }
-        guard !after.contains(where: { $0.identifier == Self.prefix + expected.id }) else { throw MacControlErrorCode.executionFailed }
+        guard !after.contains(where: { $0.identifier == Self.prefix + expected.id }) else {
+            throw MacControlErrorCode.executionFailed
+        }
     }
     private static func local(_ request: UNNotificationRequest) -> MacLocalNotification? {
-        let content = request.content, info = content.userInfo
+        let content = request.content
+        let info = content.userInfo
         guard request.identifier.hasPrefix(prefix), info["relayOrigin"] as? String == origin,
             info["androidCategory"] == nil, info["deviceID"] == nil, info["androidNotificationID"] == nil,
-            content.categoryIdentifier.isEmpty else { return nil }
+            content.categoryIdentifier.isEmpty
+        else { return nil }
         let id = String(request.identifier.dropFirst(prefix.count))
         guard UUID(uuidString: id) != nil, info["macSubmissionID"] as? String == id,
             let date = info["macCreatedAtMilliseconds"] as? Int64, date >= 0,
-            content.title.utf8.count <= 8192, content.body.utf8.count <= 8192 else { return nil }
+            content.title.utf8.count <= 8192, content.body.utf8.count <= 8192
+        else { return nil }
         return .init(id: id, title: content.title, body: content.body, createdAt: date)
     }
 }

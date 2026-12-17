@@ -26,7 +26,8 @@ struct GatewayReceivedVideoRate {
     mutating func reset(at now: TimeInterval) {
         ignoreUntil = now + window
         samples.removeAll(keepingCapacity: true)
-        previousBytes = nil; hasProgress = false
+        previousBytes = nil
+        hasProgress = false
     }
 
     mutating func sample(bytes: UInt64, at now: TimeInterval) -> Double? {

@@ -11,8 +11,19 @@ internal class NotificationExactClearOperation(val request: V2ClearAllRequest, s
     private val submitted = mutableSetOf<String>()
     private val outcomes = linkedMapOf<String, V2ClearOutcome>()
     init {
-        require(request.items.map { it.id }.distinct().size == request.items.size) { "invalid" }
-        if (saved != null) {
+        val ids = request.items.mapTo(hashSetOf()) { it.id }
+        require(ids.size == request.items.size) { "invalid" }
+        val states = saved?.optJSONArray("states")
+        if (states != null) {
+            require(states.length() == request.items.size) { "invalid" }
+            request.items.forEachIndexed { index, item ->
+                when (val state = states.get(index)) {
+                    false -> Unit
+                    true -> submitted += item.id
+                    else -> outcomes[item.id] = V2ClearOutcome.entries.first { it.wire == state }
+                }
+            }
+        } else if (saved != null) {
             val values = saved.optJSONArray("submitted")
             if (values == null) submitted.addAll(request.items.map { it.id })
             else repeat(values.length()) { submitted += values.getString(it) }
@@ -21,10 +32,16 @@ internal class NotificationExactClearOperation(val request: V2ClearAllRequest, s
                 val value = results.getJSONObject(i)
                 outcomes[value.getString("id")] = V2ClearOutcome.entries.first { it.wire == value.getString("outcome") }
             }
-            check((submitted + outcomes.keys).all { id -> request.items.any { it.id == id } }) { "invalid" }
+            check(ids.containsAll(submitted) && ids.containsAll(outcomes.keys)) { "invalid" }
         }
     }
     val complete: Boolean get() = outcomes.size == request.items.size
+    fun checkpoint(): JSONObject {
+        if (complete) return snapshot()
+        val states = JSONArray()
+        for (item in request.items) states.put(outcomes[item.id]?.wire ?: (item.id in submitted))
+        return JSONObject().put("pending", true).put("states", states)
+    }
     fun snapshot(): JSONObject {
         val result = JSONObject().put("type", "clearAllResult").put("requestID", request.requestID)
             .put("results", JSONArray(request.items.mapNotNull { item ->
@@ -38,19 +55,21 @@ internal class NotificationExactClearOperation(val request: V2ClearAllRequest, s
         if (complete || !mayContinue()) return
         val initial = read()
         if (!mayContinue()) return
-        for (item in request.items.filter { it.id in submitted && it.id !in outcomes }) {
-            val active = initial.firstOrNull { it.id == item.id }
+        val byID = initial.asReversed().associateBy { it.id }
+        for (item in request.items) {
+            if (item.id !in submitted || item.id in outcomes) continue
+            val active = byID[item.id]
             if (active == null) outcomes[item.id] = V2ClearOutcome.DISMISSED
             else if (active.revision != item.logicalRevision) outcomes[item.id] = V2ClearOutcome.STALE
         }
         val selected = request.items.associate { it.id to it.logicalRevision }
-        val ordered = request.items.sortedBy { item -> initial.firstOrNull { it.id == item.id }?.summary == true }
-        for (item in ordered) {
+        val (summaries, childrenFirst) = request.items.partition { byID[it.id]?.summary == true }
+        for (item in childrenFirst + summaries) {
             if (item.id in outcomes || item.id in submitted || !mayContinue()) continue
-            val known = initial.firstOrNull { it.id == item.id }
+            val known = byID[item.id]
             val active = if (known?.summary == true) read() else initial
             if (!mayContinue()) return
-            val value = active.firstOrNull { it.id == item.id }
+            val value = if (known?.summary == true) active.firstOrNull { it.id == item.id } else known
             val outcome = when {
                 value == null -> V2ClearOutcome.ALREADY_ABSENT
                 value.revision != item.logicalRevision -> V2ClearOutcome.STALE

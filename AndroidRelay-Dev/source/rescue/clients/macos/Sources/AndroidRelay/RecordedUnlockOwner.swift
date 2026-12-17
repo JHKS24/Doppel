@@ -7,8 +7,12 @@ import Foundation
     private var loading: [String: Task<Data, Error>] = [:]
     private let announce: () -> Void
 
-    init(store: any MirrorLabUnlockMacroStore, announce: @escaping () -> Void = { MirrorLabUnlockPreferences.postChange() }) {
-        self.worker = Worker(store: store); self.announce = announce
+    init(
+        store: any MirrorLabUnlockMacroStore,
+        announce: @escaping () -> Void = { MirrorLabUnlockPreferences.postChange() }
+    ) {
+        self.worker = Worker(store: store)
+        self.announce = announce
     }
     func access(deviceID: String) -> MirrorLabUnlockAccess {
         .init { try await self.request($0, deviceID: deviceID) }

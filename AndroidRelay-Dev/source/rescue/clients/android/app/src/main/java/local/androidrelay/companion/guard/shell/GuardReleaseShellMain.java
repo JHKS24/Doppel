@@ -34,7 +34,7 @@ public final class GuardReleaseShellMain {
                             new String[] { "/system/bin/cmd", "display", "get-displays" });
                 } else ok = true;
             }
-        } catch (Exception ignored) {  }
+        } catch (Exception ignored) { }
         System.out.println("{\"version\":1,\"ok\":" + ok + "}");
     }
 }

@@ -35,18 +35,20 @@ struct MirrorDrawerHost: View {
                         Picker(L10n.render("곁 서랍"), selection: $selection) {
                             ForEach(MirrorDrawerTab.allCases, id: \.self) { Text($0.title).tag($0) }
                         }.pickerStyle(.segmented)
-                        HelperOpenButton(root: root, origin: .mirror).buttonStyle(.borderless)
+                        DoppelConversationButton(root: root, origin: .mirror).buttonStyle(.borderless)
                     }.padding(RelayMetrics.Spacing.l)
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             switch selection {
                             case .notifications:
-                                MirrorDrawerNotifications(collections: root.collections, service: root.service,
+                                MirrorDrawerNotifications(
+                                    collections: root.collections, service: root.service,
                                     open: { [weak root] item in root?.openNotificationTarget(item) })
                             case .messages:
                                 MirrorDrawerMessages(phone: root.phone, service: root.service)
                             case .clipboard:
-                                MirrorDrawerClipboard(root: root, previews: clipboardPreviews, requests: clipboardRequests)
+                                MirrorDrawerClipboard(
+                                    root: root, previews: clipboardPreviews, requests: clipboardRequests)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -69,7 +71,7 @@ private struct MirrorDrawerNotifications: View {
             MirrorDrawerEmpty(text: service.isConnected ? L10n.render("폰에서 권한을 확인하세요") : L10n.render("폰을 연결해 주세요"))
         } else {
             let snapshot = collections.notificationSnapshot()
-            let rows = Array((snapshot.chronological + snapshot.ongoing).prefix(MirrorDrawerLimits.previewRows))
+            let rows = Array(snapshot.chronological.prefix(MirrorDrawerLimits.previewRows))
             if rows.isEmpty {
                 if collections.refreshingNotifications {
                     ProgressView(L10n.render("알림 불러오는 중")).padding(RelayMetrics.Spacing.l)
@@ -84,7 +86,8 @@ private struct MirrorDrawerNotifications: View {
                 }
             }
             ForEach(rows) { item in
-                MirrorDrawerNotificationItem(item: item, collections: collections, service: service, onOpen: { open(item) })
+                MirrorDrawerNotificationItem(
+                    item: item, collections: collections, service: service, onOpen: { open(item) })
             }
         }
     }
@@ -102,7 +105,8 @@ private struct MirrorDrawerMessages: View {
                 case .loading: ProgressView(L10n.render("문자 목록 불러오는 중")).padding(RelayMetrics.Spacing.l)
                 case .failed:
                     MirrorDrawerEmpty(text: L10n.render("문자 목록을 불러오지 못했어요"))
-                    Button(L10n.render("새로고침")) { Task { await phone.refreshMessages(force: true) } }.padding(RelayMetrics.Spacing.l)
+                    Button(L10n.render("새로고침")) { Task { await phone.refreshMessages(force: true) } }.padding(
+                        RelayMetrics.Spacing.l)
                 case .empty: MirrorDrawerEmpty(text: L10n.render("표시할 문자가 없어요"))
                 case .content:
                     ForEach(phone.threads.prefix(MirrorDrawerLimits.previewRows)) { item in
@@ -122,8 +126,12 @@ private struct MirrorDrawerClipboard: View {
     @ObservedObject var service: ProductService
     @ObservedObject var preferences: ProductPreferences
     init(root: ProductRoot, previews: MirrorClipboardPreviews, requests: MirrorClipboardRequests) {
-        self.root = root; self.previews = previews; self.requests = requests
-        history = root.clipboardHistory; service = root.service; preferences = root.preferences
+        self.root = root
+        self.previews = previews
+        self.requests = requests
+        history = root.clipboardHistory
+        service = root.service
+        preferences = root.preferences
     }
     var body: some View {
         if !preferences.policy.permits(.clipboard) {
@@ -131,7 +139,8 @@ private struct MirrorDrawerClipboard: View {
         } else {
             MirrorDrawerClipboardState(history: history)
             ForEach(history.items.prefix(MirrorDrawerLimits.previewRows)) { item in
-                MirrorDrawerClipboardItem(item: item, root: root, previews: previews, requests: requests,
+                MirrorDrawerClipboardItem(
+                    item: item, root: root, previews: previews, requests: requests,
                     canSend: preferences.policy.permitsClipboard(.macToPhone) && service.allows(.clipboard))
             }
         }
@@ -175,14 +184,18 @@ struct MirrorDrawerRow: View {
             }
             if let image {
                 Image(nsImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: image.size.width / displayScale,
-                           maxHeight: min(RelayMetrics.Size.mirrorPictureHeight, image.size.height / displayScale))
+                    .frame(
+                        maxWidth: image.size.width / displayScale,
+                        maxHeight: min(RelayMetrics.Size.mirrorPictureHeight, image.size.height / displayScale)
+                    )
                     .accessibilityLabel(title + " " + bodyText)
             } else if pictureExpected {
                 if pictureFailed {
                     Label(L10n.render("미리보기를 불러오지 못했어요"), systemImage: "photo.badge.exclamationmark")
                         .font(.caption).foregroundStyle(.secondary)
-                } else { ProgressView().controlSize(.small).accessibilityLabel(L10n.render("미리보기 불러오는 중")) }
+                } else {
+                    ProgressView().controlSize(.small).accessibilityLabel(L10n.render("미리보기 불러오는 중"))
+                }
             }
             if !bodyText.isEmpty {
                 let text = Text(bodyText).font(image == nil ? .body : .caption)

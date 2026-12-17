@@ -6,10 +6,15 @@ public enum MirrorPresentTrace {
     public struct Counts: Equatable, Sendable {
         public var submitted = 0, confirmed = 0, unconfirmed = 0
         public init(submitted: Int = 0, confirmed: Int = 0, unconfirmed: Int = 0) {
-            self.submitted = submitted; self.confirmed = confirmed; self.unconfirmed = unconfirmed
+            self.submitted = submitted
+            self.confirmed = confirmed
+            self.unconfirmed = unconfirmed
         }
         public var fields: [String: String] {
-            ["presentSubmitted": String(submitted), "presentConfirmed": String(confirmed), "presentUnconfirmed": String(unconfirmed)]
+            [
+                "presentSubmitted": String(submitted), "presentConfirmed": String(confirmed),
+                "presentUnconfirmed": String(unconfirmed),
+            ]
         }
     }
 

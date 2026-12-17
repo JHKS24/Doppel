@@ -81,7 +81,6 @@ static NSImage *relay_more_image(NSString *label) {
 static NSString *const RelayShowFrameRateKey = @"AndroidRelayMirrorShowFrameRate";
 
 
-
 #include "relay_installation_identity.h"
 static NSString *relay_chrome_name(const char *variable, const char *fallback) {
     char name[160]; sc_relay_chrome_store_name(getenv(variable), fallback, name, sizeof name);
@@ -579,10 +578,14 @@ static const char *const relay_style_names[] = {"toolbar", "edge", "deviceFrame"
     if (p.activity == shown.activity && p.step_count == shown.step_count && p.can_record == shown.can_record) return;
     uint8_t previous = shown.activity;
     self.unlockShown = p;
-    if (p.activity != previous) {
+    if (p.activity != previous || (p.activity == 3 && p.step_count != shown.step_count)) {
         switch (p.activity) {
             case 2: [self showLocalNotice:[self label:@"unlockSaved"]]; break;
-            case 3: [self showLocalNotice:[self label:previous == 1 ? @"unlockRecordFailed" : @"unlockFailed"]]; break;
+            case 3: {
+                NSString *detail = [self label:[NSString stringWithFormat:@"unlockReason%u", p.step_count]];
+                [self showLocalNotice:detail.length ? detail : [self label:previous == 1 ? @"unlockRecordFailed" : @"unlockFailed"]];
+                break;
+            }
             case 4: [self showLocalNotice:[self label:@"unlockNeedsRerecord"]]; break;
             case 6: [self showLocalNotice:[self label:@"unlockReplayed"]]; break;
             default: break;
@@ -2440,11 +2443,13 @@ void sc_relay_titlebar_frame_presented(SDL_Window *window) {
     relay_receipt(@"frameReady");
 }
 void sc_relay_titlebar_update(SDL_Window *window, const char *base64) {
-    if (!base64) { [relay_accessory(window) tickUnlock]; return; }
-    NSData *data = [[NSData alloc] initWithBase64EncodedString:@(base64) options:0];
-    if (!data || data.length > 24000) return;
-    NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    [relay_accessory(window) applyPayload:payload];
+    @autoreleasepool {
+        if (!base64) { [relay_accessory(window) tickUnlock]; return; }
+        NSData *data = [[NSData alloc] initWithBase64EncodedString:@(base64) options:0];
+        if (!data || data.length > 24000) return;
+        NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        [relay_accessory(window) applyPayload:payload];
+    }
 }
 bool sc_relay_titlebar_disconnected(SDL_Window *window) {
     RelayTitlebarController *accessory = relay_accessory(window);

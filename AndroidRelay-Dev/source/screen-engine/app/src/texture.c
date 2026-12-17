@@ -64,7 +64,6 @@ sc_texture_is_pinned(const struct sc_texture *tex) {
         && tex->pinned_frame->format == AV_PIX_FMT_VIDEOTOOLBOX;
 }
 
-// A texture that no longer shows a hardware frame releases its buffer.
 static void
 sc_texture_unpin(struct sc_texture *tex) {
     if (tex->pinned_frame) {
@@ -156,7 +155,6 @@ sc_texture_create_frame_texture(struct sc_texture *tex,
                         : SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_NUMBER;
 
         int64_t texture_id = SDL_GetNumberProperty(props, key, 0);
-        // Borrowed from SDL_GetTextureProperties: SDL owns this set.
         if (!texture_id) {
             LOGE("Could not get texture id: %s", SDL_GetError());
             SDL_DestroyTexture(texture);
@@ -192,13 +190,9 @@ sc_texture_set_from_frame(struct sc_texture *tex, const AVFrame *frame) {
             || tex->color_space != frame->colorspace
             || tex->color_range != frame->color_range
             || sc_texture_is_pinned(tex)) {
-        // Incompatible texture (a zero-copy texture is the decoder's
-        // buffer and is never written), recreate it
         enum AVColorSpace color_space = frame->colorspace;
         enum AVColorRange color_range = frame->color_range;
 
-        // Build and upload the replacement before retiring the last good image.
-        // sc_texture_create_frame_texture also computes the OpenGL texture id.
         uint32_t previous_id = tex->texture_id;
         SDL_Texture *candidate = sc_texture_create_frame_texture(tex, size,
                                                     color_space, color_range);
@@ -305,7 +299,6 @@ sc_texture_set_from_pixel_buffer(struct sc_texture *tex, const AVFrame *frame,
         *reason = "format";
         return false;
     }
-    // A cropped frame is smaller than its buffer; the copy path crops it.
     if (frame->width <= 0 || frame->height <= 0
             || CVPixelBufferGetWidth(buffer) != (size_t) frame->width
             || CVPixelBufferGetHeight(buffer) != (size_t) frame->height) {
@@ -317,7 +310,6 @@ sc_texture_set_from_pixel_buffer(struct sc_texture *tex, const AVFrame *frame,
         *reason = "texture";
         return false;
     }
-    // The same color space as the copy path, so SDL picks the same matrix.
     enum SDL_Colorspace color_space =
         sc_texture_to_sdl_color_space(frame->colorspace, frame->color_range);
     bool ok =
@@ -356,7 +348,6 @@ sc_texture_set_from_pixel_buffer(struct sc_texture *tex, const AVFrame *frame,
     if (previous) {
         SDL_DestroyTexture(previous);
     }
-    // The new buffer is pinned before the previous one is released.
     av_frame_free(&tex->pinned_frame);
     tex->pinned_frame = pin;
     struct sc_size size = {frame->width, frame->height};

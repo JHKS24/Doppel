@@ -11,6 +11,7 @@ internal class PhoneGateway(private val permitted: () -> Boolean, private val dr
                             private val mediaSend: ((ByteArray, () -> Boolean, Boolean, ResumableVideo.Admission?, Boolean, () -> Boolean) -> Boolean)? = null,
                             private val cancelMediaWait: () -> Unit = {}) : Closeable {
     interface Resource : Closeable {
+        val usesProjection: Boolean get() = false
         fun prepare(command: V2GatewayOperation)
         fun start(emit: (Int, ByteArray, Boolean) -> Boolean)
         fun control(bytes: ByteArray)
@@ -52,7 +53,7 @@ internal class PhoneGateway(private val permitted: () -> Boolean, private val dr
         fun cleanup(command: V2GatewayOperation) { error("unsupported_operation") }
     }
     private data class Entry(val operation: V2HelperOperation, val resource: Resource,
-                             val projection: Boolean = false, val terminalLane: Int = 0, val resumeVideo: Boolean = false) {
+                             var projection: Boolean = false, val terminalLane: Int = 0, val resumeVideo: Boolean = false) {
         val cancelled = java.util.concurrent.atomic.AtomicBoolean()
         val lanes = Array(3) { Any() }
         @Volatile var accepting = true
@@ -62,6 +63,8 @@ internal class PhoneGateway(private val permitted: () -> Boolean, private val dr
     private fun allowed(command: V2GatewayOperation): Boolean {
         if (command.operation in setOf(V2HelperOperation.COMPANIONUPDATE, V2HelperOperation.UPDATECLEANUP)) return updatePermitted()
         if (command.operation == V2HelperOperation.SCREENSTART && command.parameters["captureBackend"] == "projection") return projectionPermitted()
+        if (command.operation == V2HelperOperation.AUDIOSTART && command.parameters["captureMode"] == "device")
+            return permitted() || projectionPermitted()
         val entry = command.resourceID?.let { resources[it] }
         if (command.operation in setOf(V2HelperOperation.SCREENSTOP, V2HelperOperation.AUDIOSTOP) && (entry != null || command.resourceID in retired)) return true
         if (entry?.projection == true) return projectionPermitted() &&
@@ -183,6 +186,8 @@ internal class PhoneGateway(private val permitted: () -> Boolean, private val dr
                     }
                     resource.second.resource.prepare(command)
                     synchronized(this) {
+                        if (command.operation == V2HelperOperation.AUDIOSTART)
+                            resource.second.projection = resource.second.resource.usesProjection
                         check(!closed && allowed(resource.second) && ScreenSharingRevocation.current(generation) && resources[resource.first] === resource.second) { "permission" }
                         check(reply(V2GatewayResult(requestID = id, ok = true, resourceID = resource.first))) { "unavailable" }
                         acknowledged = true

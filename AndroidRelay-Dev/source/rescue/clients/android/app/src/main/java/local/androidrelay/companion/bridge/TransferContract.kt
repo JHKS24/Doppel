@@ -4,7 +4,6 @@ import java.util.UUID
 
 object TransferContract {
     const val MAX_CLIPBOARD_CHARACTERS = local.androidrelay.companion.product.ProtocolLimits.MAX_CLIPBOARD_BYTES
-    const val MAX_FILE_BYTES = 2L * 1_024 * 1_024 * 1_024
 
     fun boundedClipboardText(value: String): String = if (value.toByteArray(Charsets.UTF_8).size <= MAX_CLIPBOARD_CHARACTERS) value else ""
 

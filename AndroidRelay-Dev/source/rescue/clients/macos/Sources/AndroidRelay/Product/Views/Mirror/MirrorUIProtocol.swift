@@ -25,9 +25,11 @@ struct MirrorWindowFrame: Codable, Equatable, Sendable {
 struct MirrorSensitivity: Codable, Equatable, Sendable {
     let trackpad: Double
     let wheel: Double
-    var isValid: Bool { trackpad.isFinite && wheel.isFinite
-        && ScrcpyOptions.trackpadSensitivityRange.contains(trackpad)
-        && ScrcpyOptions.scrollSensitivityRange.contains(wheel) }
+    var isValid: Bool {
+        trackpad.isFinite && wheel.isFinite
+            && ScrcpyOptions.trackpadSensitivityRange.contains(trackpad)
+            && ScrcpyOptions.scrollSensitivityRange.contains(wheel)
+    }
 }
 
 enum MirrorUIEvent: Equatable, Sendable {
@@ -55,34 +57,48 @@ struct MirrorUIReceiptParser {
         var events: [MirrorUIEvent] = []
         for byte in data {
             if byte == 10 {
-                defer { line.removeAll(keepingCapacity: true); overflow = false }
-                guard !overflow, let text = String(data: line, encoding: .utf8), text.hasPrefix(Self.prefix) else { continue }
+                defer {
+                    line.removeAll(keepingCapacity: true)
+                    overflow = false
+                }
+                guard !overflow, let text = String(data: line, encoding: .utf8), text.hasPrefix(Self.prefix) else {
+                    continue
+                }
                 let value = String(text.dropFirst(Self.prefix.count))
-                if let action = MirrorUIAction(rawValue: value) { events.append(.action(action)) }
-                else if value.hasPrefix("sensitivity "), let bytes = Data(base64Encoded: String(value.dropFirst(12))),
-                        let sensitivity = try? JSONDecoder().decode(MirrorSensitivity.self, from: bytes), sensitivity.isValid {
+                if let action = MirrorUIAction(rawValue: value) {
+                    events.append(.action(action))
+                } else if value.hasPrefix("sensitivity "), let bytes = Data(base64Encoded: String(value.dropFirst(12))),
+                    let sensitivity = try? JSONDecoder().decode(MirrorSensitivity.self, from: bytes),
+                    sensitivity.isValid
+                {
                     events.append(.sensitivity(sensitivity))
-                }
-                else if value.hasPrefix("toolbar "), let layout = MirrorToolbarLayout(wire: String(value.dropFirst(8))) {
+                } else if value.hasPrefix("toolbar "),
+                    let layout = MirrorToolbarLayout(wire: String(value.dropFirst(8)))
+                {
                     events.append(.toolbarLayout(layout))
-                }
-                else if value.hasPrefix("command "), let command = RelayControlCommand(rawValue: String(value.dropFirst(8))) {
+                } else if value.hasPrefix("command "),
+                    let command = RelayControlCommand(rawValue: String(value.dropFirst(8)))
+                {
                     events.append(.command(command))
-                }
-                else if value.hasPrefix("link "), let action = MirrorLinkAction(rawValue: String(value.dropFirst(5))) {
+                } else if value.hasPrefix("link "), let action = MirrorLinkAction(rawValue: String(value.dropFirst(5)))
+                {
                     events.append(.link(action))
-                }
-                else if value.hasPrefix("quality "), let megabits = Int(value.dropFirst(8)),
-                        MirrorQualityMenu.choices.contains(megabits) {
+                } else if value.hasPrefix("quality "), let megabits = Int(value.dropFirst(8)),
+                    MirrorQualityMenu.choices.contains(megabits)
+                {
                     events.append(.quality(megabits))
-                }
-                else if value.hasPrefix("frame "), let bytes = Data(base64Encoded: String(value.dropFirst(6))),
-                        let frame = try? JSONDecoder().decode(MirrorWindowFrame.self, from: bytes), frame.isValid {
+                } else if value.hasPrefix("frame "), let bytes = Data(base64Encoded: String(value.dropFirst(6))),
+                    let frame = try? JSONDecoder().decode(MirrorWindowFrame.self, from: bytes), frame.isValid
+                {
                     events.append(.frame(frame))
                 }
             } else if !overflow {
-                if line.count < 2_048 { line.append(byte) }
-                else { overflow = true; line.removeAll(keepingCapacity: true) }
+                if line.count < 2_048 {
+                    line.append(byte)
+                } else {
+                    overflow = true
+                    line.removeAll(keepingCapacity: true)
+                }
             }
         }
         return events
@@ -130,20 +146,27 @@ struct MirrorUIPayload: Codable, Equatable, Sendable {
     var link: MirrorLinkPresentation? = nil
     var quality: MirrorQualityMenu? = nil
 
-    static func make(name: String?, model: String?, presentation: MirrorPresentationState,
-                     covering: Bool, canCover: Bool, canUndo: Bool, detail: String,
-                     status: MirrorEngineStatus = MirrorEngineStatus()) -> Self {
+    static func make(
+        name: String?, model: String?, presentation: MirrorPresentationState,
+        covering: Bool, canCover: Bool, canUndo: Bool, detail: String,
+        status: MirrorEngineStatus = MirrorEngineStatus()
+    ) -> Self {
         let copy = [
-            "back": L10n.render("뒤로"), "forward": L10n.render("앞으로"), "home": L10n.render("홈"), "recents": L10n.render("최근 앱"), "rotate": L10n.render("폰 화면 회전 (가로/세로 전환)"),
+            "back": L10n.render("뒤로"), "forward": L10n.render("앞으로"), "home": L10n.render("홈"),
+            "recents": L10n.render("최근 앱"), "rotate": L10n.render("폰 화면 회전 (가로/세로 전환)"),
             "rotationGuard": L10n.render("회전 가드"),
             "toolbarCustomize": L10n.render("툴바 설정"), "toolbarPosition": L10n.render("표시 위치"),
             "toolbarTop": L10n.render("상단 표시"), "toolbarBottom": L10n.render("하단 표시"),
             "toolbarOrder": L10n.render("버튼 순서, 왼쪽부터"), "toolbarEarlier": L10n.render("앞으로 이동"),
             "toolbarLater": L10n.render("뒤로 이동"), "toolbarReset": L10n.render("기본값 복원"), "done": L10n.render("완료"),
-            "cover": L10n.render("폰 화면 가리기"), "uncover": L10n.render("가리기 해제"), "more": L10n.render("더 보기"), "drawer": L10n.render("곁 서랍"),
-            "volumeUp": L10n.render("볼륨 크게"), "volumeDown": L10n.render("볼륨 작게"), "notifications": L10n.render("알림창 내리기"),
-            "screenshot": L10n.render("스크린샷을 Mac에 저장"), "screenOff": L10n.render("폰 잠자기(잠김)"), "panelOff": L10n.render("폰 화면만 끄기(미러 유지)"), "actualSize": L10n.render("실제 크기"),
-            "alwaysOnTop": L10n.render("항상 위에 표시"), "wake": L10n.render("폰 화면 켜기"), "wakeConnecting": L10n.render("폰 깨우기"),
+            "cover": L10n.render("폰 화면 가리기"), "uncover": L10n.render("가리기 해제"), "more": L10n.render("더 보기"),
+            "drawer": L10n.render("곁 서랍"),
+            "volumeUp": L10n.render("볼륨 크게"), "volumeDown": L10n.render("볼륨 작게"),
+            "notifications": L10n.render("알림창 내리기"),
+            "screenshot": L10n.render("스크린샷을 Mac에 저장"), "screenOff": L10n.render("폰 잠자기(잠김)"),
+            "panelOff": L10n.render("폰 화면만 끄기(미러 유지)"), "actualSize": L10n.render("실제 크기"),
+            "alwaysOnTop": L10n.render("항상 위에 표시"), "wake": L10n.render("폰 화면 켜기"),
+            "wakeConnecting": L10n.render("폰 깨우기"),
             "retry": L10n.render("다시 연결"), "retryNow": L10n.render("지금 다시 연결"), "undo": L10n.render("다시 가리기"),
             "deviceStep": L10n.render("폰과 연결됨"), "videoStep": L10n.render("영상 통로 준비됨"),
             "stalled": L10n.render("폰 화면을 받지 못했어요"),
@@ -163,27 +186,36 @@ struct MirrorUIPayload: Codable, Equatable, Sendable {
             "commandUnsupported": L10n.render("이 폰에서는 지원하지 않아요"), "commandOffline": L10n.render("폰과 연결되어 있지 않아요"),
             "commandLocked": L10n.render("폰이 잠겨 있어요"), "commandPending": L10n.render("처리 중이에요"),
             "commandPermission": L10n.render("폰에서 권한이 필요해요"), "commandFailed": L10n.render("처리하지 못했어요"),
-            "frameRateReceived": L10n.render("영상 수신"), "frameRatePresented": L10n.render("영상 표시")
+            "frameRateReceived": L10n.render("영상 수신"), "frameRatePresented": L10n.render("영상 표시"),
         ].merging(MirrorChromePresentation.v4EngineLabels) { first, _ in first }
-          .merging(RecordedUnlockPresentation.windowLabels) { first, _ in first }
+            .merging(RecordedUnlockPresentation.windowLabels) { first, _ in first }
         var labels = copy
-        labels["coverStatus"] = covering ? L10n.render("폰 화면을 가리고 있어요. 가리기 해제")
-            : status.protectionNeedsUpdate ? ScreenProtectionStatusPresentation.updateTitle
-            : status.protectionOpeningFailed ? ScreenProtectionStatusPresentation.openingFailedTitle
-            : status.protectionProgress.title ?? L10n.render("폰 화면 가리기")
-        labels["stateTitle"] = MirrorStateCopy.title(presentation, freshFrame: status.freshFrame,
+        labels["coverStatus"] =
+            covering
+            ? L10n.render("폰 화면을 가리고 있어요. 가리기 해제")
+            : status.protectionNeedsUpdate
+                ? ScreenProtectionStatusPresentation.updateTitle
+                : status.protectionOpeningFailed
+                    ? ScreenProtectionStatusPresentation.openingFailedTitle
+                    : status.protectionProgress.title ?? L10n.render("폰 화면 가리기")
+        labels["stateTitle"] = MirrorStateCopy.title(
+            presentation, freshFrame: status.freshFrame,
             geometryChanged: status.geometryChanged)
         labels["reconnecting"] = MirrorStateCopy.reconnecting(geometryChanged: status.geometryChanged)
         labels["frameStep"] = MirrorStateCopy.frameStep(freshFrame: status.freshFrame)
         labels["waitingDetail"] = MirrorStateCopy.waitingDetail(unencryptedVideo: status.unencryptedVideo)
         labels["wakeDetail"] = covering || status.wakeReleasesProtection ? L10n.render("가리기도 풀려요") : ""
-        let cover = (presentation == .reconnecting ? canCover && covering : canCover)
+        let cover =
+            (presentation == .reconnecting ? canCover && covering : canCover)
             && (covering || !status.protectionNeedsUpdate)
-        var payload = Self(version: 1, title: MirrorWindowTitle.make(name: name, model: model, covering: covering),
-                    state: presentation.rawValue, covering: covering, canCover: cover, canUndo: canUndo,
-                    detail: detail, labels: labels)
+        var payload = Self(
+            version: 1, title: MirrorWindowTitle.make(name: name, model: model, covering: covering),
+            state: presentation.rawValue, covering: covering, canCover: cover, canUndo: canUndo,
+            detail: detail, labels: labels)
         payload.notice = status.liveNotice(presentation)
-        if status.protectionOpeningFailed { payload.coverProblem = ScreenProtectionStatusPresentation.openingFailedTitle }
+        if status.protectionOpeningFailed {
+            payload.coverProblem = ScreenProtectionStatusPresentation.openingFailedTitle
+        }
         return payload
     }
     var encoded: String? {

@@ -25,7 +25,9 @@ typealias RelayPeerFactory = @Sendable (String, RelayInboundQueue, Bool, Bool) t
 
 public final class RelayPeerRestartBootstrap: Error, @unchecked Sendable {
     public static let lifetime: TimeInterval = 5
-    public enum Reason: Int64, Sendable { case establishedPeerRestart = 1, candidateSuperseded = 2, nativeLANPeerRestart = 3 }
+    public enum Reason: Int64, Sendable {
+        case establishedPeerRestart = 1, candidateSuperseded = 2, nativeLANPeerRestart = 3
+    }
     public let reason: Reason
     private static let maximumPreviousNonces = 8
     private let lock = NSLock()
@@ -37,28 +39,37 @@ public final class RelayPeerRestartBootstrap: Error, @unchecked Sendable {
     private let previousNonces: Set<String>
     private let now: @Sendable () -> TimeInterval
 
-    fileprivate init(hello: Data, configuration: RelayConnectionConfiguration, context: RelaySessionContext,
-                     previousNonces: Set<String>, now: @escaping @Sendable () -> TimeInterval) throws {
+    fileprivate init(
+        hello: Data, configuration: RelayConnectionConfiguration, context: RelaySessionContext,
+        previousNonces: Set<String>, now: @escaping @Sendable () -> TimeInterval
+    ) throws {
         self.reason = context.physicalPriority == .nativeLAN ? .nativeLANPeerRestart : .establishedPeerRestart
-        self.hello = hello; self.configuration = configuration
+        self.hello = hello
+        self.configuration = configuration
         self.pairingID = context.credentials.pairingID
         guard let sessionID = context.channel.authenticatedSessionID else { throw V2Error.invalid }
         self.previousSessionIDs = [try V2Bytes.unhex(sessionID)]
         self.previousNonces = previousNonces
-        self.now = now; self.capturedAt = now()
+        self.now = now
+        self.capturedAt = now()
     }
-    fileprivate init(superseded: RelayPeerCandidateSuperseded, configuration: RelayConnectionConfiguration,
-                     context: RelaySessionContext, routeOwner: UUID, previousSessionIDs: Set<Data>, previousNonces: Set<String>,
-                     now: @escaping @Sendable () -> TimeInterval) throws {
+    fileprivate init(
+        superseded: RelayPeerCandidateSuperseded, configuration: RelayConnectionConfiguration,
+        context: RelaySessionContext, routeOwner: UUID, previousSessionIDs: Set<Data>, previousNonces: Set<String>,
+        now: @escaping @Sendable () -> TimeInterval
+    ) throws {
         guard context.owner == routeOwner, context.bootstrapRoute == .relay,
-              previousNonces.count < Self.maximumPreviousNonces,
-              previousSessionIDs.count < Self.maximumPreviousNonces else { throw V2Error.invalid }
+            previousNonces.count < Self.maximumPreviousNonces,
+            previousSessionIDs.count < Self.maximumPreviousNonces
+        else { throw V2Error.invalid }
         self.reason = .candidateSuperseded
-        self.hello = superseded.hello; self.configuration = configuration
+        self.hello = superseded.hello
+        self.configuration = configuration
         self.pairingID = context.credentials.pairingID
         self.previousSessionIDs = previousSessionIDs.union([superseded.previousSessionID])
         self.previousNonces = previousNonces.union([superseded.previousNonce])
-        self.now = now; self.capturedAt = now()
+        self.now = now
+        self.capturedAt = now()
     }
     public var isFresh: Bool {
         lock.withLock { hello != nil && (0..<Self.lifetime).contains(now() - capturedAt) }
@@ -66,15 +77,18 @@ public final class RelayPeerRestartBootstrap: Error, @unchecked Sendable {
     public func belongs(to configuration: RelayConnectionConfiguration, pairingID: String) -> Bool {
         self.configuration == configuration && self.pairingID == pairingID
     }
-    fileprivate func take(configuration: RelayConnectionConfiguration, context: RelaySessionContext,
-                          routeOwner: UUID) throws -> (Data, Set<Data>, Set<String>) {
+    fileprivate func take(
+        configuration: RelayConnectionConfiguration, context: RelaySessionContext,
+        routeOwner: UUID
+    ) throws -> (Data, Set<Data>, Set<String>) {
         try lock.withLock {
             guard let frame = hello else { throw V2Error.replay }
             hello = nil
             guard (0..<Self.lifetime).contains(now() - capturedAt) else { throw V2Error.expired }
             guard self.configuration == configuration, pairingID == context.credentials.pairingID,
-                  context.owner == routeOwner, context.bootstrapRoute == .relay,
-                  context.channel.state == .unclassified else { throw V2Error.invalid }
+                context.owner == routeOwner, context.bootstrapRoute == .relay,
+                context.channel.state == .unclassified
+            else { throw V2Error.invalid }
             return (frame, previousSessionIDs, previousNonces)
         }
     }
@@ -87,20 +101,27 @@ public final class RelayRetiredBootstrapHello: @unchecked Sendable {
     private let evidence: RelayRetiredBootstrapEvidence
     private let configuration: RelayConnectionConfiguration
     private let pairingID: String
-    fileprivate init(macHello: V2Hello, phoneHellos: [V2Hello], capturedAt: TimeInterval,
-                     configuration: RelayConnectionConfiguration, pairingID: String) {
-        evidence = RelayRetiredBootstrapEvidence(macHello: macHello,
+    fileprivate init(
+        macHello: V2Hello, phoneHellos: [V2Hello], capturedAt: TimeInterval,
+        configuration: RelayConnectionConfiguration, pairingID: String
+    ) {
+        evidence = RelayRetiredBootstrapEvidence(
+            macHello: macHello,
             phoneHellos: Array(phoneHellos.prefix(Self.maximumPhoneHellos)), capturedAt: capturedAt)
-        self.configuration = configuration; self.pairingID = pairingID
+        self.configuration = configuration
+        self.pairingID = pairingID
     }
-    fileprivate func take(configuration: RelayConnectionConfiguration, context: RelaySessionContext,
-                          routeOwner: UUID) -> RelayRetiredBootstrapEvidence? {
+    fileprivate func take(
+        configuration: RelayConnectionConfiguration, context: RelaySessionContext,
+        routeOwner: UUID
+    ) -> RelayRetiredBootstrapEvidence? {
         lock.withLock {
             guard available else { return nil }
             available = false
             guard self.configuration == configuration, pairingID == context.credentials.pairingID,
-                  evidence.macHello.pairingID == pairingID, context.owner == routeOwner,
-                  context.bootstrapRoute == .relay, context.channel.state == .unclassified else { return nil }
+                evidence.macHello.pairingID == pairingID, context.owner == routeOwner,
+                context.bootstrapRoute == .relay, context.channel.state == .unclassified
+            else { return nil }
             return evidence
         }
     }
@@ -116,10 +137,12 @@ struct RelayRetiredBootstrapEvidence: Sendable {
     }
     func provesRetiredFinished(_ finished: V2Finished, observed: [V2Hello], pairingID: String, psk: Data) -> Bool {
         guard finished.role == .phone, macHello.role == .mac, macHello.pairingID == pairingID,
-              let proof = try? V2Bytes.unhex(finished.proof) else { return false }
+            let proof = try? V2Bytes.unhex(finished.proof)
+        else { return false }
         for phone in phoneHellos + observed where phone.role == .phone && phone.pairingID == pairingID {
             guard let keys = try? V2KeySchedule.derive(psk: psk, mac: macHello, phone: phone),
-                  V2Bytes.hex(keys.sessionID) == finished.sessionID else { continue }
+                V2Bytes.hex(keys.sessionID) == finished.sessionID
+            else { continue }
             return V2KeySchedule.verify(proof, role: .phone, keys: keys)
         }
         return false
@@ -169,7 +192,10 @@ public struct RelayProductSendProgress: Sendable {
     public enum Path: String, Sendable { case webSocket, native, googleControl, usb, localNetwork }
     public let phase: Phase
     public let path: Path?
-    init(_ phase: Phase, path: Path? = nil) { self.phase = phase; self.path = path }
+    init(_ phase: Phase, path: Path? = nil) {
+        self.phase = phase
+        self.path = path
+    }
 }
 
 public actor RelayWebSocketClient {
@@ -199,7 +225,9 @@ public actor RelayWebSocketClient {
     private var waitingHelloStarted: (@Sendable () -> Void)?
     private var lastInitialHelloSentAt: TimeInterval?
     private var peerConfirmationDeadline: TimeInterval?
-    public func relayPeerPresent() -> Bool? { endpoint.relayVersion == 2 && relayControl.ready ? relayControl.peerPresent : nil }
+    public func relayPeerPresent() -> Bool? {
+        endpoint.relayVersion == 2 && relayControl.ready ? relayControl.peerPresent : nil
+    }
     public func negotiatedHeartbeat() -> TimeInterval? {
         endpoint.relayVersion == 2 && relayControl.ready ? Double(relayControl.heartbeatSeconds) : nil
     }
@@ -228,8 +256,12 @@ public actor RelayWebSocketClient {
     private let screenSharing: @Sendable () -> Bool
     private let controlWriter = RelayPriorityWriter()
     private let controlChanges = RelayCapacitySignal()
-    private static let splitControlKinds: Set<V2RecordKind> = [.screenControl, .screenSignal, .macControlRequest, .macControlReply]
-    private static let controlSocketKinds: Set<V2RecordKind> = splitControlKinds.union([.ping, .pong, .rekey, .close, .error])
+    private static let splitControlKinds: Set<V2RecordKind> = [
+        .screenControl, .screenSignal, .macControlRequest, .macControlReply,
+    ]
+    private static let controlSocketKinds: Set<V2RecordKind> = splitControlKinds.union([
+        .ping, .pong, .rekey, .close, .error,
+    ])
     private var signallingRecovery: Task<Void, Never>?
     private var signallingRecoveryDelay: TimeInterval = 0.5
     private var directSelectedAt: TimeInterval?
@@ -253,8 +285,10 @@ public actor RelayWebSocketClient {
     public func observeConnectionSetup(_ observer: @escaping @Sendable (String, [String: String]) -> Void) {
         setupObserver = observer
     }
-    private func setupEvent(_ event: String, at: TimeInterval = V2MonotonicClock.now(),
-                            fields: [String: String] = [:]) {
+    private func setupEvent(
+        _ event: String, at: TimeInterval = V2MonotonicClock.now(),
+        fields: [String: String] = [:]
+    ) {
         guard let setupStartedAt else { return }
         setupObserver?(event, fields.merging(["elapsedMs": "\((at - setupStartedAt) * 1_000)"]) { _, fresh in fresh })
     }
@@ -265,9 +299,9 @@ public actor RelayWebSocketClient {
         if peerAuthorized { await enablePeerTransport() }
         setupEvent("relay.socketReady", at: at, fields: ["evidence": "networkFrameworkReady"])
         if initiatesRelayBootstrap, endpoint.relayVersion == 1, bootstrapTimer != nil,
-           secureContext.channel.state == .unclassified {
-            do { _ = try await bootstrapTick() }
-            catch { retire(nil) }
+            secureContext.channel.state == .unclassified
+        {
+            do { _ = try await bootstrapTick() } catch { retire(nil) }
         }
     }
     public func hasAuthenticatedReceiveProgress() -> Bool { authenticatedReceiveProgress }
@@ -276,7 +310,8 @@ public actor RelayWebSocketClient {
     private let inbox = RelayInboundQueue()
     private let socketWriter = RelayPriorityWriter()
     private let nativeWriter = RelayPriorityWriter()
-    private let nativeLaneTurns = Dictionary(uniqueKeysWithValues: RelayTrafficLane.allCases.map { ($0, RelaySendTurns()) })
+    private let nativeLaneTurns = Dictionary(
+        uniqueKeysWithValues: RelayTrafficLane.allCases.map { ($0, RelaySendTurns()) })
     private let lanes = RelayLaneWorkers()
     private let messages = RelayDeliveryQueue<RelayReceivedMessage>()
     private var messageReader: Task<Void, Never>?
@@ -336,9 +371,11 @@ public actor RelayWebSocketClient {
     public func lastReceiveFailureCode() -> Int64? { receiveFailureCode }
     public func retiredBootstrapHello() -> RelayRetiredBootstrapHello? { retiredHelloForSuccessor }
     public func receiveDiagnostics() -> [String: String] {
-        receiveFailureFields.merging(["retiredEvidence": retiredBootstrap == nil ? "false" : "true",
+        receiveFailureFields.merging([
+            "retiredEvidence": retiredBootstrap == nil ? "false" : "true",
             "retiredFinishedDiscarded": "\(retiredFinishedDiscards)", "controlSocketActive": String(controlActive),
-            "controlSocketSwitching": String(controlSwitching)]) { current, _ in current }
+            "controlSocketSwitching": String(controlSwitching),
+        ]) { current, _ in current }
     }
     public enum CloseCause: Int64, Sendable { case proactiveHelloDeadline = 1, localDisconnect = 2 }
     private var closeCause: CloseCause?
@@ -353,10 +390,16 @@ public actor RelayWebSocketClient {
     }
     public static let peerTransportFormat = RelayPeerHandshakeGate.peerTransportFormat
     public static let peerHandshakeFormat = RelayPeerHandshakeGate.format
-    private var peerReady: Bool { peer != nil && deferredPeerSession != peerSession && peerOpened == 15 && remotePeerReady && peerReadyPublication.permits(peerSession) && peerExpiry.permitsReady(peerSession) }
+    private var peerReady: Bool {
+        peer != nil && deferredPeerSession != peerSession && peerOpened == 15 && remotePeerReady
+            && peerReadyPublication.permits(peerSession) && peerExpiry.permitsReady(peerSession)
+    }
     public func networkEnvironmentChanged() async {
         networkProbePending = true
-        if let networkProbe { await networkProbe.task.value; return }
+        if let networkProbe {
+            await networkProbe.task.value
+            return
+        }
         let id = UUID()
         let work = Task<Void, Never> { [weak self] in await self?.drainNetworkProbes(id: id) }
         networkProbe = (id, work)
@@ -373,28 +416,38 @@ public actor RelayWebSocketClient {
     private func probeNetworkEnvironment() async {
         let checkedAt = V2MonotonicClock.now()
         let socket = task
-        let checkedSocketWasReady = secureContext.ready && relayCarrierConnected && secureContext.hasPhysicalRoute(routeOwner)
+        let checkedSocketWasReady =
+            secureContext.ready && relayCarrierConnected && secureContext.hasPhysicalRoute(routeOwner)
         let checkedPeerSession = peerSession
         let checkedPeerWasReady = peerReady
-        let probesRelayOnly = checkedSocketWasReady && endpoint.relayVersion == 2 && relayControl.ready && !relayControl.peerPresent
+        let probesRelayOnly =
+            checkedSocketWasReady && endpoint.relayVersion == 2 && relayControl.ready && !relayControl.peerPresent
         if probesRelayOnly, let socket {
             do {
-                if let keepalive = try relayControl.probe() { try await sendSocket(keepalive, text: true, over: socket) }
-            } catch { signallingFailed(socket, error: error); return }
+                if let keepalive = try relayControl.probe() {
+                    try await sendSocket(keepalive, text: true, over: socket)
+                }
+            } catch {
+                signallingFailed(socket, error: error)
+                return
+            }
         }
         secureContext.paths.probeNow()
         let deadline = checkedAt + PathManager.Kind.relayWSS.heartbeatInterval * 3
         repeat {
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
             guard task === socket else { return }
-            let peerAnswered = !checkedPeerWasReady || peerSession != checkedPeerSession || (nativeAuthenticatedAt ?? -.infinity) >= checkedAt
+            let peerAnswered =
+                !checkedPeerWasReady || peerSession != checkedPeerSession
+                || (nativeAuthenticatedAt ?? -.infinity) >= checkedAt
             let socketReceived = probesRelayOnly ? relayControl.lastReceivedAt : signallingAuthenticatedAt
             let socketAnswered = !checkedSocketWasReady || (socketReceived ?? -.infinity) >= checkedAt
             if peerAnswered && socketAnswered { break }
         } while V2MonotonicClock.now() < deadline
         guard task === socket else { return }
         if checkedPeerWasReady, peerSession == checkedPeerSession, peer != nil,
-           (nativeAuthenticatedAt ?? -.infinity) < checkedAt {
+            (nativeAuthenticatedAt ?? -.infinity) < checkedAt
+        {
             try? await retirePeer(immediateRetry: true)
         }
         let socketReceived = probesRelayOnly ? relayControl.lastReceivedAt : signallingAuthenticatedAt
@@ -408,9 +461,12 @@ public actor RelayWebSocketClient {
     public func hasPeerResources() -> Bool { peer != nil }
     public func releaseIdlePeerTransport() async {
         guard task?.isReady == true, relayCarrierConnected, secureContext.hasPhysicalRoute(routeOwner), peer != nil,
-              !secureContext.hasPendingProductRequests else { return }
-        var payload = ["format": Self.peerTransportFormat, "session": peerSession,
-                       "type": "disabled", "first": "", "second": ""]
+            !secureContext.hasPendingProductRequests
+        else { return }
+        var payload = [
+            "format": Self.peerTransportFormat, "session": peerSession,
+            "type": "disabled", "first": "", "second": "",
+        ]
         if peer?.expiring == true { payload["videoExpiryMs"] = "100" }
         if peer?.split == true { payload["association"] = "control" }
         peerDemanded = false
@@ -425,7 +481,8 @@ public actor RelayWebSocketClient {
     public func probeDirectRoute(timeout: Duration = .seconds(3)) async -> Bool {
         if let directProbe { return await directProbe.value }
         guard ownsDirectGateway(), secureContext.permitsApplicationTraffic,
-              let statistics = peer?.statistics(), statistics.udp != 0 else { return false }
+            let statistics = peer?.statistics(), statistics.udp != 0
+        else { return false }
         let probe = Task { await self.performDirectProbe(timeout: timeout) }
         directProbe = probe
         let result = await probe.value
@@ -449,7 +506,8 @@ public actor RelayWebSocketClient {
                 if directProbePongReceived, task?.isReady == true { return true }
                 if ContinuousClock.now >= deadline { return false }
                 let remaining = ContinuousClock.now.duration(to: deadline).components
-                try await peerChanges.wait(lane: 0, after: revision,
+                try await peerChanges.wait(
+                    lane: 0, after: revision,
                     timeout: Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18)
             }
         } catch {}
@@ -462,15 +520,16 @@ public actor RelayWebSocketClient {
         deferredPeerSession = epoch
         peerAuthorized = false
         var signalFailure: Error?
-        do { try await signal("disabled") }
-        catch { signalFailure = error }
+        do { try await signal("disabled") } catch { signalFailure = error }
         guard peerSession == epoch, peer === exactPeer else { return }
         try await retirePeer()
         if let signalFailure { throw signalFailure }
     }
 
     public func authorizePeerTransport() { peerAuthorized = true }
-    public enum PeerEligibility: String, Sendable { case ready, eligible, unauthorized, cooldown, retiring, attempted, disconnected }
+    public enum PeerEligibility: String, Sendable {
+        case ready, eligible, unauthorized, cooldown, retiring, attempted, disconnected
+    }
     public func peerEligibility() async -> PeerEligibility {
         if peerReady { return .ready }
         guard task != nil else { return .disconnected }
@@ -496,7 +555,8 @@ public actor RelayWebSocketClient {
             let current = await peerEligibility()
             guard current == .eligible else { return current }
             do {
-                try await peerChanges.wait(lane: 0, after: revision,
+                try await peerChanges.wait(
+                    lane: 0, after: revision,
                     timeout: max(0.01, deadline - ProcessInfo.processInfo.systemUptime))
             } catch CommandRunnerError.timeout { break }
         }
@@ -506,7 +566,9 @@ public actor RelayWebSocketClient {
     }
     public func enableBinaryTunnel() { binaryTunnel = true }
 
-    @discardableResult public func prepareScreenPeerTransport(timeout: TimeInterval = 10) async throws -> PeerEligibility {
+    @discardableResult public func prepareScreenPeerTransport(timeout: TimeInterval = 10) async throws
+        -> PeerEligibility
+    {
         try Task.checkCancellation()
         if ownsDirectGateway() { return .ready }
         guard peerAuthorized, task != nil else { return await peerEligibility() }
@@ -525,7 +587,11 @@ public actor RelayWebSocketClient {
         guard await RelayPeerCooldown.shared.permits(configuration.channelID) else { return .cooldown }
         try Task.checkCancellation()
         guard task === connection else { throw RelayWebSocketError.notConnected }
-        if peer == nil { peerAttempted = false; peerExpiry.reset(); peerNetworkBlocked = false }
+        if peer == nil {
+            peerAttempted = false
+            peerExpiry.reset()
+            peerNetworkBlocked = false
+        }
         let deadline = ProcessInfo.processInfo.systemUptime + RelayPeerPreparation.boundedSeconds(timeout)
         var result = try await preparePeerTransport(timeout: timeout)
         if result == .ready {
@@ -533,10 +599,17 @@ public actor RelayWebSocketClient {
             let epoch = peerSession
             while !ownsDirectGateway(), peerReady, peerSession == epoch, task === connection {
                 let remaining = deadline - ProcessInfo.processInfo.systemUptime
-                guard remaining > 0 else { result = .attempted; break }
+                guard remaining > 0 else {
+                    result = .attempted
+                    break
+                }
                 let revision = peerChanges.revision(0)
-                do { try await peerChanges.wait(lane: 0, after: revision, timeout: remaining) }
-                catch CommandRunnerError.timeout { result = .attempted; break }
+                do { try await peerChanges.wait(lane: 0, after: revision, timeout: remaining) } catch CommandRunnerError
+                    .timeout
+                {
+                    result = .attempted
+                    break
+                }
                 try Task.checkCancellation()
             }
             if !ownsDirectGateway() { result = .attempted }
@@ -549,16 +622,20 @@ public actor RelayWebSocketClient {
     }
 
     public func gatewayConnection(route: RelayTunnelRoute = .automatic) throws -> GatewayConnection {
-        guard secureContext.ready, secureContext.channel.negotiatedCapabilities.contains("helperGatewayV2") else { throw V2Error.capabilityRequired }
+        guard secureContext.ready, secureContext.channel.negotiatedCapabilities.contains("helperGatewayV2") else {
+            throw V2Error.capabilityRequired
+        }
         let context = secureContext
-        return GatewayConnection(route: context.owner.uuidString, router: context.gateway,
+        return GatewayConnection(
+            route: context.owner.uuidString, router: context.gateway,
             capabilities: Set(context.channel.negotiatedCapabilities),
             physicalPath: { context.paths.gatewayPhysicalPath },
             observePhysicalPath: { context.paths.observeGatewayPath($0) },
             logicalSessionAlive: { [weak context] in context?.ready == true },
-            signalSender: { try await context.paths.send($0, kind: .screenSignal) }) {
-                try await context.paths.send($0, kind: .screenControl)
-            }
+            signalSender: { try await context.paths.send($0, kind: .screenSignal) }
+        ) {
+            try await context.paths.send($0, kind: .screenControl)
+        }
     }
     private func connectCarriers() {
         guard secureContext.ready else { return }
@@ -569,7 +646,8 @@ public actor RelayWebSocketClient {
                     guard let self else { return }
                     do {
                         try await sendSocket(lane: .inputControl, over: socket) {
-                            try secureContext.channel.seal(Data(#"{"type":"observePhoneHold"}"#.utf8), kind: .peerSignal)
+                            try secureContext.channel.seal(
+                                Data(#"{"type":"observePhoneHold"}"#.utf8), kind: .peerSignal)
                         }
                     } catch { messages.finish(error) }
                 }
@@ -577,7 +655,8 @@ public actor RelayWebSocketClient {
             return
         }
         if !relayCarrierConnected, task?.isReady == true, task?.isClosed == false,
-           endpoint.relayVersion == 1 || relayControl.ready {
+            endpoint.relayVersion == 1 || relayControl.ready
+        {
             relayCarrierConnected = true
             connectCarrier(routeOwner, kind: .relayWSS, direct: false)
         }
@@ -588,16 +667,20 @@ public actor RelayWebSocketClient {
         startControlSocket()
     }
     private func connectCarrier(_ id: UUID, kind: PathManager.Kind, direct: Bool) {
-        let connection = task, epoch = peerSession
-        secureContext.paths.connectValidated(.init(id: id, kind: kind),
+        let connection = task
+        let epoch = peerSession
+        secureContext.paths.connectValidated(
+            .init(id: id, kind: kind),
             maximumPayloadBytes: direct ? 65_536 - 56 : nil,
             send: { [weak self] bytes, kind, valid in
                 guard let self else { throw RelayWebSocketError.notConnected }
                 try await self.sendCarrier(bytes, kind: kind, direct: direct, valid: valid)
-            }, heartbeat: { [weak self, secureContext] in
+            },
+            heartbeat: { [weak self, secureContext] in
                 guard let self else { throw RelayWebSocketError.notConnected }
                 try await self.sendCarrier(secureContext.heartbeat(), kind: .ping, direct: direct)
-            }, lost: { [weak self] in
+            },
+            lost: { [weak self] in
                 Task { await self?.carrierLost(direct: direct, connection: connection, epoch: epoch) }
             })
         secureContext.paths.tick()
@@ -610,11 +693,16 @@ public actor RelayWebSocketClient {
             try? await retirePeer()
         } else {
             relayCarrierConnected = false
-            if let task { task.close(); signallingFailed(task, error: RelayWebSocketError.notConnected) }
+            if let task {
+                task.close()
+                signallingFailed(task, error: RelayWebSocketError.notConnected)
+            }
         }
     }
-    private func sendCarrier(_ bytes: Data, kind: V2RecordKind, direct: Bool,
-                             valid: @escaping @Sendable () -> Bool = { true }) async throws {
+    private func sendCarrier(
+        _ bytes: Data, kind: V2RecordKind, direct: Bool,
+        valid: @escaping @Sendable () -> Bool = { true }
+    ) async throws {
         if Self.splitControlKinds.contains(kind) { controlUsedAt = restartClock() }
         let channel = secureContext.channel
         let frame: @Sendable () throws -> Data = {
@@ -623,11 +711,13 @@ public actor RelayWebSocketClient {
         }
         if direct {
             guard peerReady else { throw RelayWebSocketError.peerUnavailable }
-            try await sendPeer(lane: kind == .bulk ? 1 : (kind == .screenData ? reliableVideoLane : 0),
+            try await sendPeer(
+                lane: kind == .bulk ? 1 : (kind == .screenData ? reliableVideoLane : 0),
                 priority: RelayTrafficLane(kind), makeFrame: frame)
         } else {
             guard let task, task.isReady, !task.isClosed,
-                  endpoint.relayVersion == 1 || relayControl.ready else { throw RelayWebSocketError.notConnected }
+                endpoint.relayVersion == 1 || relayControl.ready
+            else { throw RelayWebSocketError.notConnected }
             if controlSwitching, Self.splitControlKinds.contains(kind), let socket = controlSocket {
                 while controlSocket === socket && !controlActive {
                     let revision = controlChanges.revision(0)
@@ -635,9 +725,14 @@ public actor RelayWebSocketClient {
                 }
                 if controlSocket === socket {
                     do {
-                        if try await controlWriter.write(.inputControl, {
-                            try await self.sendActiveControl(socket, makeFrame: frame)
-                        }) { return }
+                        if try await controlWriter.write(
+                            .inputControl,
+                            {
+                                try await self.sendActiveControl(socket, makeFrame: frame)
+                            })
+                        {
+                            return
+                        }
                     } catch let error as CancellationError {
                         throw error
                     } catch {
@@ -648,17 +743,22 @@ public actor RelayWebSocketClient {
                 }
             }
             guard self.task === task, task.isReady, !task.isClosed,
-                  endpoint.relayVersion == 1 || relayControl.ready else { throw RelayWebSocketError.notConnected }
+                endpoint.relayVersion == 1 || relayControl.ready
+            else { throw RelayWebSocketError.notConnected }
             try await sendSocket(lane: RelayTrafficLane(kind), over: task, makeFrame: frame)
         }
     }
-    private func sendActiveControl(_ socket: any RelayWebSocketTransport,
-                                   makeFrame: @Sendable () throws -> Data) async throws -> Bool {
+    private func sendActiveControl(
+        _ socket: any RelayWebSocketTransport,
+        makeFrame: @Sendable () throws -> Data
+    ) async throws -> Bool {
         guard controlSocket === socket && controlActive else { return false }
         try await sendControlFrame(makeFrame(), over: socket)
         return true
     }
-    private func sendControlFrame(_ frame: Data, text: Bool = false, over socket: any RelayWebSocketTransport) async throws {
+    private func sendControlFrame(_ frame: Data, text: Bool = false, over socket: any RelayWebSocketTransport)
+        async throws
+    {
         let end = ContinuousClock.now + .seconds(2)
         let deadline = Task { [weak self] in
             do { try await Task.sleep(until: end, clock: .continuous) } catch { return }
@@ -683,7 +783,8 @@ public actor RelayWebSocketClient {
     func reverseScreenRoute(direct: Bool) -> ReverseScreenRoute? {
         let context = secureContext
         guard let sessionID = context.channel.authenticatedSessionID else { return nil }
-        return .init(peerID: context.credentials.pairingID, sessionID: sessionID,
+        return .init(
+            peerID: context.credentials.pairingID, sessionID: sessionID,
             routeID: context.owner.uuidString,
             send: { try await context.paths.send($0, kind: $1) }, live: { context.ready })
     }
@@ -701,22 +802,33 @@ public actor RelayWebSocketClient {
 
     public nonisolated func offerGoogleControlFrame(_ frame: Data, generation: String) {
         guard !frame.isEmpty, frame.count <= RelayGoogleControlContract.maximumFrameBytes,
-              RelayGoogleControlContract.validGeneration(generation) else { return }
+            RelayGoogleControlContract.validGeneration(generation)
+        else { return }
         inbox.offer(.googleControl(generation: generation, bytes: frame))
     }
 
     private func enablePeerTransport() async {
         let cooldownPermits = await RelayPeerCooldown.shared.permits(configuration.channelID)
-        guard peerAuthorized, peerDemanded, !peerNetworkBlocked, cooldownPermits, !peerAttempted, task != nil else { return }
+        guard peerAuthorized, peerDemanded, !peerNetworkBlocked, cooldownPermits, !peerAttempted, task != nil else {
+            return
+        }
         peerAttempted = true
-        peerAllocation = "attempted"; peerStartResult = nil
-        localDescriptionsGenerated = 0; localDescriptionsSent = 0
-        localCandidatesGenerated = 0; localCandidatesSent = 0
-        remoteDescriptionsReceived = 0; remoteCandidatesReceived = 0; lastNativeState = nil
-        localCandidateKinds = .init(); remoteCandidateKinds = .init(); retiredPeerConnectivity = [:]
+        peerAllocation = "attempted"
+        peerStartResult = nil
+        localDescriptionsGenerated = 0
+        localDescriptionsSent = 0
+        localCandidatesGenerated = 0
+        localCandidatesSent = 0
+        remoteDescriptionsReceived = 0
+        remoteCandidatesReceived = 0
+        lastNativeState = nil
+        localCandidateKinds = .init()
+        remoteCandidateKinds = .init()
+        retiredPeerConnectivity = [:]
         peerFailureDiagnostic = nil
         peerOpened = 0
-        nativeAuthenticatedAt = nil; directSelectedAt = nil
+        nativeAuthenticatedAt = nil
+        directSelectedAt = nil
         peerReadyPublication.reset()
         remotePeerReady = false
         peerUsed = false
@@ -729,15 +841,22 @@ public actor RelayWebSocketClient {
             peer = value
             let trafficEpoch = peerSession
             nativeTraffic?.retire()
-            nativeTraffic = ApplicationTrafficSource(route: .nativePeer, basis: .sctpApplicationPayload,
+            nativeTraffic = ApplicationTrafficSource(
+                route: .nativePeer, basis: .sctpApplicationPayload,
                 observationProvider: { [weak self] in await self?.nativeTrafficObservation(epoch: trafficEpoch) })
             peerAllocation = "allocated"
             reverseNativeLifetime.renew()
-            let started = value.start(); peerStartResult = started
+            let started = value.start()
+            peerStartResult = started
             setupEvent("relay.peerStarted", fields: ["resultCode": "\(started)"])
             guard started == 0 else {
                 peerFailureDiagnostic = RelayTransportFailureDiagnostic(source: .nativeStart, code: Int(started))
-                reverseNativeLifetime.close(); value.close(); peer = nil; nativeTraffic?.retire(); nativeTraffic = nil; return
+                reverseNativeLifetime.close()
+                value.close()
+                peer = nil
+                nativeTraffic?.retire()
+                nativeTraffic = nil
+                return
             }
             let epoch = peerSession
             peerTimer = Task { [weak self] in
@@ -747,26 +866,36 @@ public actor RelayWebSocketClient {
         } catch {
             peerAllocation = "failed"
             peerFailureDiagnostic = RelayTransportFailureDiagnostic(source: .nativeInitialization)
-            reverseNativeLifetime.close(); peer = nil; nativeTraffic?.retire(); nativeTraffic = nil
+            reverseNativeLifetime.close()
+            peer = nil
+            nativeTraffic?.retire()
+            nativeTraffic = nil
         }
     }
 
     public func peerSetupDiagnostics() -> [String: String] {
-        var fields = ["peerAllocation": peerAllocation,
-            "localDescriptionsGenerated": "\(localDescriptionsGenerated)", "localDescriptionsSent": "\(localDescriptionsSent)",
+        var fields = [
+            "peerAllocation": peerAllocation,
+            "localDescriptionsGenerated": "\(localDescriptionsGenerated)",
+            "localDescriptionsSent": "\(localDescriptionsSent)",
             "localCandidatesGenerated": "\(localCandidatesGenerated)", "localCandidatesSent": "\(localCandidatesSent)",
-            "remoteDescriptionsReceived": "\(remoteDescriptionsReceived)", "remoteCandidatesReceived": "\(remoteCandidatesReceived)",
+            "remoteDescriptionsReceived": "\(remoteDescriptionsReceived)",
+            "remoteCandidatesReceived": "\(remoteCandidatesReceived)",
             "remoteDescriptionApplied": "\(remoteDescription)",
             "channelOpenMask": "\(peerOpened)", "remoteReady": "\(remotePeerReady)",
-            "readySignalPath": nativeReadyNegotiated ? "nativeControl" : "webSocket"]
+            "readySignalPath": nativeReadyNegotiated ? "nativeControl" : "webSocket",
+        ]
         fields["timeoutClaimed"] = "\(!peerExpiry.permitsReady(peerSession))"
         if let peerStartResult { fields["peerStartCode"] = "\(peerStartResult)" }
         if let lastNativeState { fields["nativeStateCode"] = "\(lastNativeState)" }
         fields.merge(localCandidateKinds.fields(prefix: "localGeneratedCandidate_")) { _, fresh in fresh }
         fields.merge(remoteCandidateKinds.fields(prefix: "remoteReceivedCandidate_")) { _, fresh in fresh }
         if let live = peer?.connectivityFields() {
-            fields.merge(live) { _, fresh in fresh }; fields["nativeSnapshotPoint"] = "live"
-        } else { fields.merge(retiredPeerConnectivity) { _, fresh in fresh } }
+            fields.merge(live) { _, fresh in fresh }
+            fields["nativeSnapshotPoint"] = "live"
+        } else {
+            fields.merge(retiredPeerConnectivity) { _, fresh in fresh }
+        }
         return fields
     }
 
@@ -780,7 +909,9 @@ public actor RelayWebSocketClient {
         guard secureContext.paths.current?.kind == .relayDirect, let stats = peer?.statistics(), stats.udp != 0 else {
             return L10n.render("인터넷 중계, 종단간 암호화")
         }
-        let route = stats.local_candidate_type == 4 || stats.remote_candidate_type == 4 ? L10n.render("UDP 중계") : L10n.render("UDP 직결")
+        let route =
+            stats.local_candidate_type == 4 || stats.remote_candidate_type == 4
+            ? L10n.render("UDP 중계") : L10n.render("UDP 직결")
         let timing = stats.rtt_milliseconds >= 0 ? L10n.render(", 전송 RTT \(stats.rtt_milliseconds)ms") : ""
         return route + timing + L10n.render(", 종단간 암호화")
     }
@@ -790,17 +921,25 @@ public actor RelayWebSocketClient {
     }
     private func connectionDiagnostics() -> [String: String] {
         if !RelayNativePeer.retirementIdle {
-            return ["route": endpoint.isLocal ? "loopback-relay" : "public-relay",
-                "peerSetup": "retirement-pending", "retirementAgeSeconds": String(Int(RelayNativePeer.retirementAge))]
+            return [
+                "route": endpoint.isLocal ? "loopback-relay" : "public-relay",
+                "peerSetup": "retirement-pending", "retirementAgeSeconds": String(Int(RelayNativePeer.retirementAge)),
+            ]
         }
         guard peerReady, let stats = peer?.statistics() else {
-            return ["route": endpoint.isLocal ? "loopback-relay" : "public-relay", "peerSetup": peer == nil ? (peerAuthorized ? "standby" : "unavailable") : "negotiating", "relayProtocol": String(endpoint.relayVersion)]
+            return [
+                "route": endpoint.isLocal ? "loopback-relay" : "public-relay",
+                "peerSetup": peer == nil ? (peerAuthorized ? "standby" : "unavailable") : "negotiating",
+                "relayProtocol": String(endpoint.relayVersion),
+            ]
         }
         let relayed = stats.local_candidate_type == 4 || stats.remote_candidate_type == 4
-        return ["route": relayed ? "webrtc-relay-udp" : "webrtc-direct-udp", "peerSetup": "ready",
-                "localCandidateType": String(stats.local_candidate_type),
-                "remoteCandidateType": String(stats.remote_candidate_type),
-                "peerRTTMilliseconds": String(stats.rtt_milliseconds)]
+        return [
+            "route": relayed ? "webrtc-relay-udp" : "webrtc-direct-udp", "peerSetup": "ready",
+            "localCandidateType": String(stats.local_candidate_type),
+            "remoteCandidateType": String(stats.remote_candidate_type),
+            "peerRTTMilliseconds": String(stats.rtt_milliseconds),
+        ]
     }
 
     public func lastPeerFailureDiagnostic() -> RelayTransportFailureDiagnostic? {
@@ -808,66 +947,86 @@ public actor RelayWebSocketClient {
     }
 
     public func livenessTransportDiagnostics() -> [String: String] {
-        ["nativeReady": "\(peerReady)",
-         "nativeRetired": "\(peerAllocation == "allocated" && peer == nil)",
-         "nativeFailureSource": peerFailureDiagnostic?.source.rawValue ?? "none",
-         "receiveResponseWritePending": "\(receiveResponseWritePending)"]
+        [
+            "nativeReady": "\(peerReady)",
+            "nativeRetired": "\(peerAllocation == "allocated" && peer == nil)",
+            "nativeFailureSource": peerFailureDiagnostic?.source.rawValue ?? "none",
+            "receiveResponseWritePending": "\(receiveResponseWritePending)",
+        ]
     }
 
-    public init(configuration: RelayConnectionConfiguration, sessionContext: RelaySessionContext? = nil,
-                endpoint: RelayMacEndpoint? = nil, routeOwner: UUID? = nil,
-                restartBootstrap: RelayPeerRestartBootstrap? = nil,
-                retiredBootstrap: RelayRetiredBootstrapHello? = nil,
-                restartClock: @escaping @Sendable () -> TimeInterval = V2MonotonicClock.now,
-                initiatesRelayBootstrap: Bool = false) throws {
-        try self.init(configuration: configuration, sessionContext: sessionContext, endpoint: endpoint,
+    public init(
+        configuration: RelayConnectionConfiguration, sessionContext: RelaySessionContext? = nil,
+        endpoint: RelayMacEndpoint? = nil, routeOwner: UUID? = nil,
+        restartBootstrap: RelayPeerRestartBootstrap? = nil,
+        retiredBootstrap: RelayRetiredBootstrapHello? = nil,
+        restartClock: @escaping @Sendable () -> TimeInterval = V2MonotonicClock.now,
+        initiatesRelayBootstrap: Bool = false
+    ) throws {
+        try self.init(
+            configuration: configuration, sessionContext: sessionContext, endpoint: endpoint,
             routeOwner: routeOwner, restartBootstrap: restartBootstrap, retiredBootstrap: retiredBootstrap,
             restartClock: restartClock,
-            initiatesRelayBootstrap: initiatesRelayBootstrap, transportFactory: { endpoint, inbox in
-                try RelayWebSocketConnection(url: endpoint.url, authorizationToken: configuration.authorizationToken,
+            initiatesRelayBootstrap: initiatesRelayBootstrap,
+            transportFactory: { endpoint, inbox in
+                try RelayWebSocketConnection(
+                    url: endpoint.url, authorizationToken: configuration.authorizationToken,
                     inbox: inbox, allowsRelayControls: endpoint.relayVersion == 2)
             })
     }
 
-    init(configuration: RelayConnectionConfiguration, sessionContext: RelaySessionContext? = nil,
-         endpoint: RelayMacEndpoint? = nil, routeOwner: UUID? = nil,
-         restartBootstrap: RelayPeerRestartBootstrap? = nil,
-         retiredBootstrap: RelayRetiredBootstrapHello? = nil,
-         restartClock: @escaping @Sendable () -> TimeInterval = V2MonotonicClock.now,
-         initiatesRelayBootstrap: Bool = false,
-         peerFactory: RelayPeerFactory? = nil,
+    init(
+        configuration: RelayConnectionConfiguration, sessionContext: RelaySessionContext? = nil,
+        endpoint: RelayMacEndpoint? = nil, routeOwner: UUID? = nil,
+        restartBootstrap: RelayPeerRestartBootstrap? = nil,
+        retiredBootstrap: RelayRetiredBootstrapHello? = nil,
+        restartClock: @escaping @Sendable () -> TimeInterval = V2MonotonicClock.now,
+        initiatesRelayBootstrap: Bool = false,
+        peerFactory: RelayPeerFactory? = nil,
 
-         networkProbeCompletion: (@Sendable () async -> Void)? = nil,
-         screenSharing: @escaping @Sendable () -> Bool = { RelayResourceContext.shared.activity.mirrorOpen },
-         transportFactory: @escaping @Sendable (RelayMacEndpoint, RelayInboundQueue) throws -> any RelayWebSocketTransport) throws {
+        networkProbeCompletion: (@Sendable () async -> Void)? = nil,
+        screenSharing: @escaping @Sendable () -> Bool = { RelayResourceContext.shared.activity.mirrorOpen },
+        transportFactory:
+            @escaping @Sendable (RelayMacEndpoint, RelayInboundQueue) throws -> any RelayWebSocketTransport
+    ) throws {
         guard !configuration.localOnly else { throw RelayConfigurationError.invalidServerURL }
         self.configuration = configuration
         self.transportFactory = transportFactory
         self.screenSharing = screenSharing
         self.networkProbeCompletion = networkProbeCompletion
-        self.peerFactory = peerFactory ?? { session, inbox, split, expiring in
-            try RelayNativePeer(session: session, inbox: inbox, split: split, expiring: expiring)
-        }
+        self.peerFactory =
+            peerFactory ?? { session, inbox, split, expiring in
+                try RelayNativePeer(session: session, inbox: inbox, split: split, expiring: expiring)
+            }
         self.endpoint = try endpoint ?? RelayMacEndpoint(configuration: configuration)
         let context: RelaySessionContext
-        if let sessionContext { context = sessionContext }
-        else {
+        if let sessionContext {
+            context = sessionContext
+        } else {
             let device = PairedDevice(deviceID: nil, name: "", configuration: configuration)
-            let credentials = try RelayPairingCredentials(device: device, commitFloor: { _ in throw ConnectionEngineError.provisioningUnconfirmed })
+            let credentials = try RelayPairingCredentials(
+                device: device, commitFloor: { _ in throw ConnectionEngineError.provisioningUnconfirmed })
             context = try RelaySessionContext(credentials: credentials, owner: UUID(), route: .relay)
         }
         self.secureContext = context
         self.routeOwner = routeOwner ?? context.owner
-        self.restartBootstrap = restartBootstrap; self.restartClock = restartClock
+        self.restartBootstrap = restartBootstrap
+        self.restartClock = restartClock
         self.initiatesRelayBootstrap = initiatesRelayBootstrap
-        if let evidence = retiredBootstrap?.take(configuration: configuration, context: context, routeOwner: self.routeOwner) {
+        if let evidence = retiredBootstrap?.take(
+            configuration: configuration, context: context, routeOwner: self.routeOwner)
+        {
             self.retiredBootstrap = evidence
             retiredBootstrapSessionIDs = evidence.knownSessionIDs(psk: context.credentials.psk)
         }
         session = try transportFactory(self.endpoint, socketInbox)
         context.onClose { [weak self, paths = context.paths, relay = self.routeOwner, direct = nativeCarrierID] in
-            paths.down(relay); paths.down(direct)
-            Task { await self?.retireReverseRoutes(); await self?.disconnect() }
+            paths.down(relay)
+            paths.down(direct)
+            Task {
+                await self?.retireReverseRoutes()
+                await self?.disconnect()
+            }
         }
     }
 
@@ -880,23 +1039,33 @@ public actor RelayWebSocketClient {
         setupStartedAt = V2MonotonicClock.now()
         session.observeReady { [weak self] at in Task { await self?.socketReady(at: at) } }
         reverseRelayLifetime.renew()
-        if secureContext.permitsApplicationTraffic, secureContext.channel.negotiatedCapabilities.contains("helperGatewayV2") { peerAuthorized = true }
+        if secureContext.permitsApplicationTraffic,
+            secureContext.channel.negotiatedCapabilities.contains("helperGatewayV2")
+        {
+            peerAuthorized = true
+        }
         connectCarriers()
         session.start()
         if initiatesRelayBootstrap, secureContext.owner == routeOwner, secureContext.bootstrapRoute == .relay,
-           secureContext.credentials.minimumProtocol == 2, !secureContext.ready {
+            secureContext.credentials.minimumProtocol == 2, !secureContext.ready
+        {
             if endpoint.relayVersion == 1 { startBootstrapTimer() }
         }
         if endpoint.relayVersion == 2 {
             relayKeepalive = Task { [weak self] in
                 while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(5)); try await self?.relayTick() }
-                    catch { await self?.signallingTickFailed(error) }
+                    do {
+                        try await Task.sleep(for: .seconds(5))
+                        try await self?.relayTick()
+                    } catch { await self?.signallingTickFailed(error) }
                 }
             }
         }
     }
-    private func retireReverseRoutes() { ReverseScreenHost.retire(route: relayRouteID); ReverseScreenHost.retire(route: nativeRouteID) }
+    private func retireReverseRoutes() {
+        ReverseScreenHost.retire(route: relayRouteID)
+        ReverseScreenHost.retire(route: nativeRouteID)
+    }
 
     private func startSocketReader(_ socket: any RelayWebSocketTransport, queue: RelayInboundQueue) {
         socketReader = Task { [weak self] in
@@ -915,9 +1084,10 @@ public actor RelayWebSocketClient {
     }
     private func startControlSocket() {
         guard !controlAttempted, controlRetry == nil, secureContext.ready, signallingAuthenticatedAt != nil,
-              let primary = task, primary.isReady, !primary.isClosed,
-              endpoint.relayVersion == 1 || relayControl.ready && relayControl.peerPresent,
-              secureContext.channel.negotiatedCapabilities.contains(V2Capabilities.relayControlSocket) else { return }
+            let primary = task, primary.isReady, !primary.isClosed,
+            endpoint.relayVersion == 1 || relayControl.ready && relayControl.peerPresent,
+            secureContext.channel.negotiatedCapabilities.contains(V2Capabilities.relayControlSocket)
+        else { return }
         controlAttempted = true
         let queue = RelayInboundQueue()
         do {
@@ -926,8 +1096,10 @@ public actor RelayWebSocketClient {
             controlPresence = RelayControlSession()
             controlProbe = String(Int64.random(in: 1..<Int64.max))
             controlBarrier = String(Int64.random(in: 1..<Int64.max))
-            controlStarted = restartClock(); controlLastReceived = controlStarted
-            controlInterval = 5; controlIntervalStarted = controlStarted
+            controlStarted = restartClock()
+            controlLastReceived = controlStarted
+            controlInterval = 5
+            controlIntervalStarted = controlStarted
             controlReader = Task { [weak self] in
                 do {
                     while !Task.isCancelled {
@@ -945,7 +1117,10 @@ public actor RelayWebSocketClient {
                 } catch { if !Task.isCancelled { await self?.controlFailed(socket) } }
             }
             socket.start()
-        } catch { setupEvent("relay.controlUnavailable"); scheduleControlRetry() }
+        } catch {
+            setupEvent("relay.controlUnavailable")
+            scheduleControlRetry()
+        }
     }
     private func forwardControlEvent(_ event: RelayInboundEvent, socket: any RelayWebSocketTransport) async throws {
         guard controlSocket === socket else { return }
@@ -958,7 +1133,9 @@ public actor RelayWebSocketClient {
                     try await self.sendControlFrame(response, text: true, over: socket)
                 }
             }
-            if controlSwitching && controlPresence.ready && !controlPresence.peerPresent { throw RelayWebSocketError.notConnected }
+            if controlSwitching && controlPresence.ready && !controlPresence.peerPresent {
+                throw RelayWebSocketError.notConnected
+            }
         case .webSocket(let bytes):
             guard endpoint.relayVersion == 1 || controlPresence.ready else { throw V2Error.handshakeRequired }
             inbox.offer(.controlSocket(generation: controlProbe, bytes: bytes))
@@ -969,10 +1146,16 @@ public actor RelayWebSocketClient {
         guard controlSocket === socket else { throw CancellationError() }
         let now = restartClock()
         let interval: TimeInterval = screenSharing() || now - controlUsedAt < 15 ? 5 : 15
-        if interval != controlInterval { controlInterval = interval; controlIntervalStarted = now }
-        guard controlActive
-            ? now - controlLastReceived < 45 && now - max(controlLastReceived, controlIntervalStarted) < 3 * interval
-            : now - controlStarted < 10 else {
+        if interval != controlInterval {
+            controlInterval = interval
+            controlIntervalStarted = now
+        }
+        guard
+            controlActive
+                ? now - controlLastReceived < 45
+                    && now - max(controlLastReceived, controlIntervalStarted) < 3 * interval
+                : now - controlStarted < 10
+        else {
             throw RelayWebSocketError.notConnected
         }
         if socket.isReady, endpoint.relayVersion == 1 || controlPresence.ready && controlPresence.peerPresent {
@@ -995,7 +1178,8 @@ public actor RelayWebSocketClient {
         guard let socket = controlSocket, let primary = task else { return }
         if origin == .controlSocket, sequence == controlProbe, !controlSwitching {
             controlSwitching = true
-            let channel = secureContext.channel, barrier = controlBarrier
+            let channel = secureContext.channel
+            let barrier = controlBarrier
             controlBarrierWrite = Task { [weak self] in
                 do {
                     try await self?.sendSocket(lane: .inputControl, over: primary) {
@@ -1011,12 +1195,18 @@ public actor RelayWebSocketClient {
         }
     }
     private func retireControlSocket() {
-        controlRetry?.cancel(); controlRetry = nil
+        controlRetry?.cancel()
+        controlRetry = nil
         let socket = controlSocket
-        controlSocket = nil; controlSwitching = false; controlActive = false
-        controlReader?.cancel(); controlReader = nil
-        controlMaintenance?.cancel(); controlMaintenance = nil
-        controlBarrierWrite?.cancel(); controlBarrierWrite = nil
+        controlSocket = nil
+        controlSwitching = false
+        controlActive = false
+        controlReader?.cancel()
+        controlReader = nil
+        controlMaintenance?.cancel()
+        controlMaintenance = nil
+        controlBarrierWrite?.cancel()
+        controlBarrierWrite = nil
         controlChanges.signal(0)
         socket?.close()
     }
@@ -1072,30 +1262,37 @@ public actor RelayWebSocketClient {
                 controlAttempted = false
                 controlRetryDelay = 0.5
                 signallingAuthenticatedAt = nil
-                socketReader?.cancel(); socketInbox = queue; session = socket; task = socket
+                socketReader?.cancel()
+                socketInbox = queue
+                session = socket
+                task = socket
                 relayControl = RelayControlSession()
                 startSocketReader(socket, queue: queue)
                 socket.observeReady { [weak self] at in Task { await self?.socketReady(at: at) } }
                 socket.start()
                 return
-            } catch is CancellationError { return }
-            catch { continue }
+            } catch is CancellationError { return } catch { continue }
         }
     }
 
-    public func configureWaitingBootstrap(gate: RelayWaitingBootstrapGate,
-                                          started: @escaping @Sendable () -> Void) {
-        waitingBootstrapGate = gate; waitingHelloStarted = started
+    public func configureWaitingBootstrap(
+        gate: RelayWaitingBootstrapGate,
+        started: @escaping @Sendable () -> Void
+    ) {
+        waitingBootstrapGate = gate
+        waitingHelloStarted = started
     }
 
     private func startBootstrapTimer() {
         guard bootstrapTimer == nil else { return }
-        let generation = UUID(); bootstrapTimerGeneration = generation
+        let generation = UUID()
+        bootstrapTimerGeneration = generation
         bootstrapTimer = Task { [weak self] in
             while !Task.isCancelled {
                 do {
                     guard try await self?.bootstrapTick() == true else {
-                        await self?.finishBootstrapTimer(generation); return
+                        await self?.finishBootstrapTimer(generation)
+                        return
                     }
                     try await Task.sleep(for: .milliseconds(100))
                 } catch {
@@ -1111,20 +1308,23 @@ public actor RelayWebSocketClient {
     }
     private func finishBootstrapTimer(_ generation: UUID) {
         guard bootstrapTimerGeneration == generation else { return }
-        bootstrapTimer = nil; bootstrapTimerGeneration = nil
+        bootstrapTimer = nil
+        bootstrapTimerGeneration = nil
         if endpoint.relayVersion == 2, let task, !task.isClosed,
-           relayControl.ready, relayControl.peerPresent, initiatesRelayBootstrap,
-           secureContext.owner == routeOwner, secureContext.bootstrapRoute == .relay,
-           secureContext.credentials.minimumProtocol == 2, secureContext.channel.state == .unclassified {
+            relayControl.ready, relayControl.peerPresent, initiatesRelayBootstrap,
+            secureContext.owner == routeOwner, secureContext.bootstrapRoute == .relay,
+            secureContext.credentials.minimumProtocol == 2, secureContext.channel.state == .unclassified
+        {
             startBootstrapTimer()
         }
     }
 
     private func startWaitingBootstrapIfPermitted() {
         guard endpoint.relayVersion == 1, let task, task.isReady,
-              secureContext.owner == routeOwner, secureContext.bootstrapRoute == .relay,
-              secureContext.credentials.minimumProtocol == 2, secureContext.channel.state == .unclassified,
-              waitingBootstrapGate?.admit(now: restartClock()) == true else { return }
+            secureContext.owner == routeOwner, secureContext.bootstrapRoute == .relay,
+            secureContext.credentials.minimumProtocol == 2, secureContext.channel.state == .unclassified,
+            waitingBootstrapGate?.admit(now: restartClock()) == true
+        else { return }
         startBootstrapTimer()
     }
 
@@ -1151,19 +1351,22 @@ public actor RelayWebSocketClient {
             let request = try envelope.decodedPayload(as: RelayProductRequestPayload.self).request
             let context = secureContext
             let lease = context.compatibilityLeaseID
-            let value = try CallWireRequest.make(request, requestID: id, leaseID: lease,
+            let value = try CallWireRequest.make(
+                request, requestID: id, leaseID: lease,
                 capabilities: Set(context.channel.negotiatedCapabilities))
             let bytes = try V2JSON.encode(value)
-            try await context.paths.send(bytes, kind: .productRequest, progress: { carrier, completed in
-                let path: RelayProductSendProgress.Path
-                switch carrier.kind {
-                case .usb: path = .usb
-                case .lan, .wirelessADB: path = .localNetwork
-                case .relayDirect: path = .native
-                case .relayWSS: path = .webSocket
-                }
-                progress?(.init(completed ? .writeCompleted : .writeStarted, path: path))
-            })
+            try await context.paths.send(
+                bytes, kind: .productRequest,
+                progress: { carrier, completed in
+                    let path: RelayProductSendProgress.Path
+                    switch carrier.kind {
+                    case .usb: path = .usb
+                    case .lan, .wirelessADB: path = .localNetwork
+                    case .relayDirect: path = .native
+                    case .relayWSS: path = .webSocket
+                    }
+                    progress?(.init(completed ? .writeCompleted : .writeStarted, path: path))
+                })
             return id
         } else if kind == .macControlReply {
             try await secureContext.paths.send(JSONEncoder().encode(envelope), kind: .macControlReply)
@@ -1173,7 +1376,8 @@ public actor RelayWebSocketClient {
         let plaintext = try JSONEncoder().encode(envelope)
         guard plaintext.count + 56 <= Self.maximumFrameBytes else { throw RelayWebSocketError.frameTooLarge }
         while self.task === task, !task.isClosed,
-              !task.isReady || endpoint.relayVersion == 2 && !relayControl.ready {
+            !task.isReady || endpoint.relayVersion == 2 && !relayControl.ready
+        {
             let revision = peerChanges.revision(1)
             try await peerChanges.waitForChange(lane: 1, after: revision)
         }
@@ -1204,7 +1408,8 @@ public actor RelayWebSocketClient {
                 do {
                     while !Task.isCancelled {
                         let message = try await self.readMessage()
-                        self.messages.offer(message, lane: message.record.map { RelayTrafficLane($0.kind) } ?? .inputControl)
+                        self.messages.offer(
+                            message, lane: message.record.map { RelayTrafficLane($0.kind) } ?? .inputControl)
                     }
                 } catch { self.messages.finish(error) }
             }
@@ -1220,69 +1425,93 @@ public actor RelayWebSocketClient {
             var nativeLane: Int32 = -1
             if let bootstrap = restartBootstrap, endpoint.relayVersion == 1 || relayControl.ready {
                 restartBootstrap = nil
-                let seed = try bootstrap.take(configuration: configuration, context: secureContext, routeOwner: routeOwner)
-                frame = seed.0; previousSessionIDs = seed.1; previousHelloNonces = seed.2
+                let seed = try bootstrap.take(
+                    configuration: configuration, context: secureContext, routeOwner: routeOwner)
+                frame = seed.0
+                previousSessionIDs = seed.1
+                previousHelloNonces = seed.2
                 origin = .webSocket
-            } else { switch try await inbox.next() {
-            case .relayControl(let data):
-                let result = try relayControl.receive(data)
-                if relayControl.ready { signallingRecoveryDelay = 0.5 }
-                connectCarriers()
-                peerChanges.signal(1)
-                if let response = result.response, let socket = task {
-                    try await sendSocket(response, text: true, over: socket)
-                }
-                if relayControl.ready, relayControl.peerPresent, initiatesRelayBootstrap,
-                   secureContext.owner == routeOwner, secureContext.bootstrapRoute == .relay,
-                   secureContext.credentials.minimumProtocol == 2, secureContext.channel.state == .unclassified {
-                    startBootstrapTimer()
-                }
-                if result.presenceChanged { return RelayReceivedMessage(peerPresent: relayControl.peerPresent) }
-                continue
-            case .webSocket(let data):
-                guard endpoint.relayVersion == 1 || relayControl.ready else { throw V2Error.handshakeRequired }
-                if firstC2FrameAt == nil {
-                    firstC2FrameAt = V2MonotonicClock.now()
-                    setupEvent("relay.c2FirstFrame")
-                }
-                frame = data; origin = .webSocket
-            case .native(let event):
-                guard event.session == peerSession, peer != nil, peerExpiry.permitsReady(event.session) else { continue }
-                if event.kind != 5 {
-                    try await lanes.enqueue(.inputControl) { [weak self] in
-                        guard let self else { return }
-                        do { try await self.handleNative(event) }
-                        catch { await self.peerOperationFailed(error, epoch: event.session) }
+            } else {
+                switch try await inbox.next() {
+                case .relayControl(let data):
+                    let result = try relayControl.receive(data)
+                    if relayControl.ready { signallingRecoveryDelay = 0.5 }
+                    connectCarriers()
+                    peerChanges.signal(1)
+                    if let response = result.response, let socket = task {
+                        try await sendSocket(response, text: true, over: socket)
                     }
+                    if relayControl.ready, relayControl.peerPresent, initiatesRelayBootstrap,
+                        secureContext.owner == routeOwner, secureContext.bootstrapRoute == .relay,
+                        secureContext.credentials.minimumProtocol == 2, secureContext.channel.state == .unclassified
+                    {
+                        startBootstrapTimer()
+                    }
+                    if result.presenceChanged { return RelayReceivedMessage(peerPresent: relayControl.peerPresent) }
                     continue
+                case .webSocket(let data):
+                    guard endpoint.relayVersion == 1 || relayControl.ready else { throw V2Error.handshakeRequired }
+                    if firstC2FrameAt == nil {
+                        firstC2FrameAt = V2MonotonicClock.now()
+                        setupEvent("relay.c2FirstFrame")
+                    }
+                    frame = data
+                    origin = .webSocket
+                case .native(let event):
+                    guard event.session == peerSession, peer != nil, peerExpiry.permitsReady(event.session) else {
+                        continue
+                    }
+                    if event.kind != 5 {
+                        try await lanes.enqueue(.inputControl) { [weak self] in
+                            guard let self else { return }
+                            do { try await self.handleNative(event) } catch {
+                                await self.peerOperationFailed(error, epoch: event.session)
+                            }
+                        }
+                        continue
+                    }
+                    frame = event.bytes
+                    origin = .native
+                    nativeAssociation = event.association
+                    nativeLane = event.lane
+                case .googleControl(let generation, let data):
+                    guard googleControl?.generation == generation else { continue }
+                    frame = data
+                    origin = .googleControl(generation)
+                case .controlSocket(let generation, let data):
+                    guard let socket = controlSocket, generation == controlProbe else { continue }
+                    frame = data
+                    origin = .controlSocket
+                    sourceControlSocket = socket
                 }
-                frame = event.bytes; origin = .native; nativeAssociation = event.association; nativeLane = event.lane
-            case .googleControl(let generation, let data):
-                guard googleControl?.generation == generation else { continue }
-                frame = data; origin = .googleControl(generation)
-            case .controlSocket(let generation, let data):
-                guard let socket = controlSocket, generation == controlProbe else { continue }
-                frame = data; origin = .controlSocket; sourceControlSocket = socket
-            } }
-            let ownProactiveBootstrap = endpoint.relayVersion == 1
+            }
+            let ownProactiveBootstrap =
+                endpoint.relayVersion == 1
                 && secureContext.owner == routeOwner && secureContext.bootstrapRoute == .relay
                 && secureContext.channel.initiatedRelayBootstrap
             var failureStage: Int64 = 1
             var handshakeFailure: RelayHandshakeFailureDiagnostic?
-            let recordKind: Int64 = frame.starts(with: [65, 82, 86, 50]) && frame.count >= 8
+            let recordKind: Int64 =
+                frame.starts(with: [65, 82, 86, 50]) && frame.count >= 8
                 ? Int64(frame[frame.startIndex + 7]) : 0
             do {
                 guard frame.count <= Self.maximumFrameBytes else { throw RelayWebSocketError.frameTooLarge }
-                if origin == .webSocket, RelayLegacyBootstrap.discardsOrphanedRecord(frame,
-                    relayVersion: endpoint.relayVersion, state: secureContext.channel.state) {
+                if origin == .webSocket,
+                    RelayLegacyBootstrap.discardsOrphanedRecord(
+                        frame,
+                        relayVersion: endpoint.relayVersion, state: secureContext.channel.state)
+                {
                     startWaitingBootstrapIfPermitted()
                     continue
                 }
                 if origin == .webSocket, secureContext.channel.discardsPreviousRelayRecord(frame) { continue }
                 if origin == .webSocket, let deadline = peerConfirmationDeadline,
-                   restartClock() < deadline, secureContext.ready, frame.count >= 56,
-                   frame.starts(with: [65, 82, 86, 50, 2]),
-                   secureContext.channel.authenticatedSessionID != V2Bytes.hex(Data(frame.dropFirst(8).prefix(16))) { continue }
+                    restartClock() < deadline, secureContext.ready, frame.count >= 56,
+                    frame.starts(with: [65, 82, 86, 50, 2]),
+                    secureContext.channel.authenticatedSessionID != V2Bytes.hex(Data(frame.dropFirst(8).prefix(16)))
+                {
+                    continue
+                }
                 if origin != .webSocket, !secureContext.ready, secureContext.channel.state != .legacyLimited {
                     throw V2Error.handshakeRequired
                 }
@@ -1292,33 +1521,48 @@ public actor RelayWebSocketClient {
                 if origin == .webSocket, (ownsRelay || wasReady), frame.starts(with: [65, 82, 72, 50]) {
                     if wasReady { failureStage = 2 }
                     if !wasReady, !previousSessionIDs.isEmpty,
-                       let finished = try? V2JSON.decode(V2Finished.self, from: V2HandshakeFrame.payload(frame)),
-                       finished.role == .phone,
-                       let id = try? V2Bytes.unhex(finished.sessionID), previousSessionIDs.contains(id) { continue }
+                        let finished = try? V2JSON.decode(V2Finished.self, from: V2HandshakeFrame.payload(frame)),
+                        finished.role == .phone,
+                        let id = try? V2Bytes.unhex(finished.sessionID), previousSessionIDs.contains(id)
+                    {
+                        continue
+                    }
                     if !wasReady, let retired = activeRetiredBootstrap(),
-                       let finished = try? V2JSON.decode(V2Finished.self, from: V2HandshakeFrame.payload(frame)),
-                       retired.provesRetiredFinished(finished, observed: bootstrapPhoneHellos,
-                           pairingID: secureContext.credentials.pairingID, psk: secureContext.credentials.psk) {
+                        let finished = try? V2JSON.decode(V2Finished.self, from: V2HandshakeFrame.payload(frame)),
+                        retired.provesRetiredFinished(
+                            finished, observed: bootstrapPhoneHellos,
+                            pairingID: secureContext.credentials.pairingID, psk: secureContext.credentials.psk)
+                    {
                         retiredFinishedDiscards += 1
                         continue
                     }
                     if let hello = try? V2JSON.decode(V2Hello.self, from: V2HandshakeFrame.payload(frame)),
-                       hello.role == .phone, hello.pairingID == secureContext.credentials.pairingID {
+                        hello.role == .phone, hello.pairingID == secureContext.credentials.pairingID
+                    {
                         if previousHelloNonces.contains(hello.nonce)
-                            || secureContext.channel.authenticatedPeerHello?.nonce == hello.nonce { continue }
+                            || secureContext.channel.authenticatedPeerHello?.nonce == hello.nonce
+                        {
+                            continue
+                        }
                         if !wasReady { pendingPhoneHello = hello }
                         if wasReady {
                             guard hello.versions.min <= 2, hello.versions.max >= 2,
-                                  hello.capabilities.contains(V2Capabilities.secure) else { throw V2Error.invalid }
+                                hello.capabilities.contains(V2Capabilities.secure)
+                            else { throw V2Error.invalid }
                             var previous = previousHelloNonces
-                            if let nonce = secureContext.channel.authenticatedPeerHello?.nonce { previous.insert(nonce) }
+                            if let nonce = secureContext.channel.authenticatedPeerHello?.nonce {
+                                previous.insert(nonce)
+                            }
                             if secureContext.owner == routeOwner, secureContext.bootstrapRoute == .relay {
                                 peerDemanded = false
                                 try? await retirePeer()
                             }
                             secureContext.paths.requireHandshake(on: .relayWSS)
-                            guard secureContext.paths.takeRequiredHandshake(on: .relayWSS) else { throw V2Error.handshakeRequired }
-                            throw try RelayPeerRestartBootstrap(hello: frame, configuration: configuration,
+                            guard secureContext.paths.takeRequiredHandshake(on: .relayWSS) else {
+                                throw V2Error.handshakeRequired
+                            }
+                            throw try RelayPeerRestartBootstrap(
+                                hello: frame, configuration: configuration,
                                 context: secureContext, previousNonces: previous, now: restartClock)
                         }
                     }
@@ -1326,15 +1570,21 @@ public actor RelayWebSocketClient {
                 if !wasReady, frame.count >= 56, frame.starts(with: [65, 82, 86, 50, 2]) {
                     let id = Data(frame.dropFirst(8).prefix(16))
                     if previousSessionIDs.contains(id) { continue }
-                    if origin == .webSocket, retiredBootstrapSessionIDs.contains(id), activeRetiredBootstrap() != nil { continue }
+                    if origin == .webSocket, retiredBootstrapSessionIDs.contains(id), activeRetiredBootstrap() != nil {
+                        continue
+                    }
                 }
                 let received = try secureContext.channel.receive(frame, failureDiagnostic: &handshakeFailure)
                 if received.discarded { continue }
                 if origin == .controlSocket {
-                    guard let record = received.record, Self.controlSocketKinds.contains(record.kind) else { throw V2Error.invalid }
+                    guard let record = received.record, Self.controlSocketKinds.contains(record.kind) else {
+                        throw V2Error.invalid
+                    }
                     controlLastReceived = restartClock()
                 }
-                if let record = received.record, Self.splitControlKinds.contains(record.kind) { controlUsedAt = restartClock() }
+                if let record = received.record, Self.splitControlKinds.contains(record.kind) {
+                    controlUsedAt = restartClock()
+                }
                 if received.record?.kind == .close {
                     messages.offer(RelayReceivedMessage(record: received.record), lane: .inputControl)
                     secureContext.close()
@@ -1342,8 +1592,9 @@ public actor RelayWebSocketClient {
                     return RelayReceivedMessage(record: received.record)
                 }
                 if let hello = pendingPhoneHello,
-                   bootstrapPhoneHellos.count < RelayRetiredBootstrapHello.maximumPhoneHellos,
-                   !bootstrapPhoneHellos.contains(where: { $0.nonce == hello.nonce }) {
+                    bootstrapPhoneHellos.count < RelayRetiredBootstrapHello.maximumPhoneHellos,
+                    !bootstrapPhoneHellos.contains(where: { $0.nonce == hello.nonce })
+                {
                     bootstrapPhoneHellos.append(hello)
                 }
                 if nativeAssociation == 2 {
@@ -1373,20 +1624,30 @@ public actor RelayWebSocketClient {
                             guard let self else { return }
                             do {
                                 for frame in received.outbound {
-                                    try await controlWriter.write(.inputControl) { try await self.sendControlFrame(frame, over: socket) }
+                                    try await controlWriter.write(.inputControl) {
+                                        try await self.sendControlFrame(frame, over: socket)
+                                    }
                                 }
                             } catch { await self.controlFailed(socket) }
                         }
                     } else {
-                        let epoch = peerSession, socket = task
+                        let epoch = peerSession
+                        let socket = task
                         receiveResponseWrites += 1
                         do {
                             try await lanes.enqueue(.inputControl) { [weak self] in
-                                await self?.flushResponses(received.outbound, origin: origin, epoch: epoch, socket: socket)
+                                await self?.flushResponses(
+                                    received.outbound, origin: origin, epoch: epoch, socket: socket)
                             }
-                        } catch { receiveResponseWrites -= 1; throw error }
+                        } catch {
+                            receiveResponseWrites -= 1
+                            throw error
+                        }
                     }
-                } else if receiveResponseWrites == 0 { try secureContext.didFlushBootstrap(); connectCarriers() }
+                } else if receiveResponseWrites == 0 {
+                    try secureContext.didFlushBootstrap()
+                    connectCarriers()
+                }
                 if received.record != nil || received.legacyEnvelope != nil || received.tunnelRecord != nil {
                     peerConfirmationDeadline = nil
                     connectCarriers()
@@ -1396,14 +1657,19 @@ public actor RelayWebSocketClient {
                 }
                 if !wasReady, secureContext.ready {
                     secureContext.receivedTraffic(route: origin == .native ? nativeCarrierID : routeOwner)
-                    setupEvent("relay.c2Authenticated", fields: firstC2FrameAt.map {
-                        ["firstFrameToC2Ms": "\((V2MonotonicClock.now() - $0) * 1_000)"]
-                    } ?? [:])
+                    setupEvent(
+                        "relay.c2Authenticated",
+                        fields: firstC2FrameAt.map {
+                            ["firstFrameToC2Ms": "\((V2MonotonicClock.now() - $0) * 1_000)"]
+                        } ?? [:])
                     previousSessionIDs.removeAll()
                     clearBootstrapEvidence()
-                    bootstrapTimer?.cancel(); bootstrapTimer = nil
+                    bootstrapTimer?.cancel()
+                    bootstrapTimer = nil
                     establishmentDelivered = true
-                    if secureContext.permitsApplicationTraffic, secureContext.channel.negotiatedCapabilities.contains("helperGatewayV2") {
+                    if secureContext.permitsApplicationTraffic,
+                        secureContext.channel.negotiatedCapabilities.contains("helperGatewayV2")
+                    {
                         peerAuthorized = true
                         Task { await self.enablePeerTransport() }
                     }
@@ -1414,7 +1680,8 @@ public actor RelayWebSocketClient {
                 if let pong = received.record?.message as? V2Pong {
                     controlPong(pong.sequence, origin: origin)
                     if directProbe != nil, pong.sequence == String(directProbeSequence),
-                       origin == .webSocket, task?.isReady == true {
+                        origin == .webSocket, task?.isReady == true
+                    {
                         directProbePongReceived = true
                         peerChanges.signal(0)
                     }
@@ -1431,19 +1698,28 @@ public actor RelayWebSocketClient {
                     if record.kind == .snapshot || record.kind == .event {
                         return RelayReceivedMessage(record: record, established: attachedEstablishment)
                     }
-                    let association = nativeAssociation, lane = nativeLane, peerEpoch = peerSession
+                    let association = nativeAssociation
+                    let lane = nativeLane
+                    let peerEpoch = peerSession
                     if record.kind == .screenData {
-                        try await handleRecord(record, origin: origin, nativeAssociation: association,
-                                               nativeLane: lane, established: attachedEstablishment)
+                        try await handleRecord(
+                            record, origin: origin, nativeAssociation: association,
+                            nativeLane: lane, established: attachedEstablishment)
                         continue
                     }
-                    try await secureContext.lanes.enqueue(RelayTrafficLane(record.kind), bytes: record.plaintext.count) { [weak self] in
+                    try await secureContext.lanes.enqueue(RelayTrafficLane(record.kind), bytes: record.plaintext.count)
+                    { [weak self] in
                         guard let self else { return }
-                        do { try await self.handleRecord(record, origin: origin, nativeAssociation: association,
-                                                        nativeLane: lane, established: attachedEstablishment) }
-                        catch {
-                            if record.kind == .peerSignal { await self.peerOperationFailed(error, epoch: peerEpoch) }
-                            else { self.messages.finish(error) }
+                        do {
+                            try await self.handleRecord(
+                                record, origin: origin, nativeAssociation: association,
+                                nativeLane: lane, established: attachedEstablishment)
+                        } catch {
+                            if record.kind == .peerSignal {
+                                await self.peerOperationFailed(error, epoch: peerEpoch)
+                            } else {
+                                self.messages.finish(error)
+                            }
                         }
                     }
                     continue
@@ -1451,8 +1727,10 @@ public actor RelayWebSocketClient {
                 let decoded: RelayEnvelope?
                 failureStage = 6
                 if let tunnel = received.tunnelRecord {
-                    decoded = try RelayTunnelWire.decode(RelayTunnelWire.encodeRecord(tunnel))
-                } else { decoded = received.legacyEnvelope }
+                    decoded = try RelayTunnelWire.envelope(for: tunnel)
+                } else {
+                    decoded = received.legacyEnvelope
+                }
                 guard let envelope = decoded else { continue }
                 if origin == .native { peerUsed = true }
                 if origin != .webSocket && envelope.kind == .helloAcknowledged {
@@ -1463,18 +1741,21 @@ public actor RelayWebSocketClient {
                     let peerEpoch = peerSession
                     try await lanes.enqueue(.inputControl) { [weak self] in
                         guard let self else { return }
-                        do { try await self.handleSignal(envelope) }
-                        catch { await self.peerOperationFailed(error, epoch: peerEpoch) }
+                        do { try await self.handleSignal(envelope) } catch {
+                            await self.peerOperationFailed(error, epoch: peerEpoch)
+                        }
                     }
                     continue
                 }
                 if case .googleControl = origin {
                     guard RelayGoogleControlContract.permits(envelope.kind),
-                          let id = Self.tunnelID(envelope), tunnelRoutes[id] == origin else {
+                        let id = Self.tunnelID(envelope), tunnelRoutes[id] == origin
+                    else {
                         throw RelayWebSocketError.invalidEnvelope
                     }
-                }
-                if let id = Self.tunnelID(envelope), case .googleControl = tunnelRoutes[id], tunnelRoutes[id] != origin {
+                } else if !tunnelRoutes.isEmpty, let id = Self.tunnelID(envelope),
+                    case .googleControl = tunnelRoutes[id], tunnelRoutes[id] != origin
+                {
                     throw RelayWebSocketError.invalidEnvelope
                 }
                 return RelayReceivedMessage(envelope: envelope)
@@ -1482,7 +1763,8 @@ public actor RelayWebSocketClient {
                 throw error
             } catch {
                 if secureContext.ready, error as? V2Error == .replay { continue }
-                recordReceiveFailure(error, frame: frame, stage: failureStage, recordKind: recordKind,
+                recordReceiveFailure(
+                    error, frame: frame, stage: failureStage, recordKind: recordKind,
                     handshakeFailure: handshakeFailure)
                 if ownProactiveBootstrap, error as? V2Error == .handshakeTimeout {
                     retire(.proactiveHelloDeadline)
@@ -1490,8 +1772,10 @@ public actor RelayWebSocketClient {
                 }
                 if let superseded = error as? RelayPeerCandidateSuperseded {
                     guard origin == .webSocket, secureContext.owner == routeOwner,
-                          secureContext.bootstrapRoute == .relay else { throw V2Error.invalid }
-                    throw try RelayPeerRestartBootstrap(superseded: superseded, configuration: configuration,
+                        secureContext.bootstrapRoute == .relay
+                    else { throw V2Error.invalid }
+                    throw try RelayPeerRestartBootstrap(
+                        superseded: superseded, configuration: configuration,
                         context: secureContext, routeOwner: routeOwner, previousSessionIDs: previousSessionIDs,
                         previousNonces: previousHelloNonces, now: restartClock)
                 }
@@ -1499,12 +1783,14 @@ public actor RelayWebSocketClient {
                     receiveFailureCode = 9_200_000 + failureStage * 1_000 + recordKind
                 }
                 if let socket = sourceControlSocket, failureStage <= 2, error as? V2Error != .authentication,
-                   error as? V2Error != .downgradeRefused {
+                    error as? V2Error != .downgradeRefused
+                {
                     controlFailed(socket)
                     continue
                 }
                 if case .googleControl(let generation) = origin,
-                   let transport = googleControl, transport.generation == generation {
+                    let transport = googleControl, transport.generation == generation
+                {
                     try await lanes.enqueue(.screenAudio) { await transport.fail() }
                     continue
                 }
@@ -1513,8 +1799,10 @@ public actor RelayWebSocketClient {
         }
         throw RelayWebSocketError.notConnected
     }
-    private func flushResponses(_ frames: [Data], origin: FrameOrigin, epoch: String,
-                                socket: (any RelayWebSocketTransport)?) async {
+    private func flushResponses(
+        _ frames: [Data], origin: FrameOrigin, epoch: String,
+        socket: (any RelayWebSocketTransport)?
+    ) async {
         var counted = true
         defer { if counted { receiveResponseWrites -= 1 } }
         do {
@@ -1524,22 +1812,29 @@ public actor RelayWebSocketClient {
                     try await sendPeer(frame, lane: 0)
                 } else {
                     guard let socket, task === socket else { return }
-                    try await sendSocket(frame, over: socket); relayControl.sent()
+                    try await sendSocket(frame, over: socket)
+                    relayControl.sent()
                 }
             }
             receiveResponseWrites -= 1
             counted = false
             if receiveResponseWrites == 0 {
-                try secureContext.didFlushBootstrap(); connectCarriers()
+                try secureContext.didFlushBootstrap()
+                connectCarriers()
                 if secureContext.ready, !establishmentDelivered {
                     secureContext.receivedTraffic(route: origin == .native ? nativeCarrierID : routeOwner)
-                    setupEvent("relay.c2Authenticated", fields: firstC2FrameAt.map {
-                        ["firstFrameToC2Ms": "\((V2MonotonicClock.now() - $0) * 1_000)"]
-                    } ?? [:])
+                    setupEvent(
+                        "relay.c2Authenticated",
+                        fields: firstC2FrameAt.map {
+                            ["firstFrameToC2Ms": "\((V2MonotonicClock.now() - $0) * 1_000)"]
+                        } ?? [:])
                     establishmentDelivered = true
                     clearBootstrapEvidence()
-                    bootstrapTimer?.cancel(); bootstrapTimer = nil
-                    if secureContext.permitsApplicationTraffic, secureContext.channel.negotiatedCapabilities.contains("helperGatewayV2") {
+                    bootstrapTimer?.cancel()
+                    bootstrapTimer = nil
+                    if secureContext.permitsApplicationTraffic,
+                        secureContext.channel.negotiatedCapabilities.contains("helperGatewayV2")
+                    {
                         peerAuthorized = true
                         Task { await self.enablePeerTransport() }
                     }
@@ -1547,37 +1842,55 @@ public actor RelayWebSocketClient {
                 }
             }
         } catch {
-            if origin == .native, secureContext.ready { await peerOperationFailed(error, epoch: epoch) }
-            else if origin == .webSocket, secureContext.ready, let socket, task === socket {
-                socket.close(); signallingFailed(socket, error: error)
-            } else { messages.finish(error) }
+            if origin == .native, secureContext.ready {
+                await peerOperationFailed(error, epoch: epoch)
+            } else if origin == .webSocket, secureContext.ready, let socket, task === socket {
+                socket.close()
+                signallingFailed(socket, error: error)
+            } else {
+                messages.finish(error)
+            }
         }
     }
     private func peerOperationFailed(_ error: Error, epoch: String) async {
         guard epoch == peerSession else { return }
         if error as? V2Error == .authentication || error as? V2Error == .downgradeRefused {
             messages.finish(error)
-        } else { try? await retirePeer() }
+        } else {
+            try? await retirePeer()
+        }
     }
-    private func handleRecord(_ record: V2OpenedRecord, origin: FrameOrigin,
-                              nativeAssociation: Int32, nativeLane: Int32, established: Bool) async throws {
+    private func handleRecord(
+        _ record: V2OpenedRecord, origin: FrameOrigin,
+        nativeAssociation: Int32, nativeLane: Int32, established: Bool
+    ) async throws {
         var delivered = false
         defer {
-            if established && !delivered { messages.offer(RelayReceivedMessage(established: true), lane: .inputControl) }
+            if established && !delivered {
+                messages.offer(RelayReceivedMessage(established: true), lane: .inputControl)
+            }
         }
         do {
             if let failure = record.message as? V2Failure,
-               secureContext.receiveFailure(failure, receivedAt: V2MonotonicClock.now()) { return }
+                secureContext.receiveFailure(failure, receivedAt: V2MonotonicClock.now())
+            {
+                return
+            }
             if let reply = record.message as? V2ProductReply,
-               secureContext.receiveReply(reply, receivedAt: V2MonotonicClock.now()) { return }
+                secureContext.receiveReply(reply, receivedAt: V2MonotonicClock.now())
+            {
+                return
+            }
             if try secureContext.bulk.receive(record, route: origin == .native ? nativeRouteID : relayRouteID) {
                 return
             }
             if record.kind == .screenControl || record.kind == .screenData,
-               let reverse = reverseScreenRoute(direct: origin == .native),
-               try await ReverseScreenHost.receive(record, peerID: reverse.peerID, sessionID: reverse.sessionID,
-                route: reverse.routeID, capabilities: Set(secureContext.channel.negotiatedCapabilities),
-                live: reverse.live, send: reverse.send) {
+                let reverse = reverseScreenRoute(direct: origin == .native),
+                try await ReverseScreenHost.receive(
+                    record, peerID: reverse.peerID, sessionID: reverse.sessionID,
+                    route: reverse.routeID, capabilities: Set(secureContext.channel.negotiatedCapabilities),
+                    live: reverse.live, send: reverse.send)
+            {
                 return
             }
             if try secureContext.gateway.receive(record, route: origin == .native ? nativeRouteID : relayRouteID) {
@@ -1585,14 +1898,20 @@ public actor RelayWebSocketClient {
                 return
             }
             if record.kind == .screenSignal {
-                guard origin == .webSocket || origin == .controlSocket || origin == .native else { throw V2Error.invalid }
+                guard origin == .webSocket || origin == .controlSocket || origin == .native else {
+                    throw V2Error.invalid
+                }
                 let envelope = try RealtimeScreenSignal.envelope(record.plaintext, sender: .phone)
                 let signal = try envelope.decodedPayload(as: GoogleScreenMediaSignal.self)
                 guard let id = signal.resourceID else { throw V2Error.invalid }
-                guard try secureContext.gateway.acceptsRealtimeSignal(resourceID: id,
-                    route: origin == .native ? nativeRouteID : relayRouteID) else { return }
+                guard
+                    try secureContext.gateway.acceptsRealtimeSignal(
+                        resourceID: id,
+                        route: origin == .native ? nativeRouteID : relayRouteID)
+                else { return }
                 delivered = true
-                messages.offer(RelayReceivedMessage(envelope: envelope, established: established), lane: .inputControl); return
+                messages.offer(RelayReceivedMessage(envelope: envelope, established: established), lane: .inputControl)
+                return
             }
         } catch { return }
         if record.kind == .peerSignal {
@@ -1600,8 +1919,10 @@ public actor RelayWebSocketClient {
             if origin != .webSocket {
                 let signal = try envelope.decodedPayload(as: [String: String].self)
                 guard origin == .native, envelope.kind == .peerSignal,
-                      RelayNativeReadySignal.permits(type: signal["type"], lane: nativeLane,
-                        association: nativeAssociation, negotiated: nativeReadyNegotiated) else { throw V2Error.invalid }
+                    RelayNativeReadySignal.permits(
+                        type: signal["type"], lane: nativeLane,
+                        association: nativeAssociation, negotiated: nativeReadyNegotiated)
+                else { throw V2Error.invalid }
             }
             try await handleSignal(envelope)
             return
@@ -1610,38 +1931,50 @@ public actor RelayWebSocketClient {
             return
         }
         delivered = true
-        messages.offer(RelayReceivedMessage(record: record, established: established), lane: RelayTrafficLane(record.kind))
+        messages.offer(
+            RelayReceivedMessage(record: record, established: established), lane: RelayTrafficLane(record.kind))
     }
-    private func recordReceiveFailure(_ error: Error, frame: Data, stage: Int64, recordKind: Int64,
-                                      handshakeFailure: RelayHandshakeFailureDiagnostic?) {
+    private func recordReceiveFailure(
+        _ error: Error, frame: Data, stage: Int64, recordKind: Int64,
+        handshakeFailure: RelayHandshakeFailureDiagnostic?
+    ) {
         let handshake = frame.starts(with: [65, 82, 72, 50])
         var subtype = "none"
         if handshake {
             let payload = try? V2HandshakeFrame.payload(frame)
-            subtype = payload.flatMap { try? V2JSON.decode(V2Hello.self, from: $0) } != nil ? "hello"
+            subtype =
+                payload.flatMap { try? V2JSON.decode(V2Hello.self, from: $0) } != nil
+                ? "hello"
                 : payload.flatMap { try? V2JSON.decode(V2Finished.self, from: $0) } != nil ? "finished" : "other"
         }
-        receiveFailureFields = ["receiveFailureStage": "\(stage)", "receiveRecordKind": "\(recordKind)",
+        receiveFailureFields = [
+            "receiveFailureStage": "\(stage)", "receiveRecordKind": "\(recordKind)",
             "receiveHandshake": subtype, "receiveFailureClass": ConnectionFailure.classify(error).rawValue,
-            "receiveRestartSeed": "\(error is RelayPeerCandidateSuperseded || error is RelayPeerRestartBootstrap)"]
+            "receiveRestartSeed": "\(error is RelayPeerCandidateSuperseded || error is RelayPeerRestartBootstrap)",
+        ]
         if let handshakeFailure { receiveFailureFields.merge(handshakeFailure.fields) { _, value in value } }
     }
     private func activeRetiredBootstrap() -> RelayRetiredBootstrapEvidence? {
         guard let retired = retiredBootstrap else { return nil }
         if retired.isFresh(restartClock()) { return retired }
-        retiredBootstrap = nil; retiredBootstrapSessionIDs.removeAll()
+        retiredBootstrap = nil
+        retiredBootstrapSessionIDs.removeAll()
         return nil
     }
     private func clearBootstrapEvidence() {
-        writtenRelayHello = nil; bootstrapPhoneHellos.removeAll()
-        retiredBootstrap = nil; retiredBootstrapSessionIDs.removeAll()
+        writtenRelayHello = nil
+        bootstrapPhoneHellos.removeAll()
+        retiredBootstrap = nil
+        retiredBootstrapSessionIDs.removeAll()
     }
 
     private func sendSocket(_ frame: Data, text: Bool = false, over socket: any RelayWebSocketTransport) async throws {
         try await sendSocket(lane: .frame(frame), text: text, over: socket, makeFrame: { frame })
     }
-    private func sendSocket(lane: RelayTrafficLane, text: Bool = false, over socket: any RelayWebSocketTransport,
-                            makeFrame: @escaping @Sendable () throws -> Data) async throws {
+    private func sendSocket(
+        lane: RelayTrafficLane, text: Bool = false, over socket: any RelayWebSocketTransport,
+        makeFrame: @escaping @Sendable () throws -> Data
+    ) async throws {
         try await socketWriter.write(lane) {
             try await socket.send(makeFrame(), text: text)
         }
@@ -1649,9 +1982,11 @@ public actor RelayWebSocketClient {
     private func sendPeer(_ frame: Data, lane: Int32, live: @escaping @Sendable () -> Bool = { true }) async throws {
         try await sendPeer(lane: lane, priority: .frame(frame), live: live, makeFrame: { frame })
     }
-    private func sendPeer(lane: Int32, priority: RelayTrafficLane,
-                          live: @escaping @Sendable () -> Bool = { true },
-                          makeFrame: @escaping @Sendable () throws -> Data) async throws {
+    private func sendPeer(
+        lane: Int32, priority: RelayTrafficLane,
+        live: @escaping @Sendable () -> Bool = { true },
+        makeFrame: @escaping @Sendable () throws -> Data
+    ) async throws {
         let epoch = peerSession
         guard let exactPeer = peer else { throw RelayWebSocketError.peerUnavailable }
         try Task.checkCancellation()
@@ -1665,16 +2000,21 @@ public actor RelayWebSocketClient {
                 try Task.checkCancellation()
                 let revision = exactPeer.writable.revision(lane)
                 let attempt = try await nativeWriter.write(priority) {
-                    try await self.writePeer(makeFrame: makeFrame, peer: exactPeer, epoch: epoch, lane: lane, live: live)
+                    try await self.writePeer(
+                        makeFrame: makeFrame, peer: exactPeer, epoch: epoch, lane: lane, live: live)
                 }
                 let result = attempt.0
                 frameBytes = attempt.1
                 lastResult = result
-                if result == 0 { peerUsed = true; await turns.release(0); return }
+                if result == 0 {
+                    peerUsed = true
+                    await turns.release(0)
+                    return
+                }
                 guard result == -3 else { break }
-                do { try await exactPeer.writable.waitForChange(lane: lane, after: revision) }
-                catch is CancellationError { throw CancellationError() }
-                catch { break }
+                do {
+                    try await exactPeer.writable.waitForChange(lane: lane, after: revision)
+                } catch is CancellationError { throw CancellationError() } catch { break }
             }
             guard live(), peer === exactPeer, epoch == peerSession else { throw GatewayError.closed }
             let buffered = exactPeer.bufferedAmount(lane: lane)
@@ -1699,26 +2039,36 @@ public actor RelayWebSocketClient {
     private var nativeReadyNegotiated: Bool {
         secureContext.channel.negotiatedCapabilities.contains(RelayNativeReadySignal.capability)
     }
-    private func writePeer(makeFrame: @Sendable () throws -> Data, peer exactPeer: any RelayPeerTransport, epoch: String, lane: Int32,
-                           live: @Sendable () -> Bool) throws -> (Int32, Int) {
+    private func writePeer(
+        makeFrame: @Sendable () throws -> Data, peer exactPeer: any RelayPeerTransport, epoch: String, lane: Int32,
+        live: @Sendable () -> Bool
+    ) throws -> (Int32, Int) {
         guard live(), peer === exactPeer, peerSession == epoch else { throw GatewayError.closed }
         let frame = try makeFrame()
         return (exactPeer.send(frame, lane: lane), frame.count)
     }
-    private func signal(_ type: String, first: String = "", second: String = "", association: Int32? = nil) async throws {
-        var payload = ["format": Self.peerTransportFormat,
-            "session": peerSession, "type": type, "first": first, "second": second]
+    private func signal(_ type: String, first: String = "", second: String = "", association: Int32? = nil) async throws
+    {
+        var payload = [
+            "format": Self.peerTransportFormat,
+            "session": peerSession, "type": type, "first": first, "second": second,
+        ]
         if peer?.expiring == true { payload["videoExpiryMs"] = "100" }
         if peer?.split == true {
             payload["association"] = (association ?? 1) == 2 ? "video" : "control"
         }
         if type == "ready", nativeReadyNegotiated {
             let envelope = try RelayEnvelope(kind: .peerSignal, payload: payload)
-            let plaintext = try JSONEncoder().encode(envelope), channel = secureContext.channel
-            try await sendPeer(lane: 0, priority: .inputControl, makeFrame: {
-                try channel.seal(plaintext, kind: .peerSignal)
-            })
-        } else { _ = try await send(kind: .peerSignal, payload: payload) }
+            let plaintext = try JSONEncoder().encode(envelope)
+            let channel = secureContext.channel
+            try await sendPeer(
+                lane: 0, priority: .inputControl,
+                makeFrame: {
+                    try channel.seal(plaintext, kind: .peerSignal)
+                })
+        } else {
+            _ = try await send(kind: .peerSignal, payload: payload)
+        }
     }
 
     private func handleNative(_ event: RelayNativeEvent) async throws {
@@ -1746,7 +2096,8 @@ public actor RelayWebSocketClient {
             let previous = peerOpened
             peerOpened |= 1 << Int(event.lane)
             if previous != peerOpened {
-                setupEvent("relay.peerChannelOpened", fields: ["lane": "\(event.lane)", "channelOpenMask": "\(peerOpened)"])
+                setupEvent(
+                    "relay.peerChannelOpened", fields: ["lane": "\(event.lane)", "channelOpenMask": "\(peerOpened)"])
             }
             if peerOpened == 15 && previous != 15 {
                 let exactPeer = peer
@@ -1754,7 +2105,10 @@ public actor RelayWebSocketClient {
                 guard peerSession == epoch, let exactPeer, peer === exactPeer else { return }
                 peerReadyPublication.sent(epoch: epoch, currentEpoch: peerSession)
             }
-            if peerReady { peerTimer?.cancel(); connectCarriers() }
+            if peerReady {
+                peerTimer?.cancel()
+                connectCarriers()
+            }
         case 3:
             lastNativeState = event.value
             setupEvent("relay.peerState", fields: ["stateCode": "\(event.value)"])
@@ -1787,17 +2141,21 @@ public actor RelayWebSocketClient {
             return
         }
         guard let peer else { return }
-        let association = try IndependentTransportAssociation.parse(value["association"], split: peer.split,
+        let association = try IndependentTransportAssociation.parse(
+            value["association"], split: peer.split,
             selected: secureContext.channel.negotiatedCapabilities.contains(IndependentTransportAssociation.capability))
         guard (value["videoExpiryMs"] == "100") == peer.expiring,
-              value["videoExpiryMs"] == nil || value["videoExpiryMs"] == "100" else { throw V2Error.invalid }
+            value["videoExpiryMs"] == nil || value["videoExpiryMs"] == "100"
+        else { throw V2Error.invalid }
         switch value["type"] {
         case "description":
             remoteDescriptionsReceived = min(1_000_000, remoteDescriptionsReceived + 1)
             guard value["second"] == "answer", let first = value["first"], first.utf8.count <= 65_536,
-                  peer.description(first, type: "answer", association: association) == 0 else {
+                peer.description(first, type: "answer", association: association) == 0
+            else {
                 peerFailureDiagnostic = RelayTransportFailureDiagnostic(source: .descriptionRejected)
-                try await retirePeer(); return
+                try await retirePeer()
+                return
             }
             remoteDescriptionAssociations.insert(association)
             setupEvent("relay.peerDescriptionApplied", fields: ["association": "\(association)"])
@@ -1805,14 +2163,16 @@ public actor RelayWebSocketClient {
             for (candidate, mid, candidateAssociation) in candidates where candidateAssociation == association {
                 guard peer.candidate(candidate, mid: mid, association: candidateAssociation) == 0 else {
                     peerFailureDiagnostic = RelayTransportFailureDiagnostic(source: .candidateRejected)
-                    try await retirePeer(); return
+                    try await retirePeer()
+                    return
                 }
             }
             candidates.removeAll { $0.2 == association }
         case "candidate":
             remoteCandidatesReceived = min(1_000_000, remoteCandidatesReceived + 1)
             guard let first = value["first"], let second = value["second"],
-                  first.utf8.count <= 4_096, second.utf8.count <= 64 else { throw RelayWebSocketError.invalidEnvelope }
+                first.utf8.count <= 4_096, second.utf8.count <= 64
+            else { throw RelayWebSocketError.invalidEnvelope }
             remoteCandidateKinds.record(first)
             if remoteCandidatesReceived == 1 { setupEvent("relay.peerFirstCandidateReceived") }
             if remoteDescriptionAssociations.contains(association) {
@@ -1820,14 +2180,22 @@ public actor RelayWebSocketClient {
                     peerFailureDiagnostic = RelayTransportFailureDiagnostic(source: .candidateRejected)
                     try await retirePeer()
                 }
-            } else if candidates.count < 64 { candidates.append((first, second, association)) }
-            else { throw RelayWebSocketError.invalidEnvelope }
+            } else if candidates.count < 64 {
+                candidates.append((first, second, association))
+            } else {
+                throw RelayWebSocketError.invalidEnvelope
+            }
         case "ready":
             guard association != 2 else { throw V2Error.invalid }
             if !remotePeerReady {
-                setupEvent("relay.peerRemoteReady", fields: ["path": nativeReadyNegotiated ? "nativeControl" : "webSocket"])
+                setupEvent(
+                    "relay.peerRemoteReady", fields: ["path": nativeReadyNegotiated ? "nativeControl" : "webSocket"])
             }
-            remotePeerReady = true; if peerReady { peerTimer?.cancel(); connectCarriers() }
+            remotePeerReady = true
+            if peerReady {
+                peerTimer?.cancel()
+                connectCarriers()
+            }
         case "disabled":
             guard association != 2 else { throw V2Error.invalid }
             setupEvent("relay.peerRemoteDisabled")
@@ -1842,13 +2210,17 @@ public actor RelayWebSocketClient {
     private func retirePeer(allowPreflightRetry: Bool = false, immediateRetry: Bool = false) async throws {
         defer { peerChanges.signal(0) }
         nativeCarrierConnected = false
-        nativeAuthenticatedAt = nil; directSelectedAt = nil
+        nativeAuthenticatedAt = nil
+        directSelectedAt = nil
         secureContext.physicalRouteClosed(nativeCarrierID)
         reverseNativeLifetime.close()
         let used = peerUsed
         if retiredPeerConnectivity.isEmpty { capturePeerConnectivity("retirement") }
         peerReadyPublication.reset()
-        peer?.close(); peer = nil; nativeTraffic?.retire(); nativeTraffic = nil
+        peer?.close()
+        peer = nil
+        nativeTraffic?.retire()
+        nativeTraffic = nil
         peerTimer?.cancel()
         candidates.removeAll()
         peerAttempted = false
@@ -1856,7 +2228,6 @@ public actor RelayWebSocketClient {
             Task { [weak self] in await self?.enablePeerTransport() }
         }
         if secureContext.ready, secureContext.channel.negotiatedCapabilities.contains("helperGatewayV2") {
-
 
             peerUsed = false
             return
@@ -1882,7 +2253,10 @@ public actor RelayWebSocketClient {
     }
 
     deinit {
-        controlReader?.cancel(); controlMaintenance?.cancel(); controlBarrierWrite?.cancel(); controlSocket?.close()
+        controlReader?.cancel()
+        controlMaintenance?.cancel()
+        controlBarrierWrite?.cancel()
+        controlSocket?.close()
         socketReader?.cancel()
         signallingRecovery?.cancel()
         directProbe?.cancel()
@@ -1891,13 +2265,17 @@ public actor RelayWebSocketClient {
         bootstrapTimer?.cancel()
         session?.close()
     }
-    public nonisolated static var sessionCounts: (created: Int, invalidated: Int, active: Int) { RelayWebSocketConnection.counts }
+    public nonisolated static var sessionCounts: (created: Int, invalidated: Int, active: Int) {
+        RelayWebSocketConnection.counts
+    }
     func resourceReferences() -> RelayWebSocketResourceReferences {
         RelayWebSocketResourceReferences(session as? RelayWebSocketConnection)
     }
     private func relayTick() async throws {
         guard signallingRecovery == nil else { return }
-        if let frame = try relayControl.tick(), let socket = task { try await sendSocket(frame, text: true, over: socket) }
+        if let frame = try relayControl.tick(), let socket = task {
+            try await sendSocket(frame, text: true, over: socket)
+        }
     }
     private func bootstrapTick() async throws -> Bool {
         guard let task else { return false }
@@ -1908,18 +2286,25 @@ public actor RelayWebSocketClient {
         case .unclassified:
             if endpoint.relayVersion == 2, !relayControl.ready || !relayControl.peerPresent { return false }
             guard restartBootstrap == nil, task.isReady,
-                  endpoint.relayVersion == 1 || (relayControl.ready && relayControl.peerPresent) else { return true }
+                endpoint.relayVersion == 1 || (relayControl.ready && relayControl.peerPresent)
+            else { return true }
             let frames = try channel.start(initiatingRelay: true)
             lastInitialHelloSentAt = restartClock()
             peerConfirmationDeadline = restartClock() + 10
-            for frame in frames { try await sendSocket(frame, over: task); relayControl.sent() }
-            writtenRelayHello = frames.first.flatMap { try? V2JSON.decode(V2Hello.self, from: V2HandshakeFrame.payload($0)) }
+            for frame in frames {
+                try await sendSocket(frame, over: task)
+                relayControl.sent()
+            }
+            writtenRelayHello = frames.first.flatMap {
+                try? V2JSON.decode(V2Hello.self, from: V2HandshakeFrame.payload($0))
+            }
             waitingHelloStarted?()
         case .handshaking:
             let frame = try channel.retryInitialHello()
             if let frame, restartClock() - (lastInitialHelloSentAt ?? -.infinity) >= 1 {
                 lastInitialHelloSentAt = restartClock()
-                try await sendSocket(frame, over: task); relayControl.sent()
+                try await sendSocket(frame, over: task)
+                relayControl.sent()
             }
         }
         return true
@@ -1927,43 +2312,64 @@ public actor RelayWebSocketClient {
     public func disconnect() { retire(.localDisconnect) }
     private func retire(_ cause: CloseCause?) {
         retireControlSocket()
-        relayCarrierConnected = false; nativeCarrierConnected = false
-        socketReader?.cancel(); socketReader = nil
-        signallingRecovery?.cancel(); signallingRecovery = nil
-        directProbe?.cancel(); directProbe = nil
-        networkProbe?.task.cancel(); networkProbe = nil; networkProbePending = false
+        relayCarrierConnected = false
+        nativeCarrierConnected = false
+        socketReader?.cancel()
+        socketReader = nil
+        signallingRecovery?.cancel()
+        signallingRecovery = nil
+        directProbe?.cancel()
+        directProbe = nil
+        networkProbe?.task.cancel()
+        networkProbe = nil
+        networkProbePending = false
         controlRouteLifetime.close()
-        reverseRelayLifetime.close(); reverseNativeLifetime.close()
+        reverseRelayLifetime.close()
+        reverseNativeLifetime.close()
         screenPeerPreparation.cancel()
         if closeCause == nil, let task, !task.isClosed { closeCause = cause }
         transportCloseReason = transportCloseReason ?? task?.closeReason
         transportCloseDiagnostic = transportCloseDiagnostic ?? task?.closeDiagnostic
         if cause == .proactiveHelloDeadline, closeCause == .proactiveHelloDeadline,
-           retiredHelloForSuccessor == nil, !secureContext.ready, let written = writtenRelayHello {
-            retiredHelloForSuccessor = RelayRetiredBootstrapHello(macHello: written, phoneHellos: bootstrapPhoneHellos,
-                capturedAt: restartClock(), configuration: configuration, pairingID: secureContext.credentials.pairingID)
+            retiredHelloForSuccessor == nil, !secureContext.ready, let written = writtenRelayHello
+        {
+            retiredHelloForSuccessor = RelayRetiredBootstrapHello(
+                macHello: written, phoneHellos: bootstrapPhoneHellos,
+                capturedAt: restartClock(), configuration: configuration, pairingID: secureContext.credentials.pairingID
+            )
         }
         clearBootstrapEvidence()
-        restartBootstrap = nil; previousSessionIDs.removeAll(); previousHelloNonces.removeAll()
-        bootstrapTimer?.cancel(); bootstrapTimer = nil; bootstrapTimerGeneration = nil; lastInitialHelloSentAt = nil; peerConfirmationDeadline = nil
-        relayKeepalive?.cancel(); relayKeepalive = nil
+        restartBootstrap = nil
+        previousSessionIDs.removeAll()
+        previousHelloNonces.removeAll()
+        bootstrapTimer?.cancel()
+        bootstrapTimer = nil
+        bootstrapTimerGeneration = nil
+        lastInitialHelloSentAt = nil
+        peerConfirmationDeadline = nil
+        relayKeepalive?.cancel()
+        relayKeepalive = nil
         secureContext.physicalRouteClosed(routeOwner)
         secureContext.physicalRouteClosed(nativeCarrierID)
 
-
         peerTimer?.cancel()
-        peer?.close(); peer = nil; nativeTraffic?.retire(); nativeTraffic = nil
+        peer?.close()
+        peer = nil
+        nativeTraffic?.retire()
+        nativeTraffic = nil
         googleControl = nil
         tunnelRoutes.removeAll()
         tunnelLanes.removeAll()
         inbox.finish(.notConnected)
-        messageReader?.cancel(); messageReader = nil
+        messageReader?.cancel()
+        messageReader = nil
         lanes.close()
         messages.finish(RelayWebSocketError.notConnected)
         peerChanges.close()
         task?.close()
         task = nil
-        session?.close(); session = nil
+        session?.close()
+        session = nil
     }
 }
 

@@ -23,10 +23,10 @@ public enum ADBWiFiAddressParser {
             let address = token.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
             let octets = address.split(separator: ".")
             guard octets.count == 4,
-                  octets.allSatisfy({ part in
-                      guard let value = Int(part) else { return false }
-                      return (0...255).contains(value)
-                  })
+                octets.allSatisfy({ part in
+                    guard let value = Int(part) else { return false }
+                    return (0...255).contains(value)
+                })
             else { continue }
             return address
         }
@@ -34,27 +34,40 @@ public enum ADBWiFiAddressParser {
     }
 }
 
+public enum SensitiveNotificationAccess: Sendable, Equatable {
+    case allowed, notAllowed, notNeeded, unavailable
+}
+
 public struct ADBClient: Sendable {
     private let executableURL: URL
     private let runner: any CommandRunning
 
-    public func activateApplication(serial: String, packageName: String,
-                                    isCurrent: @Sendable () async -> Bool = { true }) async throws {
-        guard AndroidPackageName.isValid(packageName) else { throw CompanionBridgeError.commandRejected(L10n.render("앱 열기")) }
-        let resolved = try await execute(["-s", serial, "shell", "cmd", "package", "resolve-activity", "--brief", "--user", "0",
-            "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", packageName])
-        let components = resolved.standardOutput.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { value in
-                guard value.hasPrefix(packageName + "/") else { return false }
-                let name = value.dropFirst(packageName.count + 1)
-                return !name.isEmpty && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._$".contains($0)) }
-            }
+    public func activateApplication(
+        serial: String, packageName: String,
+        isCurrent: @Sendable () async -> Bool = { true }
+    ) async throws {
+        guard AndroidPackageName.isValid(packageName) else {
+            throw CompanionBridgeError.commandRejected(L10n.render("앱 열기"))
+        }
+        let resolved = try await execute([
+            "-s", serial, "shell", "cmd", "package", "resolve-activity", "--brief", "--user", "0",
+            "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", packageName,
+        ])
+        let components = resolved.standardOutput.split(whereSeparator: \.isNewline).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        .filter { value in
+            guard value.hasPrefix(packageName + "/") else { return false }
+            let name = value.dropFirst(packageName.count + 1)
+            return !name.isEmpty && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._$".contains($0)) }
+        }
         guard components.count == 1 else { throw AndroidApplicationLaunchError.unavailable }
         try Task.checkCancellation()
         guard await isCurrent() else { throw CancellationError() }
         let result: CommandResult
-        do { result = try await execute(["-s", serial, "shell", "am", "start", "-W", "--user", "0", "-n", components[0]]) }
-        catch CommandRunnerError.commandFailed { throw AndroidApplicationLaunchError.rejected }
+        do {
+            result = try await execute(["-s", serial, "shell", "am", "start", "-W", "--user", "0", "-n", components[0]])
+        } catch CommandRunnerError.commandFailed { throw AndroidApplicationLaunchError.rejected }
         guard !result.combinedOutput.contains("Error:") else { throw AndroidApplicationLaunchError.rejected }
     }
 
@@ -70,10 +83,77 @@ public struct ADBClient: Sendable {
 
     public func androidSDKVersion(serial: String) async throws -> Int {
         let result = try await execute(["-s", serial, "shell", "getprop", "ro.build.version.sdk"])
-        guard let version = Int(result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)), version > 0 else {
+        guard let version = Int(result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)), version > 0
+        else {
             throw CompanionBridgeError.invalidPayload(L10n.render("Android 버전"))
         }
         return version
+    }
+
+    public func sensitiveNotificationAccess(serial: String) async throws -> SensitiveNotificationAccess {
+        guard try await androidSDKVersion(serial: serial) >= 35 else { return .notNeeded }
+        return try await sensitiveNotificationAppOp(serial: serial)
+    }
+
+    public func allowSensitiveNotifications(serial: String) async throws -> SensitiveNotificationAccess {
+        guard try await androidSDKVersion(serial: serial) >= 35 else { return .notNeeded }
+        let result = try await execute([
+            "-s", serial, "shell", "cmd", "appops", "set", "--user", "0",
+            RelayIdentity.current.companionPackage, "RECEIVE_SENSITIVE_NOTIFICATIONS", "allow",
+        ])
+        guard result.combinedOutput.isEmpty else {
+            throw CompanionBridgeError.commandRejected("RECEIVE_SENSITIVE_NOTIFICATIONS")
+        }
+        let access = try await sensitiveNotificationAppOp(serial: serial)
+        guard access == .allowed else { return access }
+        let listeners = try await execute([
+            "-s", serial, "shell", "settings", "--user", "0", "get", "secure", "enabled_notification_listeners",
+        ])
+        let output = listeners.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let components = output == "null" ? [] : output.split(separator: ":").map(String.init)
+        guard listeners.standardError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            components.allSatisfy({
+                $0.range(of: #"^[A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+$"#, options: .regularExpression) != nil
+            })
+        else {
+            throw CompanionBridgeError.invalidPayload("enabled_notification_listeners")
+        }
+        let component = RelayIdentity.current.companionComponent("notifications.RelayNotificationListenerService")
+        let expanded = component.replacingOccurrences(
+            of: "/.", with: "/" + RelayIdentity.current.companionPackage + ".")
+        if components.contains(component) || components.contains(expanded) {
+            let rebound = try await execute([
+                "-s", serial, "shell", "cmd", "notification", "allow_listener", component, "0",
+            ])
+            guard rebound.combinedOutput.isEmpty else {
+                throw CompanionBridgeError.commandRejected("allow_listener")
+            }
+        }
+        return access
+    }
+
+    private func sensitiveNotificationAppOp(serial: String) async throws -> SensitiveNotificationAccess {
+        let result = try await execute([
+            "-s", serial, "shell", "cmd", "appops", "get", "--user", "0",
+            RelayIdentity.current.companionPackage, "RECEIVE_SENSITIVE_NOTIFICATIONS",
+        ])
+        let invalid = CompanionBridgeError.invalidPayload("RECEIVE_SENSITIVE_NOTIFICATIONS")
+        guard result.standardError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw invalid }
+        var modes: [(uid: Bool, value: String)] = []
+        for line in result.standardOutput.split(whereSeparator: \.isNewline) {
+            let line = line.trimmingCharacters(in: .whitespaces)
+            if line == "No operations." { continue }
+            let prefixes = [
+                "Uid mode: RECEIVE_SENSITIVE_NOTIFICATIONS: ", "RECEIVE_SENSITIVE_NOTIFICATIONS: ", "Default mode: ",
+            ]
+            guard let prefix = prefixes.first(where: { line.hasPrefix($0) }) else { throw invalid }
+            let mode = line.dropFirst(prefix.count).split(
+                separator: ";", maxSplits: 1, omittingEmptySubsequences: false)[0].trimmingCharacters(in: .whitespaces)
+            guard ["allow", "ignore", "deny", "default", "foreground"].contains(mode) else { throw invalid }
+            modes.append((line.hasPrefix("Uid mode: "), mode))
+        }
+        guard let mode = modes.first(where: \.uid) ?? modes.first else { throw invalid }
+        return mode.value == "allow" ? .allowed : .notAllowed
     }
 
     @discardableResult
@@ -96,7 +176,8 @@ public struct ADBClient: Sendable {
     }
 
     @discardableResult
-    public func enableTCPIP(serial: String, port: UInt16 = 5555, allowUnencrypted: Bool = false) async throws -> String {
+    public func enableTCPIP(serial: String, port: UInt16 = 5555, allowUnencrypted: Bool = false) async throws -> String
+    {
         guard allowUnencrypted else { throw ConnectionEngineError.insecureProvisioning }
         return try await execute(["-s", serial, "tcpip", String(port)]).combinedOutput
     }
@@ -109,19 +190,24 @@ public struct ADBClient: Sendable {
     public func wirelessTLSService(serial: String) async throws -> String? {
         await discoveredWirelessServices().first(where: { $0.matches(serial: serial) })?.name
     }
-    public func connectKnownWireless(service: String, deviceID: String,
-                                     discovered: [ADBDiscoveredService]? = nil) async throws -> String {
+    public func connectKnownWireless(
+        service: String, deviceID: String,
+        discovered: [ADBDiscoveredService]? = nil
+    ) async throws -> String {
         let records: [ADBDiscoveredService]
-        if let discovered { records = discovered }
-        else if runner.adbServiceDiscovery != nil { records = await discoveredWirelessServices() }
-        else { records = [] }
+        if let discovered {
+            records = discovered
+        } else if runner.adbServiceDiscovery != nil {
+            records = await discoveredWirelessServices()
+        } else {
+            records = []
+        }
         let announced = records.filter { $0.name == service && $0.type == "_adb-tls-connect._tcp" }
         let matches = announced.filter(\.supportsConnection)
         guard announced.isEmpty || !matches.isEmpty else { throw ConnectionEngineError.insecureProvisioning }
         guard !deviceID.isEmpty else { throw ConnectionEngineError.insecureProvisioning }
         for (index, match) in matches.enumerated() {
-            do { return try await connectKnownWireless(endpoint: match.endpoint, deviceID: deviceID) }
-            catch {
+            do { return try await connectKnownWireless(endpoint: match.endpoint, deviceID: deviceID) } catch {
                 try Task.checkCancellation()
                 if index == matches.count - 1 { throw error }
             }
@@ -129,7 +215,8 @@ public struct ADBClient: Sendable {
         try await connectWirelessTLS(service: service)
         let serial = service
         try Task.checkCancellation()
-        let status: ProductStatus = try await product(ProductRequest(action: "status", target: deviceID), serial: serial)
+        let status: ProductStatus = try await product(
+            ProductRequest(action: "status", target: deviceID), serial: serial)
         guard status.deviceID == deviceID else { throw ProductError.changedDevice }
         return serial
     }
@@ -139,7 +226,8 @@ public struct ADBClient: Sendable {
         }
         _ = try await connect(to: endpoint)
         try Task.checkCancellation()
-        let status: ProductStatus = try await product(ProductRequest(action: "status", target: deviceID), serial: endpoint.description)
+        let status: ProductStatus = try await product(
+            ProductRequest(action: "status", target: deviceID), serial: endpoint.description)
         guard status.deviceID == deviceID else { throw ProductError.changedDevice }
         return endpoint.description
     }
@@ -151,7 +239,9 @@ public struct ADBClient: Sendable {
         return service
     }
     public func wirelessTLSService(endpoint: NetworkEndpoint) async throws -> String? {
-        let matches = await discoveredWirelessServices().filter { $0.type == "_adb-tls-connect._tcp" && $0.endpoint == endpoint }
+        let matches = await discoveredWirelessServices().filter {
+            $0.type == "_adb-tls-connect._tcp" && $0.endpoint == endpoint
+        }
         guard matches.count <= 1 else {
             throw ConnectionEngineError.insecureProvisioning
         }
@@ -159,7 +249,8 @@ public struct ADBClient: Sendable {
     }
     public func connectWirelessTLS(service: String) async throws {
         guard service.hasSuffix("._adb-tls-connect._tcp"), service.utf8.count <= 256,
-              service.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-._".contains($0)) }) else {
+            service.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-._".contains($0)) })
+        else {
             throw ConnectionEngineError.insecureProvisioning
         }
         _ = try await connectValidated(service)
@@ -184,7 +275,8 @@ public struct ADBClient: Sendable {
 
     @discardableResult
     public func dismissNotification(serial: String, notificationID: String) async throws -> String {
-        try await bridgeCall(serial: serial, method: "dismiss_notification",
+        try await bridgeCall(
+            serial: serial, method: "dismiss_notification",
             argument: notificationID, commandName: L10n.render("알림 삭제"))
     }
 
@@ -334,7 +426,8 @@ public struct ADBClient: Sendable {
         guard verifiedTLSService.type == "_adb-tls-connect._tcp",
             verifiedTLSService.instance.hasPrefix("adb-"),
             serial == verifiedTLSService.endpoint.description,
-            WirelessSetupContract.endpoint(serial) == verifiedTLSService.endpoint else {
+            WirelessSetupContract.endpoint(serial) == verifiedTLSService.endpoint
+        else {
             throw ConnectionEngineError.insecureProvisioning
         }
         let arguments = try await secureHelperArguments(serial: serial, operation: "--provision-info-v2")
@@ -347,6 +440,7 @@ public struct ADBClient: Sendable {
         let multiMac: Bool?
         let localPairing: Bool?
         let localTransport: Bool?
+        let fallbackRelayURL: Bool?
     }
 
     public func supportsMultipleMacs(serial: String) async throws -> Bool {
@@ -358,7 +452,8 @@ public struct ADBClient: Sendable {
         let arguments = try await secureHelperArguments(serial: serial, operation: "--provision-info-v2")
         let info = try await readProvisioningInfo(arguments: arguments)
         guard info.multiMac == true else { return "--secure-v2" }
-        return try LocalBridgeProcess.operation(pairingID: pairingID,
+        return try LocalBridgeProcess.operation(
+            pairingID: pairingID,
             carrier: info.localTransport == true ? LocalBridgeProcess.carrier(serial: serial) : nil)
     }
 
@@ -375,8 +470,9 @@ public struct ADBClient: Sendable {
         let result = try await runner.run(executableURL: executableURL, arguments: arguments)
         guard result.exitCode == 0 else { throw ConnectionEngineError.waiting }
         guard result.standardOutputBytes.count <= 1_024,
-              let value = try? JSONDecoder().decode(ProvisioningInfo.self, from: result.standardOutputBytes),
-              !value.deviceID.isEmpty, value.deviceID.utf8.count <= 128 else {
+            let value = try? JSONDecoder().decode(ProvisioningInfo.self, from: result.standardOutputBytes),
+            !value.deviceID.isEmpty, value.deviceID.utf8.count <= 128
+        else {
             throw ConnectionEngineError.waiting
         }
         guard value.version == 2 else { throw ConnectionEngineError.phoneUpdateRequired }
@@ -386,46 +482,63 @@ public struct ADBClient: Sendable {
     public func provision(serial: String, proposed: PairedDevice) async throws -> V2ProvisioningResult {
         guard Self.permitsSecretProvisioning(serial: serial) else { throw ConnectionEngineError.insecureProvisioning }
         guard let deviceID = proposed.deviceID, let pairingID = proposed.pairingID,
-              proposed.minimumPeerProtocol == 2 else { throw ConnectionEngineError.provisioningUnconfirmed }
-        if proposed.configuration.localOnly {
-            guard try await supportsLocalPairing(serial: serial) else { throw ConnectionEngineError.phoneUpdateRequired }
+            proposed.minimumPeerProtocol == 2
+        else { throw ConnectionEngineError.provisioningUnconfirmed }
+        if proposed.configuration.localOnly || proposed.configuration.fallbackServerURL != nil {
+            let arguments = try await secureHelperArguments(serial: serial, operation: "--provision-info-v2")
+            let info = try await readProvisioningInfo(arguments: arguments)
+            guard (!proposed.configuration.localOnly || info.localPairing == true),
+                (proposed.configuration.fallbackServerURL == nil || info.fallbackRelayURL == true)
+            else {
+                throw ConnectionEngineError.phoneUpdateRequired
+            }
         }
         let credentials = try RelayPairingCredentials(device: proposed, commitFloor: { _ in throw V2Error.invalid })
-        let body = try V2Provisioning(version: 2, pairingID: pairingID, expectedDeviceID: deviceID,
+        let body = try V2Provisioning(
+            version: 2, pairingID: pairingID, expectedDeviceID: deviceID,
             channelID: proposed.configuration.channelID, relayURL: proposed.configuration.serverURL.absoluteString,
             bearer: proposed.configuration.authorizationToken, psk: V2Bytes.hex(credentials.psk),
             macID: MacPairingIdentity.identifier(), macName: MacPairingIdentity.name,
-            localOnly: proposed.configuration.localOnly ? true : nil)
+            localOnly: proposed.configuration.localOnly ? true : nil,
+            fallbackRelayURL: proposed.configuration.fallbackServerURL?.absoluteString)
         let json = try V2JSON.encode(body)
         guard json.count <= 16_384 else { throw V2Error.size }
         let arguments = try await secureHelperArguments(serial: serial, operation: "--provision-v2")
-        let result = try await runner.provision(executableURL: executableURL, arguments: arguments,
+        let result = try await runner.provision(
+            executableURL: executableURL, arguments: arguments,
             standardInput: V2Bytes.be(UInt64(json.count), count: 4) + json)
         guard result.exitCode == 0 else { throw ConnectionEngineError.provisioningUnconfirmed }
         let bytes = result.standardOutputBytes
         guard bytes.count >= 4, bytes.count <= 16_388,
-              bytes.prefix(4).reduce(0, { ($0 << 8) | Int($1) }) == bytes.count - 4,
-              let ack = try? V2JSON.decode(V2ProvisioningResult.self, from: Data(bytes.dropFirst(4))),
-              ack.stored, ack.pairingID == pairingID, ack.deviceID == deviceID else {
+            bytes.prefix(4).reduce(0, { ($0 << 8) | Int($1) }) == bytes.count - 4,
+            let ack = try? V2JSON.decode(V2ProvisioningResult.self, from: Data(bytes.dropFirst(4))),
+            ack.stored, ack.pairingID == pairingID, ack.deviceID == deviceID
+        else {
             throw ConnectionEngineError.provisioningUnconfirmed
         }
         return ack
     }
 
     public static func permitsSecretProvisioning(serial: String) -> Bool {
-        RelayIdentity.current.permitsEmulator(serial: serial) || serial.hasSuffix("._adb-tls-connect._tcp") || (!serial.contains(":")
-            && !serial.contains("._adb") && !serial.hasPrefix("emulator-") && !serial.isEmpty)
+        RelayIdentity.current.permitsEmulator(serial: serial) || serial.hasSuffix("._adb-tls-connect._tcp")
+            || (!serial.contains(":")
+                && !serial.contains("._adb") && !serial.hasPrefix("emulator-") && !serial.isEmpty)
     }
 
     func secureHelperArguments(serial: String, operation: String) async throws -> [String] {
         let result = try await execute(["-s", serial, "shell", "pm", "path", RelayIdentity.current.companionPackage])
-        guard let path = result.standardOutput.split(whereSeparator: \.isNewline)
-            .first(where: { $0.hasPrefix("package:/data/app/") && $0.hasSuffix("/base.apk") })
-            .map({ String($0.dropFirst(8)) }),
-              path.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "/._-=+~".contains($0)) }) else {
+        guard
+            let path = result.standardOutput.split(whereSeparator: \.isNewline)
+                .first(where: { $0.hasPrefix("package:/data/app/") && $0.hasSuffix("/base.apk") })
+                .map({ String($0.dropFirst(8)) }),
+            path.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "/._-=+~".contains($0)) })
+        else {
             throw ConnectionEngineError.phoneUpdateRequired
         }
-        return ["-s", serial, "shell", "-T", "CLASSPATH='\(path)' app_process / local.androidrelay.companion.bridge.BridgeShellMain " + operation]
+        return [
+            "-s", serial, "shell", "-T",
+            "CLASSPATH='\(path)' app_process / local.androidrelay.companion.bridge.BridgeShellMain " + operation,
+        ]
     }
 
     @discardableResult
@@ -490,7 +603,7 @@ public struct ADBClient: Sendable {
         try await execute([
             "-s", serial, "shell", "am", "start", "-W",
             "-a", "local.androidrelay.action.FIND_PHONE",
-            "-n", RelayIdentity.current.companionComponent("FindPhoneActivity")
+            "-n", RelayIdentity.current.companionComponent("FindPhoneActivity"),
         ]).combinedOutput
     }
 
@@ -499,7 +612,7 @@ public struct ADBClient: Sendable {
         try await execute([
             "-s", serial, "shell", "am", "start", "-W",
             "-a", "local.androidrelay.action.STOP_FIND_PHONE",
-            "-n", RelayIdentity.current.companionComponent("FindPhoneActivity")
+            "-n", RelayIdentity.current.companionComponent("FindPhoneActivity"),
         ]).combinedOutput
     }
 
@@ -510,7 +623,8 @@ public struct ADBClient: Sendable {
         timeout: TimeInterval? = nil
     ) async throws -> T {
         let transport = runner.localProductTransport ?? LocalBridgePool.shared
-        let data = try await transport.product(request, adbURL: executableURL, serial: serial,
+        let data = try await transport.product(
+            request, adbURL: executableURL, serial: serial,
             timeout: timeout ?? (request.action == "status" ? 3 : 30))
         return try JSONDecoder().decode(ProductReply.self, from: data).decode(type)
     }
@@ -521,8 +635,10 @@ public struct ADBClient: Sendable {
         argument: String,
         commandName: String
     ) async throws -> String {
-        let receipt: ProductReceipt = try await product(ProductRequest(action: "legacyBridgeCall",
-            parameters: ["method": method, "argument": argument], target: ""), serial: serial)
+        let receipt: ProductReceipt = try await product(
+            ProductRequest(
+                action: "legacyBridgeCall",
+                parameters: ["method": method, "argument": argument], target: ""), serial: serial)
         guard receipt.state == "complete" else { throw CompanionBridgeError.commandRejected(commandName) }
         return "success=true"
     }
@@ -533,7 +649,8 @@ public struct ADBClient: Sendable {
         as type: T.Type,
         feature: String
     ) async throws -> T {
-        try await product(ProductRequest(action: "legacyBridgeRead", parameters: ["uri": uri], target: ""), serial: serial)
+        try await product(
+            ProductRequest(action: "legacyBridgeRead", parameters: ["uri": uri], target: ""), serial: serial)
     }
 
     private func execute(_ arguments: [String]) async throws -> CommandResult {

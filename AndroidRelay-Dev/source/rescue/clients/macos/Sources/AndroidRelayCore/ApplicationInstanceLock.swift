@@ -12,7 +12,8 @@ public final class ApplicationInstanceLock {
     }
 
     public static func acquire(at url: URL) throws -> ApplicationInstanceLock? {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let descriptor = Darwin.open(url.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -25,7 +26,8 @@ public final class ApplicationInstanceLock {
         let lease = ApplicationInstanceLock(descriptor: descriptor)
         let owner = Array("\(getpid())\n".utf8)
         guard ftruncate(descriptor, 0) == 0,
-              owner.withUnsafeBytes({ Darwin.write(descriptor, $0.baseAddress, $0.count) }) == owner.count else {
+            owner.withUnsafeBytes({ Darwin.write(descriptor, $0.baseAddress, $0.count) }) == owner.count
+        else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         return lease
@@ -33,7 +35,8 @@ public final class ApplicationInstanceLock {
 
     public static func ownerPID(at url: URL) -> Int32? {
         guard let text = try? String(contentsOf: url, encoding: .utf8),
-              let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0 else { return nil }
+            let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0
+        else { return nil }
         return pid
     }
 }

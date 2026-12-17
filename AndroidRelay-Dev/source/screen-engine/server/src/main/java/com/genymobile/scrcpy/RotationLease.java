@@ -20,10 +20,6 @@ import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.nio.channels.FileLock;
 
-/** Separate cleanup process: pipe EOF also restores rotation after server SIGKILL.
- * The per-display OS lock serializes predecessor restore and successor freeze.
- * No display policy changes occur before an explicit rotate command.
- */
 public final class RotationLease {
     private static Process process;
     private static DataInputStream replies;
@@ -39,7 +35,6 @@ public final class RotationLease {
         if (serverJar != null) return;
         ownerDisplay = displayId;
         try {
-            // CleanUp unlinks the path. Keep the original inode available for lazy setup/retry.
             serverJar = android.os.ParcelFileDescriptor.open(new java.io.File(Server.SERVER_PATH), android.os.ParcelFileDescriptor.MODE_READ_ONLY);
         } catch (IOException e) { Ln.e("Could not retain rotation cleanup code", e); }
     }
@@ -51,17 +46,13 @@ public final class RotationLease {
             ProcessBuilder builder = new ProcessBuilder("app_process", "/", RotationLease.class.getName(), String.valueOf(displayId));
             builder.environment().put("CLASSPATH", "/proc/" + android.os.Process.myPid() + "/fd/" + serverJar.getFd());
             process = builder.start();
-            // ProcessBuilder.Redirect is not available on all supported Android
-            // releases. Drain stderr so a child diagnostic cannot fill its pipe.
             InputStream errors = process.getErrorStream();
             Thread drain = new Thread(() -> {
                 try {
                     byte[] bytes = new byte[1024];
                     while (errors.read(bytes) != -1) {
-                        // No screen/user content is returned over this channel.
                     }
                 } catch (IOException e) {
-                    // Child exit closes the pipe.
                 }
             }, "rotation-cleanup-errors");
             drain.setDaemon(true);
@@ -86,7 +77,7 @@ public final class RotationLease {
             return;
         }
         try {
-            ownerDisplay = displayId; // new virtual displays get their ID after startup
+            ownerDisplay = displayId;
             commands.writeInt(displayId);
             commands.flush();
             if (!awaitReply()) {
@@ -111,7 +102,6 @@ public final class RotationLease {
             try {
                 commands.close();
             } catch (IOException e) {
-                // EOF/closed pipe is the cleanup signal.
             }
         }
         commands = null;
@@ -129,7 +119,6 @@ public final class RotationLease {
                 process.exitValue();
                 return false;
             } catch (IllegalThreadStateException e) {
-                // Still alive; never let a stuck binder call block control forever.
             }
             try {
                 Thread.sleep(10);
@@ -146,7 +135,6 @@ public final class RotationLease {
         try {
             runOwner(args);
         } finally {
-            // Android binder/SDK threads can otherwise retain the lock process.
             System.exit(0);
         }
     }
@@ -155,18 +143,18 @@ public final class RotationLease {
     private static void runOwner(String... args) throws Exception {
         Os.setsid();
         Looper.prepareMainLooper();
-        Ln.initLogLevel(Ln.Level.ERROR); // stdout is the binary reply channel
+        Ln.initLogLevel(Ln.Level.ERROR);
         Workarounds.apply();
         WindowManager wm = ServiceManager.getWindowManager();
         DataOutputStream out = new DataOutputStream(System.out);
         DataInputStream input = new DataInputStream(System.in);
         out.write(1);
-        out.flush(); // classpath loaded before normal CleanUp unlinks the server
+        out.flush();
         final int displayId;
         try {
             displayId = input.readInt();
         } catch (EOFException e) {
-            return; // no explicit button, therefore no display lease or policy writes
+            return;
         }
         if (displayId < 0) {
             return;
@@ -202,8 +190,6 @@ public final class RotationLease {
             @Override
             public void restore(boolean frozen, int rotation) {
                 if (displayId == 0) {
-                    // Read/write the requested policy, not asynchronous rendered
-                    // orientation or the WindowManager observer's cached mode.
                     writeSettings(frozen, rotation);
                 } else if (frozen) {
                     wm.freezeRotation(displayId, rotation);
@@ -213,8 +199,6 @@ public final class RotationLease {
             }
             private void writeSettings(boolean frozen, int rotation) {
                 try (ContentProvider settings = ServiceManager.getActivityManager().createSettingsProvider()) {
-                    // Concrete owner ID: a user switch between validation and
-                    // write cannot redirect either field to the new user.
                     settings.putValue(Settings.TABLE_SYSTEM, "user_rotation", String.valueOf(rotation), userId);
                     settings.putValue(Settings.TABLE_SYSTEM, "accelerometer_rotation", frozen ? "0" : "1", userId);
                 } catch (Exception e) {
@@ -225,7 +209,7 @@ public final class RotationLease {
                 try (ContentProvider settings = ServiceManager.getActivityManager().createSettingsProvider()) {
                     String value = settings.getValue(Settings.TABLE_SYSTEM, key, userId);
                     if (value == null) {
-                        return 0; // platform defaults when no user value was stored
+                        return 0;
                     }
                     int parsed = Integer.parseInt(value);
                     if (parsed < 0 || parsed > ("user_rotation".equals(key) ? 3 : 1)) {
@@ -248,8 +232,6 @@ public final class RotationLease {
                 }
             }
         }, userId);
-        // Lock is acquired only after the first button: untouched streams don't
-        // block other viewers, and never modify the OS auto-rotation setting.
         try (RandomAccessFile owner = new RandomAccessFile("/data/local/tmp/androidrelay-rotation-" + displayId + ".lock", "rw")) {
             FileLock lease = null;
             try {

@@ -5,7 +5,6 @@ import local.androidrelay.companion.product.AccentPreset
 import local.androidrelay.companion.product.ProductAccent
 import local.androidrelay.companion.product.ProductConnectionActions
 
-
 internal enum class V4Tab(val id: String, val title: String, val glyph: String) {
     HOME("home", "홈", "home"),
     FEATURES("features", "기능", "sliders"),
@@ -527,7 +526,7 @@ internal object V4SettingsLayout {
     val titles = mapOf(
         "connection" to "Mac 연결 관리", "mode" to "화면 모드", "accent" to "강조 색", "language" to "앱 언어",
         "homeedit" to "홈 구성", "storage" to "저장 공간", "about" to "업데이트", "monitor" to "앱 부하",
-        "diagnostics" to "진단", "dev" to "개발자", "helper" to "도우미",
+        "diagnostics" to "진단", "dev" to "개발자", "helper" to "Dopp",
     )
 }
 

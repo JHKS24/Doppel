@@ -8,13 +8,16 @@ struct IndependentVideoBudget: Equatable, Sendable {
     var adaptationFixed = false
     var adaptationBitrateOnly = false
     var adaptationResolution = false
-    static let local = Self(maxSize: 1920, framesPerSecond: 60, bitRate: 12_000_000,
+    static let local = Self(
+        maxSize: 1920, framesPerSecond: 60, bitRate: 12_000_000,
         frameTTLMilliseconds: 250, recoveryIntervalMilliseconds: 250, maximumInFlight: 4,
         decoderWindow: 12, adaptationBitrateOnly: true, adaptationResolution: true)
-    static let constrained = Self(maxSize: 1920, framesPerSecond: 60, bitRate: 8_000_000,
+    static let constrained = Self(
+        maxSize: 1920, framesPerSecond: 60, bitRate: 8_000_000,
         frameTTLMilliseconds: 1500, recoveryIntervalMilliseconds: 250, maximumInFlight: 4,
         decoderWindow: 32, adaptationBitrateOnly: true, adaptationResolution: true)
-    static let internetUDP = Self(maxSize: 1920, framesPerSecond: 60, bitRate: 8_000_000,
+    static let internetUDP = Self(
+        maxSize: 1920, framesPerSecond: 60, bitRate: 8_000_000,
         frameTTLMilliseconds: 1500, recoveryIntervalMilliseconds: 250, maximumInFlight: 4,
         decoderWindow: 32, adaptationBitrateOnly: true, adaptationResolution: true)
     var initialBitrate: Int {

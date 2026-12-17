@@ -66,6 +66,9 @@ object UiText {
     }
     fun text(key: String): String {
         if (key == legacyPermissionLaunchFailedKey) return format(permissionLaunchFailedKey, RelayIdentity.displayName)
+        if (key == "이 파일 형식은 도우미에게 보낼 수 없어요.") return text("이 파일 형식은 Dopp에게 보낼 수 없어요.")
+        if (key == "OpenAI가 웹 검색 요청을 받지 않아 질문을 마치지 못했어요. 도우미 설정의 ‘웹 검색’을 끄고 다시 물어봐 주세요.")
+            return text("OpenAI가 웹 검색 요청을 받지 않아 질문을 마치지 못했어요. Dopp 설정의 ‘웹 검색’을 끄고 다시 물어봐 주세요.")
         return if (language == "en") table[key] ?: key else key
     }
     fun text(key: String, meaning: String): String = if (language == "en") table["$key|$meaning"] ?: text(key) else key

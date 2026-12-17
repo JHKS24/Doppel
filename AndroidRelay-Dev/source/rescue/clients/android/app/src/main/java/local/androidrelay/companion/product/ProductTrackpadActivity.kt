@@ -151,7 +151,6 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
         handler.post { if (!isFinishing) refreshChrome() }
     }
 
-
     private fun onPortState(next: TrackpadPortState) {
         if (port == null) return
         val before = linkReady()
@@ -226,7 +225,6 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
         if (::recognizer.isInitialized) releaseAll()
         recognizer = TrackpadRecognizer(TrackpadConfig(resources.displayMetrics.density, naturalScroll = naturalScroll), coalescer)
     }
-
 
     private fun textView(size: Float, color: Int) = TextView(this).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, size); setTextColor(color)
@@ -358,7 +356,6 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
         refreshMenu()
     }
 
-
     private fun applyOrientation() {
         requestedOrientation = when (orientationMode) {
             "portrait" -> ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
@@ -440,7 +437,6 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
             window.decorView.systemUiVisibility = s.uiFlags
         }
     }
-
 
     override fun onResume() {
         super.onResume()

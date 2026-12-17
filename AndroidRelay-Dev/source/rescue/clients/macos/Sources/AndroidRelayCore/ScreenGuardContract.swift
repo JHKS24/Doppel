@@ -1,5 +1,5 @@
-import Foundation
 import Darwin
+import Foundation
 
 public enum ScreenGuardPipe {
     public static func readChunk(from handle: FileHandle) throws -> Data {
@@ -50,7 +50,8 @@ public struct ScreenGuardReply: Codable, Sendable, Equatable {
     public let physicalRootProbe: Bool?
     public static func fromGateway(_ result: V2GatewayResult) -> Self? {
         guard let phase = result.guardPhase else { return nil }
-        return Self(version: 1, ok: true, phase: phase.rawValue, reason: result.guardReason ?? "unavailable",
+        return Self(
+            version: 1, ok: true, phase: phase.rawValue, reason: result.guardReason ?? "unavailable",
             error: nil, session: nil, apkPath: nil, remainingMs: nil, allowed: nil,
             accessibilityReady: nil, sdkReady: nil, physicalRootProbe: nil)
     }
@@ -70,51 +71,78 @@ public struct ScreenGuardClient: Sendable {
     public let serial: String
     private let runner: any CommandRunning
     public init(executableURL: URL, serial: String, runner: any CommandRunning = LiveCommandRunner()) {
-        self.executableURL = executableURL; self.serial = serial; self.runner = runner
+        self.executableURL = executableURL
+        self.serial = serial
+        self.runner = runner
     }
     public func request(_ action: String, session: String = "") async throws -> ScreenGuardReply {
-        guard ["prepare", "status", "stop", "recheck", "rechecked"].contains(action) else { throw ScreenGuardError.invalidReply }
-        let clock = try await runner.run(executableURL: executableURL, arguments: ["-s", serial, "shell", "date", "+%s"])
+        guard ["prepare", "status", "stop", "recheck", "rechecked"].contains(action) else {
+            throw ScreenGuardError.invalidReply
+        }
+        let clock = try await runner.run(
+            executableURL: executableURL, arguments: ["-s", serial, "shell", "date", "+%s"])
         guard clock.exitCode == 0, clock.standardOutput.utf8.count < 32,
-              let seconds = Int64(clock.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)),
-              seconds >= 0, seconds <= (Int64.max - 20_000) / 1_000 else { throw ScreenGuardError.unavailable }
-        let json: [String: String] = ["action": action, "session": session,
-            "expiry": String(seconds * 1_000 + 20_000)]
+            let seconds = Int64(clock.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)),
+            seconds >= 0, seconds <= (Int64.max - 20_000) / 1_000
+        else { throw ScreenGuardError.unavailable }
+        let json: [String: String] = [
+            "action": action, "session": session,
+            "expiry": String(seconds * 1_000 + 20_000),
+        ]
         let encoded = try JSONEncoder().encode(json).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-        let result = try await runner.run(executableURL: executableURL, arguments: ["-s", serial, "shell", "content", "read", "--uri",
-            "content://\(RelayIdentity.current.authorityPrefix).guard/request/" + encoded])
+        let result = try await runner.run(
+            executableURL: executableURL,
+            arguments: [
+                "-s", serial, "shell", "content", "read", "--uri",
+                "content://\(RelayIdentity.current.authorityPrefix).guard/request/" + encoded,
+            ])
         guard result.exitCode == 0, result.standardOutput.utf8.count < 8_192,
-              let data = result.standardOutput.data(using: .utf8) else { throw ScreenGuardError.unavailable }
+            let data = result.standardOutput.data(using: .utf8)
+        else { throw ScreenGuardError.unavailable }
         let value = try JSONDecoder().decode(ScreenGuardReply.self, from: data)
-        guard value.ok == true, value.version == 1 else { throw ScreenGuardError.rejected(value.error ?? "unavailable") }
+        guard value.ok == true, value.version == 1 else {
+            throw ScreenGuardError.rejected(value.error ?? "unavailable")
+        }
         return value
     }
-    public static func shellCommand(apkPath: String, session: String, physicalRootProbe: Bool = false) throws -> String {
+    public static func shellCommand(apkPath: String, session: String, physicalRootProbe: Bool = false) throws -> String
+    {
         let helper = try helperCommand(apkPath: apkPath, session: session)
-        return helper + (physicalRootProbe ? " --physical-root" : "") + "; " +
-            helper.replacingOccurrences(of: " app_process /", with: " exec app_process /") + " --restore-double-tap"
+        return helper + (physicalRootProbe ? " --physical-root" : "") + "; "
+            + helper.replacingOccurrences(of: " app_process /", with: " exec app_process /") + " --restore-double-tap"
     }
     private static func helperCommand(apkPath: String, session: String) throws -> String {
         guard UUID(uuidString: session) != nil, apkPath.hasPrefix("/data/app/"), apkPath.hasSuffix("/base.apk"),
-              !apkPath.contains(".."), apkPath.utf8.count < 1_024,
-              apkPath.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_~+=./-").contains($0) }) else {
+            !apkPath.contains(".."), apkPath.utf8.count < 1_024,
+            apkPath.unicodeScalars.allSatisfy({
+                CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_~+=./-")
+                    .contains($0)
+            })
+        else {
             throw ScreenGuardError.invalidReply
         }
         return "CLASSPATH='\(apkPath)' app_process / local.androidrelay.companion.guard.shell.GuardShellMain \(session)"
     }
-    public static func releaseCommand(apkPath: String, session: String, behavior: ScreenGuardReleaseBehavior) throws -> String {
+    public static func releaseCommand(apkPath: String, session: String, behavior: ScreenGuardReleaseBehavior) throws
+        -> String
+    {
         guard behavior != .show else { throw ScreenGuardError.invalidReply }
         return try helperCommand(apkPath: apkPath, session: session)
-            .replacingOccurrences(of: "guard.shell.GuardShellMain", with: "guard.shell.GuardReleaseShellMain") + " " + behavior.rawValue
+            .replacingOccurrences(of: "guard.shell.GuardShellMain", with: "guard.shell.GuardReleaseShellMain") + " "
+            + behavior.rawValue
     }
-    public func applyReleaseBehavior(_ behavior: ScreenGuardReleaseBehavior, apkPath: String, session: String) async throws {
+    public func applyReleaseBehavior(_ behavior: ScreenGuardReleaseBehavior, apkPath: String, session: String)
+        async throws
+    {
         guard behavior != .show else { return }
         let command = try Self.releaseCommand(apkPath: apkPath, session: session, behavior: behavior)
-        let result = try await runner.run(executableURL: executableURL, arguments: ["-s", serial, "shell", "-T", command])
+        let result = try await runner.run(
+            executableURL: executableURL, arguments: ["-s", serial, "shell", "-T", command])
         guard result.exitCode == 0, result.standardOutput.utf8.count < 8_192,
-              let data = result.standardOutput.data(using: .utf8),
-              let reply = try? JSONDecoder().decode(ScreenGuardReply.self, from: data), reply.ok == true else {
+            let data = result.standardOutput.data(using: .utf8),
+            let reply = try? JSONDecoder().decode(ScreenGuardReply.self, from: data), reply.ok == true
+        else {
             throw ScreenGuardError.unavailable
         }
     }
@@ -123,7 +151,11 @@ public enum ScreenGuardError: Error, LocalizedError, Sendable {
     case unavailable, invalidReply, rejected(String)
     public var errorDescription: String? {
         let code: String
-        switch self { case .unavailable: code = "unavailable"; case .invalidReply: code = "invalid"; case .rejected(let value): code = value }
+        switch self {
+        case .unavailable: code = "unavailable"
+        case .invalidReply: code = "invalid"
+        case .rejected(let value): code = value
+        }
         return Self.message(code)
     }
     public static func message(_ code: String) -> String {
@@ -131,7 +163,9 @@ public enum ScreenGuardError: Error, LocalizedError, Sendable {
         case "mac_capture_permission":
             L10n.render("Mac의 화면 기록 권한이 필요해요. 실제 폰 화면 창에서 가림막이 가려지지 않는지 확인하며 화면 파일은 저장하지 않아요. ‘Mac 권한 확인’을 눌러 주세요.")
         case "accessibility_required":
-            L10n.render("폰의 접근성이 꺼져 있어 화면을 가리지 못했어요. 폰의 ‘화면 보호’ 설정에서 접근성을 켜 주세요. ‘제한된 설정’ 창이 뜨면 폰 앱 정보의 ⋮ 메뉴에서 ‘제한된 설정 허용’을 먼저 눌러요.")
+            L10n.render(
+                "폰의 접근성이 꺼져 있어 화면을 가리지 못했어요. 폰의 ‘화면 보호’ 설정에서 접근성을 켜 주세요. ‘제한된 설정’ 창이 뜨면 폰 앱 정보의 ⋮ 메뉴에서 ‘제한된 설정 허용’을 먼저 눌러요."
+            )
         case "guard_disabled":
             L10n.render("화면 보호가 꺼져 있어요. 폰의 ‘화면 보호’ 설정에서 허용해 주세요.")
         case "phone_permission", "phone_permission_revoked":
@@ -141,7 +175,8 @@ public enum ScreenGuardError: Error, LocalizedError, Sendable {
         case "connection_wait": L10n.render("연결이 끊겨 폰 화면을 가리지 못하고 있어요. 연결이 돌아오면 다시 가려요.")
         case "mirror_window_missing": L10n.render("폰 화면 창을 찾지 못했어요. 화면을 다시 열어 주세요.")
         case "renderer_wait": L10n.render("폰 영상이 준비되면 가리기 상태를 다시 확인해요. 폰 화면은 가리지 않았어요.")
-        case "mirror_content_black", "hidden_probe_unavailable": L10n.render("폰 영상이 어두워 가리기 상태를 확인하지 못했어요. 폰에서 내용이 보이는 화면을 열어 주세요.")
+        case "mirror_content_black", "hidden_probe_unavailable":
+            L10n.render("폰 영상이 어두워 가리기 상태를 확인하지 못했어요. 폰에서 내용이 보이는 화면을 열어 주세요.")
         case "mirror_cover_missing": L10n.render("폰 영상의 가리기 준비를 확인하지 못했어요. 화면을 다시 열어 주세요.")
         case "mirror_marker_missing": L10n.render("폰 화면 창에서 검증 표시를 확인하지 못했어요. 폰 화면은 가리지 않았어요.")
         case "mirror_marker_present": L10n.render("가림막이 Mac 영상에도 보여 절전을 취소했어요.")
@@ -165,9 +200,11 @@ public struct ScreenGuardLines: Sendable {
         guard pending.count <= 16_384 else { throw ScreenGuardError.invalidReply }
         var replies: [ScreenGuardReply] = []
         while let end = pending.firstIndex(of: 10) {
-            let line = pending.prefix(upTo: end); pending.removeSubrange(...end)
+            let line = pending.prefix(upTo: end)
+            pending.removeSubrange(...end)
             guard line.count < 8_192 else { throw ScreenGuardError.invalidReply }
-            guard let reply = try? JSONDecoder().decode(ScreenGuardReply.self, from: Data(line)), reply.version == 1 else { continue }
+            guard let reply = try? JSONDecoder().decode(ScreenGuardReply.self, from: Data(line)), reply.version == 1
+            else { continue }
             replies.append(reply)
         }
         return replies

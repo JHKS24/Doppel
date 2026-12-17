@@ -1,9 +1,10 @@
-# Building Doppel 1.0.0
+# Building Doppel 1.0.1
 
 [한국어](BUILDING.ko.md)
 
 Use Bash on an Apple Silicon Mac with macOS 14+, Xcode and Swift tools 6.2+,
-Python 3, Git, curl, wget, autoconf, automake, GNU libtool and nasm.
+Python 3, Git, curl, wget, autoconf, automake, GNU libtool, nasm and
+Rust (cargo) for the relay service.
 Install JDK 17 and Android SDK packages `platforms;android-35`,
 `build-tools;35.0.0`, `ndk;28.1.13356709`, `cmake;3.22.1` and
 `platform-tools` 37.0.1. The bundled screen server uses Android 36 if rebuilt.
@@ -52,8 +53,9 @@ bash "$KIT/tools/fetch_native_inputs.sh"
 This builds dav1d 1.5.3 and libusb 1.0.30 and fetches SDL 3.4.12 and FFmpeg
 8.1.2 into `AndroidRelay-Dev/work/native-cache`. Every download is hash checked.
 Alternatively, set `ANDROID_RELAY_CLONE_NATIVE_CACHE` to a prepared cache
-containing `venv/bin`, the same source archives and
-`engine/app/deps/work/install/macos-native-static`, and skip that command.
+containing `venv/bin`, `engine/app/deps/work/install/macos-native-static`
+and, in `engine/app/deps/work/sources`, the SDL and FFmpeg archives and the
+unpacked `dav1d-1.5.3` and `libusb-1.0.30` folders, and skip that command.
 The app build reads that cache and builds patched SDL and FFmpeg in this checkout.
 
 ## Apps
@@ -63,10 +65,15 @@ bash "$KIT/tools/clone_android.sh" :app:assembleCloneDebug -PrelayCloneUseDebugK
 bash "$KIT/tools/clone_mac.sh" "$RES/clients/android/app/build/outputs/apk/clone/debug/app-clone-debug.apk"
 ```
 
+`clone_mac.sh` also builds the relay service with cargo and adds the pinned
+`cloudflared` 2026.12.0 executable. It downloads the cloudflared archive into
+`AndroidRelay-Dev/work/cache` once and checks its SHA-256. Cargo needs network
+access the first time to fetch the crates pinned in `Cargo.lock`.
+
 The APK is under `clients/android/app/build/outputs/apk/clone/debug`.
 The Mac app is `AndroidRelay-Dev/work/build/clone-package/Doppel.app`.
 The Mac bundle is signed ad hoc by default and contains the APK, the native
-screen engine and product resources. These commands do not install either app.
+screen engine, the relay service, cloudflared and product resources. These commands do not install either app.
 
 ## Signed release
 
@@ -92,5 +99,5 @@ codesign --verify --deep --strict "$KIT/work/build/clone-package/Doppel.app"
 ```
 
 The signed APK is under `clients/android/app/build/outputs/apk/clone/release`.
-The marketing version is 1.0.0. Mac build 316 and Android versionCode 256 are
-retained; use unused higher build numbers before distributing an update.
+The version is 1.0.1, with Mac build 335 and Android versionCode
+267. Use higher, unused build numbers before distributing an update.

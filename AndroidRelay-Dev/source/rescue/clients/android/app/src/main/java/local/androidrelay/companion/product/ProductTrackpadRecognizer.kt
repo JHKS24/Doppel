@@ -2,7 +2,6 @@ package local.androidrelay.companion.product
 
 import kotlin.math.hypot
 
-
 internal enum class TrackpadFrameKind { DOWN, POINTER_DOWN, MOVE, POINTER_UP, UP, CANCEL }
 
 internal data class TrackpadPointer(val id: Int, val x: Float, val y: Float)

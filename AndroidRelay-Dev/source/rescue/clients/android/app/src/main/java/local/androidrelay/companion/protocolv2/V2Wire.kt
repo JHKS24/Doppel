@@ -118,7 +118,13 @@ object V2JSON {
 }
 
 object V2Bytes {
-    fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+    private const val HEX = "0123456789abcdef"
+    fun hex(bytes: ByteArray): String = buildString(bytes.size * 2) {
+        for (byte in bytes) {
+            val x = byte.toInt() and 255
+            append(HEX[x ushr 4]); append(HEX[x and 15])
+        }
+    }
     fun unhex(value: String): ByteArray {
         require(value.length % 2 == 0 && value.all { it in "0123456789abcdef" })
         return ByteArray(value.length/2) { value.substring(it*2,it*2+2).toInt(16).toByte() }

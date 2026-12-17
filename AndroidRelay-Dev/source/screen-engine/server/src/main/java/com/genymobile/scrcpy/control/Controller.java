@@ -180,7 +180,6 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
 
     public void setSurfaceCapture(SurfaceCapture surfaceCapture, CaptureControl videoCaptureControl) {
         this.surfaceCapture = surfaceCapture;
-        // Available before the controller starts, even before capture.init().
         this.videoCaptureControl = videoCaptureControl;
     }
 
@@ -564,8 +563,6 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             pointer.setUp(action == MotionEvent.ACTION_UP);
         }
 
-        // ACTION_CANCEL terminates every pointer in this gesture, unlike a
-        // single-pointer UP. Clear state after including the final coordinates.
         if (action == MotionEvent.ACTION_CANCEL) {
             pointersState.cancel();
         }

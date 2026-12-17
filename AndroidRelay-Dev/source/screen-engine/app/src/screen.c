@@ -33,7 +33,6 @@ set_aspect_ratio(struct sc_screen *screen, struct sc_size content_size) {
     if (screen->window_aspect_ratio_lock) {
         float ar = (float) content_size.width / content_size.height;
 #ifdef __APPLE__
-        // With chrome around the picture the window is the picture plus its insets.
         struct sc_relay_insets insets = sc_relay_titlebar_insets(screen->window);
         if (insets.top || insets.bottom || insets.left || insets.right) {
             struct sc_size window = sc_sdl_get_window_size(screen->window);
@@ -216,7 +215,6 @@ compute_content_rect(struct sc_size window_size, struct sc_size content_size,
 
     assert(is_icon || render_fit == SC_RENDER_FIT_LETTERBOX);
 
-    // One fit for the renderer and the tests (relay_chrome_layout.h).
     struct sc_relay_rect fitted = sc_relay_letterbox(window_size.width, window_size.height,
                                                      content_size.width, content_size.height);
     rect->x = fitted.x; rect->y = fitted.y; rect->w = fitted.w; rect->h = fitted.h;
@@ -242,8 +240,6 @@ sc_screen_update_content_rect(struct sc_screen *screen) {
     screen->rect.y += insets.top;
 }
 
-// Probe the very texture used by this renderer, at bounded resolution, while
-// leaving its last presented frame untouched. Pixels never leave this process.
 static Uint32 SDLCALL sc_relay_guard_tick(void *userdata, SDL_TimerID timer, Uint32 interval) {
     (void) userdata; (void) timer;
     sc_push_event(SC_EVENT_RELAY_GUARD_TICK);
@@ -282,8 +278,6 @@ static bool sc_relay_guard_holding_at(struct sc_screen *screen, bool rendered, u
         if (matched && !screen->relay_guard_consecutive) screen->relay_guard_sample_at = now;
         screen->relay_guard_consecutive = matched;
     }
-    // A static frame can settle without reading its pixels twice. A newer
-    // contradictory frame resets stability immediately, without a sampling delay.
     if (screen->relay_guard_consecutive
             && now - screen->relay_guard_sample_at >= SC_RELAY_MIRROR_GUARD_TEXTURE_MS) {
         if (screen->relay_guard_phase == 1 && !screen->relay_guard_black_reported) {
@@ -303,8 +297,6 @@ static bool sc_relay_guard_holding(struct sc_screen *screen, bool rendered) {
     return sc_relay_guard_holding_at(screen, rendered, SDL_GetTicks());
 }
 
-// Draw the frame texture into geometry with the screen's orientation, aligned to
-// a physical pixel. The window and the on-demand image copy draw the same way.
 static bool
 sc_screen_draw_texture(SDL_Renderer *renderer, SDL_Texture *texture,
                        SDL_FRect geometry, enum sc_orientation orientation) {
@@ -347,8 +339,6 @@ sc_screen_read_frame(struct sc_screen *screen) {
             || !screen->content_size.width || !screen->content_size.height) {
         return NULL;
     }
-    // Drawn on demand from the texture the window shows (a zero-copy texture or
-    // a copied one), at the frame's own resolution, then read back once.
     SDL_Renderer *renderer = screen->renderer;
     int w = screen->content_size.width, h = screen->content_size.height;
     SDL_Texture *target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
@@ -390,7 +380,6 @@ sc_screen_render(struct sc_screen *screen, bool update_content_rect) {
 
     SDL_Renderer *renderer = screen->renderer;
 #ifdef __APPLE__
-    // A new frame's drawable carries the present trace; redraws of a shown frame do not.
     bool trace_new = screen->relay_present_trace && screen->video
                   && screen->frame && screen->tex.texture && !screen->disconnected
                   && screen->relay_frame_serial != screen->relay_present_trace_serial;
@@ -446,7 +435,6 @@ end:
     }
     bool presented = SDL_RenderPresent(renderer);
 #ifdef __APPLE__
-    // SDL takes the drawable while presenting; only that drawable is traced.
     if (trace_new) sc_relay_present_trace_disarm();
 #endif
     if (!presented) {
@@ -469,8 +457,6 @@ end:
     if (ok && texture && screen->video && screen->frame && !screen->disconnected)
         sc_relay_titlebar_frame_presented(screen->window);
 #endif
-    // A decoded frame, successful texture draw and presentation are all
-    // required. Opening a process/window or displaying an icon is not ready.
     if (ok && texture && screen->video && !screen->disconnected
             && screen->frame && screen->frame->width > 0
             && !screen->relay_first_frame_presented) {
@@ -812,9 +798,6 @@ sc_screen_init(struct sc_screen *screen,
         goto error_destroy_renderer;
     }
 
-    // HID sends physical keys to Android's IME. Enabling the Mac IME here
-    // consumes Korean/composed key-downs, while HID discards the text events.
-    // Only SDK keyboards consume SDL text; keep HID keys on the raw path.
     if (params->kp && params->kp->ops->process_text) {
         ok = SDL_StartTextInput(screen->window);
         if (!ok) {
@@ -931,7 +914,6 @@ sc_screen_init(struct sc_screen *screen,
     #ifdef __APPLE__
     if (screen->video && !screen->camera && screen->controller) {
         sc_relay_titlebar_install(screen->window, screen->controller, screen);
-        // The native loading window may be moved/resized before metadata arrives.
         screen->window_shown_early = !(SDL_GetWindowFlags(screen->window) & SDL_WINDOW_HIDDEN);
         if (screen->im.mp && screen->im.mp->ops->process_touch && !screen->im.mp->relative_mode) {
             sc_relay_trackpad_install(screen->window, &screen->rect);
@@ -965,14 +947,10 @@ static void
 sc_screen_show_initial_window(struct sc_screen *screen) {
     if (screen->window_shown_early) {
         if (!is_windowed(screen)) {
-            // The user changed the loading window's mode before metadata.
-            // Fit its first picture when the existing restore path runs.
             screen->windowed_content_size = screen->content_size;
             screen->resize_pending = true;
         }
 #ifdef __APPLE__
-        // Geometry restoration already ran when the loading window was shown.
-        // Fit only the picture, preserving the user's current origin/long side.
         else {
             sc_relay_window_fit_content(screen->window,
                 screen->content_size.width, screen->content_size.height);
@@ -1107,8 +1085,6 @@ resize_for_content(struct sc_screen *screen, struct sc_size old_content_size,
     (void) old_content_size;
     assert(is_windowed(screen));
 #ifdef __APPLE__
-    // Fullscreen restoration and client rotation use the same picture plus
-    // chrome calculation as physical rotation.
     if (!screen->flex_display && sc_relay_window_fit_content(screen->window,
             new_content_size.width, new_content_size.height)) return;
 #endif
@@ -1116,8 +1092,6 @@ resize_for_content(struct sc_screen *screen, struct sc_size old_content_size,
     struct sc_size target_size = new_content_size;
     if (!screen->flex_display) {
         struct sc_size window_size = sc_sdl_get_window_size(screen->window);
-        // Physical rotation keeps the user's window scale even if the
-        // encoder also changed resolution during the same frame.
         target_size = sc_relay_window_for_content(window_size, new_content_size);
     }
     target_size = get_optimal_size(target_size, new_content_size, true);
@@ -1196,15 +1170,12 @@ sc_screen_apply_frame_geometry(struct sc_screen *screen, bool can_resize) {
             sc_screen_track_resize(screen, new_content_size);
         }
 
-        // Adaptive pixel counts keep the window stable. Physical rotation
-        // changes its aspect immediately on both local and Internet video.
         bool rotated = sc_relay_orientation_changed(screen->content_size,
                                                      new_content_size);
         bool cocoa_resized = false;
 #ifdef __APPLE__
         if (rotated && !screen->flex_display && !screen->camera) {
             struct sc_size old_content_size = screen->content_size;
-            // Cocoa fitting can synchronously render during the resize.
             screen->content_size = new_content_size;
             sc_screen_update_content_rect(screen);
             cocoa_resized = sc_relay_window_fit_content(screen->window,
@@ -1245,8 +1216,6 @@ sc_screen_apply_frame(struct sc_screen *screen, bool can_resize) {
         if (drawn) {
             sc_relay_zero_copy_drawn();
         } else {
-            // Unsupported renderers download future frames in the decoder.
-            // Transient frame failures copy only this frame and retry the next.
             sc_relay_zero_copy_refuse(reason);
             AVFrame *copy = av_frame_alloc();
             if (!copy || sc_relay_videotoolbox_download(copy, frame) < 0) {
@@ -1268,8 +1237,6 @@ sc_screen_apply_frame(struct sc_screen *screen, bool can_resize) {
             LOGW("Frame upload failed; retaining the last presented image");
             screen->relay_texture_retrying = true;
         }
-        // The next decoded frame may retry. Do not tear down capture, input or
-        // the network because a local texture allocation/upload was transient.
         return true;
     }
     if (screen->relay_texture_retrying) {
@@ -1526,7 +1493,6 @@ sc_screen_event_is_for_window(struct sc_screen *screen, const SDL_Event *event) 
 
 void
 sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
-    // Check before presentation gates, release tracking and mouse capture.
     if (!sc_screen_event_is_for_window(screen, event)) {
         return;
     }
@@ -1540,11 +1506,8 @@ sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event) {
     sc_relay_track(&screen->relay_inputs, event);
     switch (event->type) {
         case SDL_EVENT_WINDOW_FOCUS_LOST:
-            // Cocoa may clear mouse focus before the eventual UP, making it
-            // ownerless. End only this window's tracked inputs now; a later
-            // ownerless release stays rejected and cannot hold the next click.
             sc_relay_cancel_inputs(&screen->relay_inputs, relay_release_input, screen);
-            break; // retain the relative mouse capture handler's focus cleanup
+            break;
         case SC_EVENT_RELAY_AWAIT_FRAME:
             if (event->user.data1) {
                 sc_relay_frame_arm(&screen->relay_frame_evidence, event->user.data1, screen->relay_frame_serial);
@@ -1766,9 +1729,6 @@ sc_screen_convert_window_to_frame_coords(struct sc_screen *screen,
     // screen->rect must be initialized to avoid a division by zero
     assert(screen->rect.w && screen->rect.h);
 
-    // Preserve fractional SDL points until mapping to a framebuffer pixel.
-    // Use double for the calculation so the last inside point cannot round up
-    // to width/height. Accepted drags outside the rectangle remain unclamped.
     int32_t x = ((double) window_x - screen->rect.x) * w / screen->rect.w;
     int32_t y = ((double) window_y - screen->rect.y) * h / screen->rect.h;
 

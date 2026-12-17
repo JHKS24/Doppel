@@ -1,11 +1,16 @@
-import Foundation
 import AndroidRelayCore
+import Foundation
 
 final class MacNotificationGrantStore: @unchecked Sendable {
     enum Scope: Sendable { case connection, pairing }
-    struct Consent: Equatable, Sendable { let scope: Scope; let preview: Bool }
+    struct Consent: Equatable, Sendable {
+        let scope: Scope
+        let preview: Bool
+    }
     struct Lease: Sendable {
-        let id: UUID; let owner: MacNotificationOwner; let preview: Bool
+        let id: UUID
+        let owner: MacNotificationOwner
+        let preview: Bool
         fileprivate let consent: MacApplicationConsent?
     }
     private let lock = NSLock()
@@ -15,9 +20,12 @@ final class MacNotificationGrantStore: @unchecked Sendable {
     private var connectionRoute: String?
     private var preview = false
     private var persistenceError: (any Error)?
-    init(consentStore: MacApplicationConsentStore = .init(),
-         currentConnection: @escaping @Sendable (String) -> String? = { _ in nil }) {
-        persistence = consentStore; self.currentConnection = currentConnection
+    init(
+        consentStore: MacApplicationConsentStore = .init(),
+        currentConnection: @escaping @Sendable (String) -> String? = { _ in nil }
+    ) {
+        persistence = consentStore
+        self.currentConnection = currentConnection
     }
 
     func setGrant(_ principal: String, preview: Bool = false, scope: Scope = .connection) throws {
@@ -27,16 +35,24 @@ final class MacNotificationGrantStore: @unchecked Sendable {
             if scope == .connection, route == nil { throw MacControlErrorCode.permissionDenied }
             do {
                 if scope == .pairing {
-                    try persistence.approve(pairingID: principal, scope: .init(capability: .notifications,
-                        resource: "mac-notifications", access: preview ? "preview" : "metadata"))
+                    try persistence.approve(
+                        pairingID: principal,
+                        scope: .init(
+                            capability: .notifications,
+                            resource: "mac-notifications", access: preview ? "preview" : "metadata"))
                 } else {
                     if try persistenceError != nil || saved(principal) != nil {
                         try persistence.revoke(pairingID: principal, capability: .notifications)
                     }
-                    self.principal = principal; self.preview = preview; connectionRoute = route
+                    self.principal = principal
+                    self.preview = preview
+                    connectionRoute = route
                 }
                 persistenceError = nil
-            } catch { persistenceError = error; throw error }
+            } catch {
+                persistenceError = error
+                throw error
+            }
         }
     }
     @discardableResult
@@ -57,10 +73,19 @@ final class MacNotificationGrantStore: @unchecked Sendable {
             do {
                 try persistence.revoke(pairingID: pairingID, capability: .notifications)
                 persistenceError = nil
-            } catch { persistenceError = error; throw error }
+            } catch {
+                persistenceError = error
+                throw error
+            }
         }
     }
-    private func clearRuntime() { epoch = UUID(); principal = nil; owner = nil; connectionRoute = nil; preview = false }
+    private func clearRuntime() {
+        epoch = UUID()
+        principal = nil
+        owner = nil
+        connectionRoute = nil
+        preview = false
+    }
     @discardableResult
     private func invalidateEndedConnection() -> String? {
         guard let principal, let connectionRoute, currentConnection(principal) != connectionRoute else { return nil }
@@ -84,14 +109,17 @@ final class MacNotificationGrantStore: @unchecked Sendable {
                 throw MacControlErrorCode.permissionDenied
             }
             owner = value
-            return .init(id: epoch, owner: value, preview: consent.map { $0.scope.access == "preview" } ?? preview, consent: consent)
+            return .init(
+                id: epoch, owner: value, preview: consent.map { $0.scope.access == "preview" } ?? preview,
+                consent: consent)
         }
     }
     func current(_ lease: Lease) -> Bool {
         lock.withLock {
             invalidateEndedConnection()
             guard persistenceError == nil, epoch == lease.id,
-                  owner?.principal == lease.owner.principal, owner?.session == lease.owner.session else { return false }
+                owner?.principal == lease.owner.principal, owner?.session == lease.owner.session
+            else { return false }
             if let consent = lease.consent { return (try? persistence.contains(consent)) == true }
             return principal == lease.owner.principal
         }
@@ -106,7 +134,8 @@ final class MacNotificationGrantStore: @unchecked Sendable {
                 return released
             }
             guard owner?.route == route else { return nil }
-            epoch = UUID(); owner = nil
+            epoch = UUID()
+            owner = nil
             return nil
         }
     }

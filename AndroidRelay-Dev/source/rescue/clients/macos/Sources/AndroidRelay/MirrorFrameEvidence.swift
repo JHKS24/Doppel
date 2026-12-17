@@ -8,12 +8,14 @@ struct MirrorFrameAdmission {
     private var needsFreshReceipt = false
 
     init(admitted: Bool = true, epoch: UInt64 = 0) {
-        self.admitted = admitted; self.epoch = epoch
+        self.admitted = admitted
+        self.epoch = epoch
     }
 
     mutating func observe(admitted: Bool, epoch: UInt64) -> Update {
         let invalidated = epoch != self.epoch || (self.admitted && !admitted)
-        self.admitted = admitted; self.epoch = epoch
+        self.admitted = admitted
+        self.epoch = epoch
         if invalidated {
             hasPresentedFrame = false
             needsFreshReceipt = true
@@ -27,13 +29,15 @@ struct MirrorFrameAdmission {
 }
 
 @MainActor protocol MirrorFrameEvidenceLaunching: AnyObject {
-    func awaitPresentedFrame(_ handle: ExternalProcessHandle,
-                             completion: @escaping @MainActor () -> Void) throws
+    func awaitPresentedFrame(
+        _ handle: ExternalProcessHandle,
+        completion: @escaping @MainActor () -> Void) throws
 }
 
 @MainActor protocol MirrorVideoVisibilityLaunching: AnyObject {
-    func observeVideoVisibility(_ handle: ExternalProcessHandle,
-                                changed: @escaping @MainActor @Sendable (Bool) -> Void)
+    func observeVideoVisibility(
+        _ handle: ExternalProcessHandle,
+        changed: @escaping @MainActor @Sendable (Bool) -> Void)
 }
 
 struct MirrorFrameReceiptParser {
@@ -50,10 +54,15 @@ struct MirrorFrameReceiptParser {
                         tokens.append(String(decoding: token, as: UTF8.self))
                     }
                 }
-                line.removeAll(keepingCapacity: true); discarding = false
+                line.removeAll(keepingCapacity: true)
+                discarding = false
             } else if !discarding {
-                if line.count < 256 { line.append(byte) }
-                else { line.removeAll(keepingCapacity: true); discarding = true }
+                if line.count < 256 {
+                    line.append(byte)
+                } else {
+                    line.removeAll(keepingCapacity: true)
+                    discarding = true
+                }
             }
         }
         return tokens

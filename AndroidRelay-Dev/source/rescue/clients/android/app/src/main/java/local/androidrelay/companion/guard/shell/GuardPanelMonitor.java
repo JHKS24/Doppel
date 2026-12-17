@@ -75,12 +75,12 @@ final class GuardPanelMonitor {
 
     void beginCleanup() {
         try { updateDeadline(clock.getAsLong() + CALL_BUDGET_MS, true); }
-        catch (IllegalStateException expired) {  }
+        catch (IllegalStateException expired) { }
     }
 
     void endCleanup() {
         try { updateDeadline(Long.MAX_VALUE, false); }
-        catch (IllegalStateException expired) {  }
+        catch (IllegalStateException expired) { }
     }
     void displayChanged() { displayChanged = true; }
     long nextDelay(boolean dark) {

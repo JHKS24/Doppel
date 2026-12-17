@@ -7,7 +7,10 @@ struct FileCleanupIdentity: Sendable {
     let profileID: String
     var transferKeys: Set<String> {
         var keys: Set<String> = [pairingID]
-        if let deviceID { keys.insert(deviceID); keys.insert(profileID + ":" + deviceID) }
+        if let deviceID {
+            keys.insert(deviceID)
+            keys.insert(profileID + ":" + deviceID)
+        }
         return keys
     }
 }
@@ -20,12 +23,17 @@ struct FileCleanupIdentity: Sendable {
     private let stopInstaller: @MainActor (String) async throws -> Void
     private let eraseInstaller: @MainActor (String) async throws -> Void
     private var quiesced: [String: FileCleanupIdentity] = [:]
-    init(journal: FileTransferJournal, queue: FileTransferWorkQueue,
-         resolve: @escaping @MainActor (V2CleanupRequest) -> FileCleanupIdentity?,
-         stopInstaller: @escaping @MainActor (String) async throws -> Void = { _ in },
-         eraseInstaller: @escaping @MainActor (String) async throws -> Void = { _ in }) {
-        self.journal = journal; self.queue = queue; self.resolve = resolve
-        self.stopInstaller = stopInstaller; self.eraseInstaller = eraseInstaller
+    init(
+        journal: FileTransferJournal, queue: FileTransferWorkQueue,
+        resolve: @escaping @MainActor (V2CleanupRequest) -> FileCleanupIdentity?,
+        stopInstaller: @escaping @MainActor (String) async throws -> Void = { _ in },
+        eraseInstaller: @escaping @MainActor (String) async throws -> Void = { _ in }
+    ) {
+        self.journal = journal
+        self.queue = queue
+        self.resolve = resolve
+        self.stopInstaller = stopInstaller
+        self.eraseInstaller = eraseInstaller
     }
     func quiesce(_ request: V2CleanupRequest) async throws {
         try request.validate()
@@ -45,7 +53,8 @@ struct FileCleanupIdentity: Sendable {
             try identity.transferKeys.reduce(Int64(0)) { try $0 + journal.remove(device: $1) }
         }.value
         if let device = identity.deviceID { try await eraseInstaller(device) }
-        return try V2CleanupReceipt(generation: request.generation, owner: owner, result: .complete, removedCount: count)
+        return try V2CleanupReceipt(
+            generation: request.generation, owner: owner, result: .complete, removedCount: count)
     }
 }
 
@@ -55,9 +64,13 @@ struct FileCleanupIdentity: Sendable {
     private let library: SavedPhotoLibrary
     private let resolve: @MainActor (V2CleanupRequest) -> FileCleanupIdentity?
     private var quiesced: [String: FileCleanupIdentity] = [:]
-    init(store: ReceivedFileReceiptStore, library: SavedPhotoLibrary,
-         resolve: @escaping @MainActor (V2CleanupRequest) -> FileCleanupIdentity?) {
-        self.store = store; self.library = library; self.resolve = resolve
+    init(
+        store: ReceivedFileReceiptStore, library: SavedPhotoLibrary,
+        resolve: @escaping @MainActor (V2CleanupRequest) -> FileCleanupIdentity?
+    ) {
+        self.store = store
+        self.library = library
+        self.resolve = resolve
     }
     func quiesce(_ request: V2CleanupRequest) async throws {
         try request.validate()
@@ -73,8 +86,11 @@ struct FileCleanupIdentity: Sendable {
         let count: Int64
         if let device = identity.deviceID {
             count = Int64(try await library.removeMetadata(device: device)) + (try await store.remove(deviceID: device))
-        } else { count = 0 }
-        return try V2CleanupReceipt(generation: request.generation, owner: owner,
+        } else {
+            count = 0
+        }
+        return try V2CleanupReceipt(
+            generation: request.generation, owner: owner,
             result: library.unscopedRecordCount == 0 ? .complete : .blocked, removedCount: count)
     }
     func resumeAfterPairing(deviceID: String) async throws {

@@ -3,7 +3,6 @@ package local.androidrelay.companion.relay
 import android.content.Context
 import java.net.Socket
 import java.net.InetSocketAddress
-import local.androidrelay.companion.adb.OnDeviceAdb
 import local.androidrelay.companion.adb.RetainedShellBrokerOwner
 import local.androidrelay.companion.adb.RetainedShellProtocol
 import local.androidrelay.companion.protocolv2.*
@@ -58,8 +57,10 @@ internal class PhoneGatewayResources(private val context: Context, private val p
             RelayConfigurationStore.loadPairing(context, it)?.localOnly
         } == true
         private var realtime: GatewayRealtimeScreen? = null
-        @Volatile private var projectionCapture = false
+        @Volatile override var usesProjection = false
+            private set
         private var realtimeSender: RelayGoogleScreenSender? = null
+        private var projectionAudio: ProjectionAudioCapture? = null
         private val inputRequests = RelayTargetQueues(RelayExecution.gatewayReaders, 64)
         private val qualityRequests = RelayTargetQueues(RelayExecution.gatewayReaders)
         private var realtimeControl: GatewayRealtimeControl? = null
@@ -88,13 +89,23 @@ internal class PhoneGatewayResources(private val context: Context, private val p
                 val realtimeVideo = !audioOnly && command.parameters["media"] == RelayGoogleScreenSender.FORMAT
                 val separateVideo = realtimeVideo
                 terminalLane = if (realtimeVideo) 2 else if (audioOnly) 1 else 0
+                if (audioOnly && (!shellApproved() || !RetainedShellBrokerOwner.alive(context)) && CompositedCaptureProvider.ready) {
+                    check(command.parameters["captureMode"] == "device") { "unsupported_operation" }
+                    usesProjection = true
+                    val capture = own(ProjectionAudioCapture(CompositedCaptureProvider.audioProjection()) { close() })
+                    capture.prepare((command.parameters["channels"] as Number).toInt())
+                    projectionAudio = capture
+                    firstLane = 1
+                    preamble = ByteBuffer.allocate(69).apply { position(65); putInt(0x00616163) }.array()
+                    return
+                }
                 if (realtimeVideo) {
                     check(android.os.Build.VERSION.SDK_INT >= 31) { "unsupported_operation" }
                     realtime = GatewayRealtimeScreen(command)
                 }
                 if (command.parameters["captureBackend"] == "projection") {
                     check(separateVideo && realtimeControl == null && admitted()) { "unsupported_operation" }
-                    projectionCapture = true
+                    usesProjection = true
                     val captureToken = checkNotNull(realtime).token
                     own(CompositedCaptureProvider.bind(context, captureToken, { !closed.get() && admitted() }) { close() })
                     realtimeSender = RelayGoogleScreenSender(context, null, projectionOnly = true, localOnly = localOnly) { value ->
@@ -117,8 +128,6 @@ internal class PhoneGatewayResources(private val context: Context, private val p
                 val hash = serverAssetDigest.get { context.assets.open("screen-engine/scrcpy-server") }
                 val privateInput = shellInput(command, scid, hash, token,
                     if (!audioOnly && !separateVideo) encoderBitrate else null)
-                val apk = context.applicationInfo.sourceDir
-                require(apk.matches(Regex("/data/app/[A-Za-z0-9_./=+~\\-]+/base\\.apk"))) { "invalid" }
                 stage = 2
                 val announced = java.util.concurrent.CompletableFuture<Int>()
                 val bootstrapOutput = StringBuilder()
@@ -134,24 +143,11 @@ internal class PhoneGatewayResources(private val context: Context, private val p
                     }
                     return false
                 }
-                if (!audioOnly) {
-                    val child = RetainedShellBrokerOwner.open(context, RetainedShellProtocol.CAPTURE, privateInput, { !closed.get() && admitted() }, owner = { own(it) }, callerApproval = shellApproved)
-                    RelayExecution.gatewayReaders.execute {
-                        closed.output({ child.read(::output) }) {
-                            announced.completeExceptionally(IllegalStateException("unavailable")); close()
-                        }
-                    }
-                } else {
-                    val shell = OnDeviceAdb.openGateway(context, 0x01000001, 1048576,
-                        "host::features=shell_v2;\u0000".toByteArray(Charsets.UTF_8),
-                        callerConfiguration = pairingID?.let { RelayConfigurationStore.loadPairing(context, it) }) { own(it) }
-                    RelayExecution.gatewayReaders.execute {
-                        try {
-                            shell.readShell("CLASSPATH='$apk' /system/bin/app_process / local.androidrelay.companion.relay.GatewayShellMain '$apk'",
-                                privateInput, 12 * 60 * 60 * 1000L, ::output)
-                        } catch (_: Exception) { } finally {
-                            announced.completeExceptionally(IllegalStateException("unavailable")); close()
-                        }
+                val child = RetainedShellBrokerOwner.open(context, RetainedShellProtocol.CAPTURE, privateInput,
+                    { !closed.get() && admitted() }, owner = { own(it) }, callerApproval = shellApproved)
+                RelayExecution.gatewayReaders.execute {
+                    closed.output({ child.read(::output) }) {
+                        announced.completeExceptionally(IllegalStateException("unavailable")); close()
                     }
                 }
                 stage = 3
@@ -210,6 +206,11 @@ internal class PhoneGatewayResources(private val context: Context, private val p
                 val sent = emit(firstLane, preamble, false)
                 if (!sent) closed.reason(GatewayCaptureTermination.lane(firstLane, 2))
                 check(sent) { "unavailable" }
+            }
+            projectionAudio?.let { capture ->
+                RelayExecution.gatewayReaders.execute {
+                    closed.lane(1, capture::read, emit, ::pressure, ::close)
+                }
             }
             sockets.forEach { (lane, socket) ->
                 RelayExecution.gatewayReaders.execute {
@@ -332,7 +333,7 @@ internal class PhoneGatewayResources(private val context: Context, private val p
                 val emitEnd = endEmission.getAndSet(null)
                 realtime?.let {
                     it.close()
-                    if (!projectionCapture) RelayScreenCaptureBridge.detach(it.token)
+                    if (!usesProjection) RelayScreenCaptureBridge.detach(it.token)
                 }
                 signalSend = null
                 realtimeControl?.close(); realtimeControl = null

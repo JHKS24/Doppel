@@ -11,7 +11,6 @@ public class CaptureControl {
     private int reset = 0;
 
     private boolean videoPaused;
-    // Interrupt only this session's running encoder, never the controller/socket.
     private Runnable runningEncoder;
 
     public synchronized boolean isResetRequested() {
@@ -35,7 +34,6 @@ public class CaptureControl {
         if (paused) {
             reset(RESET_REASON_VIDEO_PAUSED);
         } else {
-            // Pause already requested one reset, even if its stop is in flight.
             notifyAll();
         }
     }
@@ -47,7 +45,7 @@ public class CaptureControl {
         if (!alreadyRequested && runningEncoder != null) {
             runningEncoder.run();
         }
-        notifyAll(); // Termination must wake an encoder waiting while hidden.
+        notifyAll();
     }
 
     public synchronized void setRunningEncoder(Runnable runningEncoder) {

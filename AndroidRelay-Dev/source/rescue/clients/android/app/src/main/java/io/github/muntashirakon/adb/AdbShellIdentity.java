@@ -11,23 +11,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-/**
- * A one-shot, in-process challenge. Only the ContentProvider may supply a caller UID, and it must
- * obtain that UID from Binder (never from the command, an Intent, a Bundle or shell output).
- * Normal application UIDs cannot acknowledge even if they learn the entire probe command.
- */
 public final class AdbShellIdentity {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final List<Challenge> active = new ArrayList<>();
     private static final int MAX_ACTIVE = 8;
     private AdbShellIdentity() { }
 
-    /**
-     * Android's UID layout: userId * 100000 + appId (AOSP UserHandle.PER_USER_RANGE).
-     * Avoids hidden getIdentifier()/getUserId() APIs. This selects a provider profile only;
-     * it is NEVER used to infer the trusted Binder caller UID.
-     * See platform/frameworks/base, android-15.0.0_r1, core/java/android/os/UserHandle.java.
-     */
     public static int androidUserIdForUid(int uid) {
         if (uid < 0) throw new IllegalArgumentException("Invalid Android UID");
         return uid / 100_000;
@@ -56,7 +45,6 @@ public final class AdbShellIdentity {
         return challenge;
     }
 
-    /** The exported provider passes Binder.getCallingUid(); it must not accept a UID argument. */
     public static synchronized boolean acknowledge(int binderUid, String token) {
         if (binderUid != 2000 && binderUid != 0) {
             throw new SecurityException("Only Android shell/root can attest an ADB endpoint");
@@ -90,7 +78,6 @@ public final class AdbShellIdentity {
             deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         }
 
-        /** A fixed, side-effect-free command. No arbitrary command or path comes from the peer. */
         public String command() throws IOException {
             synchronized (AdbShellIdentity.class) {
                 if (closed || expired()) throw new IOException("ADB identity challenge expired");

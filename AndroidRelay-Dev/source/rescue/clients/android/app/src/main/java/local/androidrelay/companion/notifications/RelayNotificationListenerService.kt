@@ -339,7 +339,8 @@ class RelayNotificationListenerService : NotificationListenerService() {
             require(!single || request.items.size == 1)
             val service = activeInstance ?: error("permission")
             val prefs = service.getSharedPreferences("notification-exact-clear.v2", MODE_PRIVATE)
-            val journal = NotificationOperationJournal.forPreferences(prefs)
+            val progress = service.getSharedPreferences("notification-exact-clear-progress.v2", MODE_PRIVATE)
+            val journal = NotificationOperationJournal.forPreferences(prefs, progress)
             val binding = local.androidrelay.companion.relay.RelayObservations.publisher.sourceEpoch +
                 (if (single) "\u0000single\u0000" else "\u0000") + request.toMap().toString()
             exactClears[request.requestID]?.let {
@@ -348,7 +349,7 @@ class RelayNotificationListenerService : NotificationListenerService() {
                 if (it.completion.isDone) return completedExactResult(it)
                 throw NotificationClearPending(it.completion)
             }
-            val initial = NotificationExactClearOperation(request).snapshot()
+            val initial = NotificationExactClearOperation(request).checkpoint()
             val saved = journal.execute(request.requestID, binding, initial) { initial }
             if (!saved.optBoolean("pending")) return saved
             val work = ExactClearWork(service, single, binding, journal, NotificationExactClearOperation(request, saved), authorized)
@@ -378,7 +379,7 @@ class RelayNotificationListenerService : NotificationListenerService() {
                     work.completion.completeExceptionally(IllegalStateException("permission"))
                     continue
                 }
-                fun persist() = work.journal.updatePending(operation.request.requestID, work.binding, operation.snapshot())
+                fun persist() = work.journal.updatePending(operation.request.requestID, work.binding, operation.checkpoint())
                 try {
                     operation.advance(read = {
                         val active = service.readActiveNotifications().filter { it.packageName != service.packageName && NotificationMetadata.eligible(it) }

@@ -178,7 +178,6 @@ static inline void sc_relay_chrome_store_name(const char *given, const char *fal
     snprintf(out, size, "%s", ok ? given : fallback);
 }
 
-
 struct sc_relay_rect { float x, y, w, h; };
 
 static inline struct sc_relay_rect sc_relay_letterbox(uint32_t w, uint32_t h, uint32_t content_w, uint32_t content_h) {
@@ -235,7 +234,6 @@ static inline void sc_relay_float_origin(struct sc_relay_rect bar, float window_
     *fx = window_w > 0 ? (bar.x + bar.w / 2) / window_w : 0.5;
     *fy = window_h > 0 ? 1 - (bar.y + bar.h / 2) / window_h : 0.92;
 }
-
 
 enum sc_relay_edge_event { SC_RELAY_EDGE_ENTER_STRIP, SC_RELAY_EDGE_EXIT_STRIP, SC_RELAY_EDGE_ENTER_BAR, SC_RELAY_EDGE_EXIT_BAR,
                            SC_RELAY_EDGE_DELAY_ELAPSED };

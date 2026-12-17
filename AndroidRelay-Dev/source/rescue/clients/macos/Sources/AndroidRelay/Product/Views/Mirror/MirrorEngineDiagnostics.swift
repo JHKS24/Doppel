@@ -14,10 +14,13 @@ actor MirrorEngineDiagnostics {
 
     func append(_ data: Data) {
         guard !data.isEmpty else { return }
-        if data.count >= Self.maximumBytes { bytes = Data(data.suffix(Self.maximumBytes)) }
-        else {
+        if data.count >= Self.maximumBytes {
+            bytes = Data(data.suffix(Self.maximumBytes))
+        } else {
             bytes.append(data)
-            if bytes.count > Self.maximumBytes { bytes = bytes.subdata(in: (bytes.count - Self.maximumBytes)..<bytes.endIndex) }
+            if bytes.count > Self.maximumBytes {
+                bytes = bytes.subdata(in: (bytes.count - Self.maximumBytes)..<bytes.endIndex)
+            }
         }
         dirty = true
         guard scheduled == nil else { return }
@@ -28,7 +31,8 @@ actor MirrorEngineDiagnostics {
     }
 
     func flush() {
-        scheduled?.cancel(); scheduled = nil
+        scheduled?.cancel()
+        scheduled = nil
         guard dirty else { return }
         dirty = false
         try? write(bytes)
@@ -37,7 +41,8 @@ actor MirrorEngineDiagnostics {
     private nonisolated static func writeFile(_ data: Data) throws {
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appending(path: "\(RelayIdentity.current.name)/Diagnostics")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         let url = directory.appending(path: "screen-engine.txt")
         try data.write(to: url, options: .atomic)

@@ -1,9 +1,9 @@
-import Combine
-@preconcurrency import IOBluetooth
 import AndroidRelayCore
 import AppKit
+import Combine
 import CoreAudio
 import Foundation
+@preconcurrency import IOBluetooth
 
 struct BluetoothPhone: Identifiable, Equatable, Sendable {
     let id: String
@@ -51,7 +51,9 @@ final class BluetoothCallController: NSObject, ObservableObject {
             }
         }
     }
-    enum AudioState: Equatable { case phoneControlled, requestingMac, macConfirmed, returningToPhone, returnUnconfirmed }
+    enum AudioState: Equatable {
+        case phoneControlled, requestingMac, macConfirmed, returningToPhone, returnUnconfirmed
+    }
     enum Failure: Equatable {
         case quarantined(HandsFreeCrashGuard.Reason), ownerUnavailable, staleEvidence, externalHeadset
         case disabled, noCall, setup(Int), timeout, instability, audio(Int), returnUnconfirmed
@@ -63,7 +65,9 @@ final class BluetoothCallController: NSObject, ObservableObject {
             release()
             if restrictToMain {
                 if !applyingMain { onMainBluetoothSelected?(selectedPhoneID) }
-            } else { UserDefaults.standard.set(selectedPhoneID, forKey: "phone.bluetooth") }
+            } else {
+                UserDefaults.standard.set(selectedPhoneID, forKey: "phone.bluetooth")
+            }
         }
     }
     @Published private(set) var state: ChannelState = .idle
@@ -73,7 +77,8 @@ final class BluetoothCallController: NSObject, ObservableObject {
     @Published private(set) var scoStatus = L10n.render("Mac 통화 소리 꺼짐")
     @Published private(set) var automaticConnectionEnabled = false
     @Published private(set) var automaticConnectionPaused = false
-    @Published private(set) var audioRoute = MacAudioRoute(inputName: L10n.render("확인 중"), outputName: L10n.render("확인 중"), outputIsBluetooth: false)
+    @Published private(set) var audioRoute = MacAudioRoute(
+        inputName: L10n.render("확인 중"), outputName: L10n.render("확인 중"), outputIsBluetooth: false)
     @Published private(set) var audioRouteMessage: String?
     @Published private(set) var audioState: AudioState = .phoneControlled
     @Published private(set) var failure: Failure?
@@ -119,15 +124,22 @@ final class BluetoothCallController: NSObject, ObservableObject {
     private var connectedPhoneIdentity: String?
     var localAdapterAddress: String?
 
-    static func forInstallation(canOwnHandsFree: Bool, identity: RelayIdentity = .current,
+    static func forInstallation(
+        canOwnHandsFree: Bool, identity: RelayIdentity = .current,
         factory: ((String) -> (any HandsFreeChannel)?)? = nil, scan: (() -> BluetoothScanResult)? = nil,
         ownerAvailable: (() -> Bool)? = nil, ownershipURL: URL? = nil,
-        openOwnershipFile: @escaping @Sendable (URL) throws -> Int32 = CallAudioResourceOwnership.openLockFile) -> BluetoothCallController {
-        let ownership = CallAudioResourceOwnership(url: ownershipURL ?? CallAudioResourceOwnership.applicationURL,
+        openOwnershipFile: @escaping @Sendable (URL) throws -> Int32 = CallAudioResourceOwnership.openLockFile
+    ) -> BluetoothCallController {
+        let ownership = CallAudioResourceOwnership(
+            url: ownershipURL ?? CallAudioResourceOwnership.applicationURL,
             openFile: openOwnershipFile)
         let available = { (ownerAvailable?() ?? true) && ownership.available }
-        let controller = BluetoothCallController(canOwnHandsFree: canOwnHandsFree, factory: factory,
-            scan: { canOwnHandsFree && available() ? (scan ?? Self.scanPhones)() : BluetoothScanResult(phones: [], audioAddresses: []) },
+        let controller = BluetoothCallController(
+            canOwnHandsFree: canOwnHandsFree, factory: factory,
+            scan: {
+                canOwnHandsFree && available()
+                    ? (scan ?? Self.scanPhones)() : BluetoothScanResult(phones: [], audioAddresses: [])
+            },
             prepareOwnership: ownership.prepare, ownerAvailable: available,
             acquireOwnership: ownership.acquire, releaseOwnership: ownership.release)
         Task { [weak controller] in
@@ -138,16 +150,20 @@ final class BluetoothCallController: NSObject, ObservableObject {
         return controller
     }
 
-    init(canOwnHandsFree: Bool = true,
-         factory: ((String) -> (any HandsFreeChannel)?)? = nil,
-         scan: (() -> BluetoothScanResult)? = nil,
-         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         prepareOwnership: @escaping () async -> Void = {},
-         ownerAvailable: @escaping () -> Bool = { true },
-         acquireOwnership: @escaping () -> Bool = { true }, releaseOwnership: @escaping () -> Void = {}) {
-        self.ownsMainRole = canOwnHandsFree; self.ownerAvailable = ownerAvailable
+    init(
+        canOwnHandsFree: Bool = true,
+        factory: ((String) -> (any HandsFreeChannel)?)? = nil,
+        scan: (() -> BluetoothScanResult)? = nil,
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        prepareOwnership: @escaping () async -> Void = {},
+        ownerAvailable: @escaping () -> Bool = { true },
+        acquireOwnership: @escaping () -> Bool = { true }, releaseOwnership: @escaping () -> Void = {}
+    ) {
+        self.ownsMainRole = canOwnHandsFree
+        self.ownerAvailable = ownerAvailable
         self.prepareOwnership = prepareOwnership
-        self.acquireOwnership = acquireOwnership; self.releaseOwnership = releaseOwnership
+        self.acquireOwnership = acquireOwnership
+        self.releaseOwnership = releaseOwnership
         self.factory = factory ?? { SystemHandsFreeChannel(address: $0) }
         self.scan = scan ?? Self.scanPhones
         self.now = now
@@ -156,14 +172,20 @@ final class BluetoothCallController: NSObject, ObservableObject {
         selectedPhoneID = UserDefaults.standard.string(forKey: "phone.bluetooth")
         if !testing && canOwnHandsFree {
             localAdapterAddress = IOBluetoothHostController.default()?.addressAsString()
-            lifecycleObservers.append(NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
-                object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.prepareForTermination() }
-            })
-            lifecycleObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
-                object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.invalidateEvidence() }
-            })
+            lifecycleObservers.append(
+                NotificationCenter.default.addObserver(
+                    forName: NSApplication.willTerminateNotification,
+                    object: nil, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.prepareForTermination() }
+                })
+            lifecycleObservers.append(
+                NSWorkspace.shared.notificationCenter.addObserver(
+                    forName: NSWorkspace.willSleepNotification,
+                    object: nil, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.invalidateEvidence() }
+                })
         }
     }
     func observePhoneIdentity(_ identity: String?) {
@@ -172,7 +194,10 @@ final class BluetoothCallController: NSObject, ObservableObject {
         connectedPhoneIdentity = identity
     }
     func setMainDeviceBluetooth(_ id: String?) {
-        restrictToMain = true; applyingMain = true; selectedPhoneID = id; applyingMain = false
+        restrictToMain = true
+        applyingMain = true
+        selectedPhoneID = id
+        applyingMain = false
     }
     private func permitsAction() -> Bool { isActionAllowed?() ?? true }
     func refresh() {
@@ -188,10 +213,14 @@ final class BluetoothCallController: NSObject, ObservableObject {
         var seen = Set<String>()
         let phones = devices.filter { $0.deviceClassMajor == 2 }.compactMap { device -> BluetoothPhone? in
             guard let address = device.addressString, seen.insert(address).inserted else { return nil }
-            return BluetoothPhone(id: address, name: device.name?.nonEmpty ?? L10n.render("연결한 폰"), isConnected: device.isConnected())
+            return BluetoothPhone(
+                id: address, name: device.name?.nonEmpty ?? L10n.render("연결한 폰"), isConnected: device.isConnected())
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        return BluetoothScanResult(phones: phones, audioAddresses: Set(devices.filter { $0.deviceClassMajor == 4 && $0.isConnected() }
-            .compactMap { $0.addressString }.map(HandsFreeConnectionPolicy.normalizedAddress)))
+        return BluetoothScanResult(
+            phones: phones,
+            audioAddresses: Set(
+                devices.filter { $0.deviceClassMajor == 4 && $0.isConnected() }
+                    .compactMap { $0.addressString }.map(HandsFreeConnectionPolicy.normalizedAddress)))
     }
     private func apply(_ result: BluetoothScanResult) {
         macAudioInventoryAvailable = result.audioInventoryAvailable
@@ -210,11 +239,14 @@ final class BluetoothCallController: NSObject, ObservableObject {
     }
     func enableMacAudioByUser() throws {
         failure = nil
-        reconnectPolicy.resumeByUser(); automaticConnectionPaused = false
+        reconnectPolicy.resumeByUser()
+        automaticConnectionPaused = false
         setAutomaticConnectionEnabled(true)
     }
     func resumeAfterInstabilityByUser() {
-        reconnectPolicy.resumeByUser(); automaticConnectionPaused = false; failure = nil
+        reconnectPolicy.resumeByUser()
+        automaticConnectionPaused = false
+        failure = nil
     }
     func beginAudioRequest() -> UUID? {
         guard pendingAudioRequest == nil, !isTerminating else { return nil }
@@ -237,14 +269,23 @@ final class BluetoothCallController: NSObject, ObservableObject {
         diagnosticEvidence = evidence
         refresh()
         let noSharedHeadset = macAudioInventoryAvailable && macAudioAddresses.isEmpty
-        guard evidence.profiles.allSatisfy({ $0.readiness == .ready || $0.readiness == .unsupported ||
-            (noSharedHeadset && $0.profile != "hfp") }) else {
-            failure = .staleEvidence; trace(.policy, reason: .stale); return false
+        guard
+            evidence.profiles.allSatisfy({
+                $0.readiness == .ready || $0.readiness == .unsupported || (noSharedHeadset && $0.profile != "hfp")
+            })
+        else {
+            failure = .staleEvidence
+            trace(.policy, reason: .stale)
+            return false
         }
-        reconnectPolicy.resumeByUser(); automaticConnectionPaused = false
-        intent = identity; evidenceAt = now()
+        reconnectPolicy.resumeByUser()
+        automaticConnectionPaused = false
+        intent = identity
+        evidenceAt = now()
         evidenceAddresses = Set(evidence.externalAddresses.map(HandsFreeConnectionPolicy.normalizedAddress))
-        if let localAdapterAddress { evidenceAddresses?.remove(HandsFreeConnectionPolicy.normalizedAddress(localAdapterAddress)) }
+        if let localAdapterAddress {
+            evidenceAddresses?.remove(HandsFreeConnectionPolicy.normalizedAddress(localAdapterAddress))
+        }
         lastHeadsetEvidence = evidenceAddresses
         phoneAudioDiagnosis = evidence.diagnosis
         trace(.intent)
@@ -253,14 +294,19 @@ final class BluetoothCallController: NSObject, ObservableObject {
     }
     func invalidateEvidence() {
         if intent != nil || handsFree != nil { trace(.policy, reason: .cancelled) }
-        evidenceAt = nil; evidenceAddresses = nil; intent = nil; release()
+        evidenceAt = nil
+        evidenceAddresses = nil
+        intent = nil
+        release()
     }
     func observeCall(_ identity: CallIdentity?, state: ProductCallState.State) {
         if state == .idle || (intent != nil && identity != nil && identity != intent) { invalidateEvidence() }
     }
     func observeExternalHeadsets(_ addresses: Set<String>?) {
-        let external = addresses.map { Set($0.map(HandsFreeConnectionPolicy.normalizedAddress)).subtracting(
-            Set(localAdapterAddress.map { [HandsFreeConnectionPolicy.normalizedAddress($0)] } ?? [])) }
+        let external = addresses.map {
+            Set($0.map(HandsFreeConnectionPolicy.normalizedAddress)).subtracting(
+                Set(localAdapterAddress.map { [HandsFreeConnectionPolicy.normalizedAddress($0)] } ?? []))
+        }
         guard let external else { return }
         if lastHeadsetEvidence != external { apply(scan()) }
         if !external.intersection(macAudioAddresses).isEmpty {
@@ -268,7 +314,9 @@ final class BluetoothCallController: NSObject, ObservableObject {
             if attempted {
                 trace(.policy, reason: .external)
             }
-            evidenceAddresses = nil; evidenceAt = nil; intent = nil
+            evidenceAddresses = nil
+            evidenceAt = nil
+            intent = nil
             if attempted { failure = .externalHeadset }
             release(preservingPhoneAudioSelection: true)
         } else if failure == .externalHeadset || failure == .staleEvidence {
@@ -278,7 +326,8 @@ final class BluetoothCallController: NSObject, ObservableObject {
     }
     private var decision: HandsFreeConnectionPolicy {
         let (call, _) = callObservation?() ?? (.unknown, nil)
-        return .evaluate(automaticEnabled: automaticConnectionEnabled, explicitRequest: intent != nil,
+        return .evaluate(
+            automaticEnabled: automaticConnectionEnabled, explicitRequest: intent != nil,
             callState: call, observationAge: 0,
             macAudioDevices: macAudioAddresses, phoneAudioDevices: evidenceAddresses,
             automaticFailures: max(reconnectPolicy.failures, reconnectPolicy.attempts >= 3 ? 3 : 0),
@@ -298,100 +347,160 @@ final class BluetoothCallController: NSObject, ObservableObject {
         guard !isTerminating, audioState != .returningToPhone else { return false }
         if state == .connecting || state == .ready { return intent != nil && permitsAction() }
         guard permitsMacAudio(), let address = selectedPhoneID else {
-            let reason: V2BluetoothReason = if failure == .externalHeadset { .external } else { switch decision.reason {
-            case .allowed: .owner
-            case .disabled: .disabled
-            case .noCall: .noCall
-            case .sharedHeadset: .external
-            case .failuresExhausted: .instability
-            default: .stale
-            } }
+            let reason: V2BluetoothReason =
+                if failure == .externalHeadset { .external } else {
+                    switch decision.reason {
+                    case .allowed: .owner
+                    case .disabled: .disabled
+                    case .noCall: .noCall
+                    case .sharedHeadset: .external
+                    case .failuresExhausted: .instability
+                    default: .stale
+                    }
+                }
             if failure == nil { failure = selectedPhoneID == nil ? .setup(-1) : .staleEvidence }
             trace(.policy, reason: reason)
             return false
         }
-        guard acquireOwnership() else { failure = .ownerUnavailable; return false }
+        guard acquireOwnership() else {
+            failure = .ownerUnavailable
+            return false
+        }
         reconnectPolicy.recordAttempt()
         guard let channel = factory(address) else {
-            recordFailure(.setup(-1), code: -1); releaseOwnershipIfIdle(); return false
+            recordFailure(.setup(-1), code: -1)
+            releaseOwnershipIfIdle()
+            return false
         }
-        let id = UUID(); connectionID = id
+        let id = UUID()
+        connectionID = id
         connectedAt = nil
-        handsFree = channel; state = .connecting; audioState = .requestingMac; failure = nil
-        diagnostic(.counter, code: 0); trace(.hfp)
+        handsFree = channel
+        state = .connecting
+        audioState = .requestingMac
+        failure = nil
+        diagnostic(.counter, code: 0)
+        trace(.hfp)
         channel.onEvent = { [weak self] event in self?.receive(event, id: id) }
         channel.connect()
         timeoutTask?.cancel()
         timeoutTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
             guard let self, connectionID == id, audioState == .requestingMac else { return }
-            recordFailure(.timeout, code: -4); release()
+            recordFailure(.timeout, code: -4)
+            release()
         }
         return true
     }
     func receive(_ event: HandsFreeChannelEvent, id: UUID) {
         if case .disconnected = event, retiring.removeValue(forKey: id) != nil {
-            retirementTasks.removeValue(forKey: id)?.cancel(); releaseOwnershipIfIdle(); return
+            retirementTasks.removeValue(forKey: id)?.cancel()
+            releaseOwnershipIfIdle()
+            return
         }
         guard id == connectionID, handsFree != nil else { return }
         switch event {
         case .connected(let code):
-            guard code == 0 else { recordFailure(.setup(code), code: code); release(); return }
-            guard intent != nil, permitsAction() else { release(); return }
-            state = .ready; connectedAt = now(); diagnostic(.recovered, code: 0); trace(.hfp, code: code)
+            guard code == 0 else {
+                recordFailure(.setup(code), code: code)
+                release()
+                return
+            }
+            guard intent != nil, permitsAction() else {
+                release()
+                return
+            }
+            state = .ready
+            connectedAt = now()
+            diagnostic(.recovered, code: 0)
+            trace(.hfp, code: code)
             routeAudioToMac()
         case .disconnected(let code):
-            if !normalCallEnded(code: code), !recordStableConnectionIfEligible() { recordFailure(.instability, code: code) }
+            if !normalCallEnded(code: code), !recordStableConnectionIfEligible() {
+                recordFailure(.instability, code: code)
+            }
             connectedAt = nil
-            handsFree = nil; scoConnected = false; state = .idle; audioState = .phoneControlled; intent = nil
+            handsFree = nil
+            scoConnected = false
+            state = .idle
+            audioState = .phoneControlled
+            intent = nil
             trace(.teardown, code: code)
-            timeoutTask?.cancel(); timeoutTask = nil
+            timeoutTask?.cancel()
+            timeoutTask = nil
             releaseOwnershipIfIdle()
         case .audioOpened(let code):
-            guard code == 0 else { recordFailure(.audio(code), code: code); release(); return }
-            guard intent != nil, permitsAction(), audioState == .requestingMac else { release(); return }
-            scoConnected = true; audioState = .macConfirmed; scoStatus = L10n.render("Mac으로 통화 중")
-            timeoutTask?.cancel(); timeoutTask = nil; diagnostic(.recovered, code: 0); trace(.sco, code: code)
+            guard code == 0 else {
+                recordFailure(.audio(code), code: code)
+                release()
+                return
+            }
+            guard intent != nil, permitsAction(), audioState == .requestingMac else {
+                release()
+                return
+            }
+            scoConnected = true
+            audioState = .macConfirmed
+            scoStatus = L10n.render("Mac으로 통화 중")
+            timeoutTask?.cancel()
+            timeoutTask = nil
+            diagnostic(.recovered, code: 0)
+            trace(.sco, code: code)
         case .audioClosed(let code):
             scoConnected = false
-            if audioState == .returningToPhone { finishRelease(confirmed: code == 0) }
-            else {
-                if !normalCallEnded(code: code), !recordStableConnectionIfEligible() { recordFailure(.instability, code: code) }
-                intent = nil; evidenceAt = nil; evidenceAddresses = nil
+            if audioState == .returningToPhone {
+                finishRelease(confirmed: code == 0)
+            } else {
+                if !normalCallEnded(code: code), !recordStableConnectionIfEligible() {
+                    recordFailure(.instability, code: code)
+                }
+                intent = nil
+                evidenceAt = nil
+                evidenceAddresses = nil
                 finishRelease(confirmed: code == 0)
             }
         }
     }
     func disconnect() {
-        reconnectPolicy.suspendByUser(); automaticConnectionPaused = true; release()
+        reconnectPolicy.suspendByUser()
+        automaticConnectionPaused = true
+        release()
     }
     private func release(preservingPhoneAudioSelection: Bool = false) {
         audioRequestGeneration = UUID()
         pendingAudioRequest = nil
-        intent = nil; evidenceAt = nil; evidenceAddresses = nil
+        intent = nil
+        evidenceAt = nil
+        evidenceAddresses = nil
         guard audioState != .returningToPhone else { return }
-        timeoutTask?.cancel(); timeoutTask = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
         guard let channel = handsFree else { return }
         if scoConnected || audioState == .macConfirmed {
             audioState = .returningToPhone
-            if preservingPhoneAudioSelection { channel.disconnectAudio() }
-            else { channel.audioToPhone() }
+            if preservingPhoneAudioSelection { channel.disconnectAudio() } else { channel.audioToPhone() }
             let id = connectionID
             timeoutTask = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 guard let self, connectionID == id, audioState == .returningToPhone else { return }
                 finishRelease(confirmed: false)
             }
-        } else { finishRelease(confirmed: true) }
+        } else {
+            finishRelease(confirmed: true)
+        }
     }
     private func finishRelease(confirmed: Bool) {
-        timeoutTask?.cancel(); timeoutTask = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
         _ = recordStableConnectionIfEligible()
         connectedAt = nil
-        let old = handsFree, retiredID = connectionID; handsFree = nil
+        let old = handsFree
+        let retiredID = connectionID
+        handsFree = nil
         if let old { retiring[connectionID] = old }
         connectionID = UUID()
-        scoConnected = false; state = .idle
+        scoConnected = false
+        state = .idle
         audioState = confirmed ? .phoneControlled : .returnUnconfirmed
         if !confirmed { failure = .returnUnconfirmed }
         scoStatus = L10n.render("Mac 통화 소리 꺼짐")
@@ -403,8 +512,9 @@ final class BluetoothCallController: NSObject, ObservableObject {
     }
     private func normalCallEnded(code: Int) -> Bool {
         guard code == 0, let (state, observedAt) = callObservation?(), state == .idle,
-              let observedAt, Date().timeIntervalSince(observedAt) >= 0,
-              Date().timeIntervalSince(observedAt) <= 5 else { return false }
+            let observedAt, Date().timeIntervalSince(observedAt) >= 0,
+            Date().timeIntervalSince(observedAt) <= 5
+        else { return false }
         return true
     }
     private func observeRetirement(_ id: UUID) {
@@ -437,50 +547,62 @@ final class BluetoothCallController: NSObject, ObservableObject {
         return true
     }
     private func recordFailure(_ reason: Failure, code: Int) {
-        failure = reason; reconnectPolicy.recordFailure()
+        failure = reason
+        reconnectPolicy.recordFailure()
         automaticConnectionPaused = reconnectPolicy.isSuspendedByUser
         diagnostic(.failure, code: code)
-        trace(.policy, reason: reason == .instability ? .instability : reason == .timeout ? .timeout : .unavailable, code: code)
+        trace(
+            .policy, reason: reason == .instability ? .instability : reason == .timeout ? .timeout : .unavailable,
+            code: code)
     }
     private func trace(_ phase: V2BluetoothPhase, reason: V2BluetoothReason = .none, code: Int = 0) {
         let time = now()
         if diagnosticStartedAt == nil { diagnosticStartedAt = time }
         let evidence = diagnosticEvidence
-        func count(_ profile: String) -> Int64 { Int64(min(64, max(0, evidence?.profiles.first { $0.profile == profile }?.connectedCount ?? 0))) }
+        func count(_ profile: String) -> Int64 {
+            Int64(min(64, max(0, evidence?.profiles.first { $0.profile == profile }?.connectedCount ?? 0)))
+        }
         let own = localAdapterAddress.map(HandsFreeConnectionPolicy.normalizedAddress)
         let addresses = Set((evidence?.externalAddresses ?? []).map(HandsFreeConnectionPolicy.normalizedAddress))
         let external = addresses.subtracting(Set(own.map { [$0] } ?? []))
         let age = evidenceAt.map { Int64(max(0, min(604_800_000, (time - $0) * 1000))) } ?? -1
         let initialAge = evidence?.profiles.map(\.ageMs).max() ?? 0
-        guard let value = try? V2BluetoothTransition(phase: phase, reason: reason,
-            elapsedMs: Int64(max(0, min(604_800_000, (time - (diagnosticStartedAt ?? time)) * 1000))),
-            callAgeMs: age, profileAgeMs: age < 0 ? -1 : min(604_800_000, age + initialAge),
-            readiness: evidence?.isFresh == true ? .ready : .unknown,
-            hfpCount: count("hfp"), a2dpCount: count("a2dp"), leCount: count("le_audio"),
-            selfPresent: evidence?.selfPresent ?? (own.map(addresses.contains) ?? false), externalPresent: !external.isEmpty,
-            sharedPresent: !external.intersection(macAudioAddresses).isEmpty,
-            hfpConnected: state == .ready, scoConnected: scoConnected,
-            owner: canOwnHandsFree ? .main : .forwardedHelper, attempts: Int64(min(3, reconnectPolicy.attempts)),
-            nativeCode: Int64(code)) else { return }
-        if let onDiagnostic { onDiagnostic(value) }
-        else { Task { await ProductDiagnostics.shared.record(value) } }
+        guard
+            let value = try? V2BluetoothTransition(
+                phase: phase, reason: reason,
+                elapsedMs: Int64(max(0, min(604_800_000, (time - (diagnosticStartedAt ?? time)) * 1000))),
+                callAgeMs: age, profileAgeMs: age < 0 ? -1 : min(604_800_000, age + initialAge),
+                readiness: evidence?.isFresh == true ? .ready : .unknown,
+                hfpCount: count("hfp"), a2dpCount: count("a2dp"), leCount: count("le_audio"),
+                selfPresent: evidence?.selfPresent ?? (own.map(addresses.contains) ?? false),
+                externalPresent: !external.isEmpty,
+                sharedPresent: !external.intersection(macAudioAddresses).isEmpty,
+                hfpConnected: state == .ready, scoConnected: scoConnected,
+                owner: canOwnHandsFree ? .main : .forwardedHelper, attempts: Int64(min(3, reconnectPolicy.attempts)),
+                nativeCode: Int64(code))
+        else { return }
+        if let onDiagnostic { onDiagnostic(value) } else { Task { await ProductDiagnostics.shared.record(value) } }
     }
     private func diagnostic(_ event: V2DiagnosticEvent, code: Int) {
-        guard let value = try? V2Diagnostic(category: .bluetooth, event: event,
-            code: Int64(code),
-            count: 1, lane: -1, byteCount: 0, lastFailureAgeSeconds: 0) else { return }
+        guard
+            let value = try? V2Diagnostic(
+                category: .bluetooth, event: event,
+                code: Int64(code),
+                count: 1, lane: -1, byteCount: 0, lastFailureAgeSeconds: 0)
+        else { return }
         Task { await ProductDiagnostics.shared.record(value) }
     }
     func accept() { requestPhoneAnswer?() }
     func hangUp() { requestPhoneEnd?() }
     func routeAudioToMac() {
         guard intent != nil, state == .ready, permitsAction() else { return }
-        audioState = .requestingMac; scoStatus = L10n.render("Mac 통화 소리 준비 중")
+        audioState = .requestingMac
+        scoStatus = L10n.render("Mac 통화 소리 준비 중")
         handsFree?.audioToMac()
     }
     func finishCurrentCallAudio() { release() }
     func routeAudioToPhone() { release() }
-    func refreshCalls() {  }
+    func refreshCalls() {}
     func openSoundSettings() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension") else { return }
         NSWorkspace.shared.open(url)
@@ -488,7 +610,9 @@ final class BluetoothCallController: NSObject, ObservableObject {
     func refreshAudioRoute() {
         let input = Self.defaultAudioDevice(selector: kAudioHardwarePropertyDefaultInputDevice)
         let output = Self.defaultAudioDevice(selector: kAudioHardwarePropertyDefaultOutputDevice)
-        let next = MacAudioRoute(inputName: Self.audioDeviceName(input), outputName: Self.audioDeviceName(output), outputIsBluetooth: Self.isBluetoothAudioDevice(output))
+        let next = MacAudioRoute(
+            inputName: Self.audioDeviceName(input), outputName: Self.audioDeviceName(output),
+            outputIsBluetooth: Self.isBluetoothAudioDevice(output))
         if audioRoute != next { audioRoute = next }
     }
 
@@ -542,6 +666,6 @@ final class BluetoothCallController: NSObject, ObservableObject {
     }
 }
 
-private extension String {
-    var nonEmpty: String? { isEmpty ? nil : self }
+extension String {
+    fileprivate var nonEmpty: String? { isEmpty ? nil : self }
 }

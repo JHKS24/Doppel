@@ -1,0 +1,268 @@
+import AndroidRelayCore
+import Combine
+import Foundation
+
+@MainActor final class DoppAgent: ObservableObject {
+    @Published var showRules = false
+    @Published var filter: UUID?
+    @Published private(set) var book: DoppRuleBook?
+    @Published private(set) var issue: String?
+    @Published private(set) var working = false
+    @Published private(set) var waitingForPhone = false
+    @Published var deliveryIssue: String?
+    private let ready: () -> Bool
+    private let archive: NotificationArchiveStore
+    private let visible: (DoppNotice, String) -> Bool
+    private let alert: (String, String) async -> Bool
+    private let clear: (DoppNotice, String) async -> Bool
+    private let summarize: (UUID, String, [DoppNotice]) async throws -> String
+    private var membershipRevision = 0
+    private var selected: String?
+    private var timer: Task<Void, Never>?
+    private var loading: Task<Void, Never>?
+    private var writing: Task<Bool, Never>?
+
+    init(
+        archive: NotificationArchiveStore,
+        ready: @escaping () -> Bool = { true },
+        visible: @escaping (DoppNotice, String) -> Bool,
+        alert: @escaping (String, String) async -> Bool,
+        clear: @escaping (DoppNotice, String) async -> Bool,
+        summarize: @escaping (UUID, String, [DoppNotice]) async throws -> String
+    ) {
+        self.archive = archive
+        self.ready = ready
+        self.visible = visible
+        self.alert = alert
+        self.clear = clear
+        self.summarize = summarize
+    }
+
+    var items: [DoppNotice] {
+        guard let book else { return [] }
+        let allowed = book.items.filter { visible($0, book.device) }
+        let ids = Set(allowed.map(\.id))
+        return allowed.map { item in
+            var item = item
+            if let sources = item.summarySources, !ids.isSuperset(of: sources) { item.summary = nil }
+            return item
+        }
+    }
+
+    func select(_ device: String?) {
+        guard device != selected || book == nil && loading == nil else { return }
+        timer?.cancel()
+        loading?.cancel()
+        membershipRevision &+= 1
+        book = nil
+        selected = device
+        waitingForPhone = false
+        deliveryIssue = nil
+        filter = nil
+        issue = nil
+        guard let device else {
+            loading = nil
+            return
+        }
+        loading = Task { [weak self, archive, writing] in
+            _ = await writing?.value
+            do {
+                var loaded = try await archive.doppRules(device: device)
+                guard !Task.isCancelled, let self else { return }
+                let pruned = loaded.prune(at: Date())
+                membershipRevision &+= 1
+                book = loaded
+                loading = nil
+                if pruned { _ = await save() }
+                schedule()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.loading = nil
+                self?.issue = L10n.render("저장한 규칙을 열지 못했어요. Mac 잠금을 해제한 뒤 다시 시도하세요.")
+            }
+        }
+    }
+
+    func receive(_ incoming: [AndroidNotificationSnapshot], device: String?, now: Date = Date()) async {
+        if selected != device { select(device) }
+        await loading?.value
+        guard book?.device == device, var current = book, !current.rules.isEmpty, !incoming.isEmpty else { return }
+        current.collect(incoming, now: now)
+        guard current != book else { return }
+        membershipRevision &+= 1
+        book = current
+        if working { _ = await save() } else { await process(now: now, collected: true) }
+    }
+
+    @discardableResult func update(_ change: (inout DoppRuleBook) -> Void) async -> Bool {
+        guard var current = book else { return false }
+        issue = nil
+        change(&current)
+        _ = current.prune(at: Date())
+        membershipRevision &+= 1
+        book = current
+        let ok = await save()
+        if ok { schedule() }
+        return ok
+    }
+
+    private func save() async -> Bool {
+        guard let value = book else { return false }
+        let task = Task { [archive, writing] in
+            _ = await writing?.value
+            do {
+                try await archive.saveDoppRules(value)
+                return true
+            } catch {
+                guard selected == value.device else { return false }
+                issue =
+                    error as? V2Error == .size
+                    ? L10n.render("모아보기 저장 공간이 부족해요. 지난 항목을 비운 뒤 다시 저장하세요.")
+                    : L10n.render("이 Mac에 저장하지 못했어요. 폰 알림은 그대로 두었습니다.")
+                return false
+            }
+        }
+        writing = task
+        return await task.value && selected == value.device
+    }
+
+    func retry() async {
+        issue = nil
+        if let selected, book == nil { select(selected) } else if await save() { await process() }
+    }
+
+    func resumeIfWaiting() {
+        guard waitingForPhone, ready() else { return }
+        waitingForPhone = false
+        schedule()
+    }
+
+    func summarizeOnMac(_ id: UUID) async {
+        guard !working, let current = book,
+            let item = current.items.first(where: { $0.id == id }), item.summary == nil, visible(item, current.device)
+        else { return }
+        working = true
+        defer {
+            working = false
+            schedule()
+        }
+        deliveryIssue = nil
+        do {
+            let summary = try await DoppSummaryMethod.onDevice(
+                DoppPrompts.notificationData([item]), instructions: DoppPrompts.digest)
+            guard book?.device == current.device, visible(item, current.device),
+                let index = book?.items.firstIndex(where: { $0.id == id })
+            else { return }
+            book?.items[index].summary = String(summary.prefix(1800))
+            book?.items[index].summarySources = [id]
+            book?.items[index].summarizedOnMac = true
+            _ = await save()
+        } catch {
+            if book?.device == current.device {
+                deliveryIssue = DoppSummaryMethod.deviceIssue ?? L10n.render("이 Mac에서 요약하지 못했어요. 원문은 그대로 남아 있습니다.")
+            }
+        }
+    }
+
+    private func schedule() {
+        timer?.cancel()
+        if waitingForPhone && book?.items.contains(where: { $0.due != nil }) != true { waitingForPhone = false }
+        guard let book, !book.items.isEmpty else { return }
+        let next = waitingForPhone ? nil : book.items.compactMap(\.due).min()
+        let expiry = book.items.map(\.date).min()?.addingTimeInterval(Double(book.keepDays) * 86400)
+        guard let fire = [next, expiry].compactMap({ $0 }).min() else { return }
+        timer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0.1, fire.timeIntervalSinceNow))) } catch { return }
+            self?.timer = nil
+            await self?.process()
+        }
+    }
+
+    func process(now: Date = Date(), collected: Bool = false) async {
+        guard !working, var current = book else { return }
+        working = true
+        defer {
+            working = false
+            schedule()
+        }
+        let pruned = current.prune(at: now)
+        let due = current.items.filter { ($0.due ?? .distantFuture) <= now }
+        waitingForPhone = !due.isEmpty && !ready()
+        if waitingForPhone || due.isEmpty {
+            if pruned { book = current }
+            if pruned || collected { _ = await save() }
+            return
+        }
+        for i in current.items.indices where (current.items[i].due ?? .distantFuture) <= now {
+            current.items[i].due = nil
+        }
+        book = current
+        guard await save() else { return }
+        let batches = Dictionary(grouping: due, by: \.ruleID)
+        var indexedRevision: Int?
+        var activeIDs: Set<UUID> = []
+        var rules: [UUID: DoppRule] = [:]
+        func stillActive(_ item: DoppNotice, under rule: DoppRule) -> Bool {
+            guard let active = book, active.device == current.device else { return false }
+            if indexedRevision != membershipRevision {
+                activeIDs = Set(active.items.lazy.map(\.id))
+                rules.removeAll(keepingCapacity: true)
+                for entry in active.rules { rules[entry.id] = entry }
+                indexedRevision = membershipRevision
+            }
+            return rules[rule.id] == rule && activeIDs.contains(item.id)
+        }
+        var summaries: [UUID: (text: String, sources: [UUID], local: Bool)] = [:]
+        var dismissals: [UUID: Bool] = [:]
+        var bySource: [String: Bool] = [:]
+        for rule in current.rules where rule.enabled {
+            guard let pending = batches[rule.id] else { continue }
+            let batch = pending.filter { visible($0, current.device) }
+            guard let first = batch.first, stillActive(first, under: rule) else { continue }
+            if rule.action == .brief {
+                do {
+                    let summary: String
+                    if let account = rule.summaryAccount {
+                        summary = try await summarize(account, rule.instructions, batch)
+                    } else {
+                        summary = try await DoppSummaryMethod.onDevice(
+                            DoppPrompts.notificationData(batch),
+                            instructions: DoppPrompts.digest + "\n" + rule.instructions)
+                    }
+                    guard stillActive(first, under: rule) else { continue }
+                    summaries[first.id] = (String(summary.prefix(1800)), batch.map(\.id), rule.summaryAccount == nil)
+                } catch {
+                    guard book?.device == current.device else { return }
+                    deliveryIssue =
+                        rule.summaryAccount == nil
+                        ? (DoppSummaryMethod.deviceIssue ?? L10n.render("이 Mac에서 요약하지 못했어요. 원문은 그대로 남아 있습니다."))
+                        : AIConnections.message(for: error)
+                }
+            }
+            if batch.contains(where: \.announce), book?.device == current.device {
+                let sent = await alert("dopp.rule." + rule.id.uuidString, L10n.render("확인할 알림이 \(batch.count)개 있어요."))
+                if !sent { deliveryIssue = L10n.render("알림을 모아 두었어요. 배너를 받으려면 Mac의 알림 설정을 확인하세요.") }
+            }
+            if rule.dismissAfterSaving {
+                for item in batch {
+                    guard stillActive(item, under: rule) else { break }
+                    if bySource[item.source] == nil { bySource[item.source] = await clear(item, current.device) }
+                    dismissals[item.id] = bySource[item.source]
+                }
+            }
+        }
+        if !summaries.isEmpty || !dismissals.isEmpty, var latest = book, latest.device == current.device {
+            for i in latest.items.indices {
+                let id = latest.items[i].id
+                if let cleared = dismissals[id] { latest.items[i].cleared = cleared }
+                if let summary = summaries[id] {
+                    latest.items[i].summary = summary.text
+                    latest.items[i].summarySources = summary.sources
+                    latest.items[i].summarizedOnMac = summary.local
+                }
+            }
+            book = latest
+        }
+        if book?.device == current.device, book != current { _ = await save() }
+    }
+}

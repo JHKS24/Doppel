@@ -21,10 +21,14 @@ import Foundation
         if let error = error as? ProductError, case .notConnected = error { return true }
         return false
     }
-    init(_ connection: GatewayConnection,
-         now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
-         sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
-        self.connection = connection; clockNow = now; renewalSleep = sleep
+    init(
+        _ connection: GatewayConnection,
+        now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+        sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
+        self.connection = connection
+        clockNow = now
+        renewalSleep = sleep
         renewalAt = now() + .seconds(2)
     }
     func waitForRenewal() async throws {
@@ -34,7 +38,8 @@ import Foundation
     }
     func acquire() async throws -> V2GatewayResult {
         let started = clockNow()
-        let result = try await connection.request(.guardAcquire, parameters: ["proof": .string("begin")], timeout: .seconds(25))
+        let result = try await connection.request(
+            .guardAcquire, parameters: ["proof": .string("begin")], timeout: .seconds(25))
         guard let id = result.resourceID, result.guardPhase != nil else { throw V2Error.invalid }
         resourceID = id
         if result.guardPhase == .active, started.duration(to: clockNow()) >= .seconds(3) {
@@ -48,7 +53,8 @@ import Foundation
     func proof(_ value: String) async throws -> V2GatewayResult {
         guard let resourceID else { throw GatewayError.closed }
         let started = clockNow()
-        let result = try await connection.request(.guardAcquire, resourceID: resourceID, parameters: ["proof": .string(value)])
+        let result = try await connection.request(
+            .guardAcquire, resourceID: resourceID, parameters: ["proof": .string(value)])
         guard self.resourceID == resourceID, result.resourceID == resourceID else { throw V2Error.invalid }
         return try accepted(result, started: started)
     }
@@ -56,17 +62,20 @@ import Foundation
         guard let resourceID else { throw GatewayError.closed }
         guard remaining > .zero else { throw GatewayError.timedOut }
         let started = clockNow()
-        let result = try await connection.request(.guardRenew, resourceID: resourceID, timeout: min(.seconds(3), remaining))
+        let result = try await connection.request(
+            .guardRenew, resourceID: resourceID, timeout: min(.seconds(3), remaining))
         guard self.resourceID == resourceID, result.resourceID == resourceID else { throw V2Error.invalid }
         return try accepted(result, started: started)
     }
     func release(_ action: ScreenGuardReleaseBehavior) async throws -> V2GatewayResult {
         guard let resourceID = resourceID ?? releasedResourceID else { throw GatewayError.closed }
-        let result = try await connection.request(.guardRelease, resourceID: resourceID,
+        let result = try await connection.request(
+            .guardRelease, resourceID: resourceID,
             parameters: ["action": .string(action.rawValue)], timeout: .seconds(5))
         guard self.resourceID == resourceID || releasedResourceID == resourceID,
-              result.resourceID == resourceID,
-              result.guardPhase == .released else { throw V2Error.invalid }
+            result.resourceID == resourceID,
+            result.guardPhase == .released
+        else { throw V2Error.invalid }
         self.resourceID = nil
         releasedResourceID = nil
         releaseReason = result.guardReason
@@ -83,7 +92,8 @@ import Foundation
             protectedUntil = nil
             if result.guardPhase == .released {
                 releasedResourceID = resourceID
-                resourceID = nil; releaseReason = result.guardReason
+                resourceID = nil
+                releaseReason = result.guardReason
             }
         }
         return result

@@ -1,5 +1,5 @@
-import Foundation
 import AndroidRelayCore
+import Foundation
 
 struct HelperProbeFreshness: Sendable, Equatable {
     let kind: String
@@ -27,7 +27,8 @@ struct HelperProbeSnapshot: Sendable {
     let fields: [String: HelperProbeField]
     let knownLiterals: [String: String]
     init(fields: [String: HelperProbeField], knownLiterals: [String: String] = [:]) {
-        self.fields = fields; self.knownLiterals = knownLiterals
+        self.fields = fields
+        self.knownLiterals = knownLiterals
     }
 }
 
@@ -51,12 +52,26 @@ struct HelperProbeObservation: Sendable {
     var ok: Bool { fields.values.contains { $0.status == "read" } }
 
     func json() -> HelperJSON {
-        .object(["schemaVersion": .int(1), "observationID": .string(observationID), "probeID": .string(probeID),
+        .object([
+            "schemaVersion": .int(1), "observationID": .string(observationID), "probeID": .string(probeID),
             "target": .object(["device": .string(target.device), "installationID": .string(target.installationID)]),
-            "scope": .string(scope), "source": .array(source.map(HelperJSON.string)), "observedAtUtcMs": .string(String(observedAtUtcMs)),
-            "freshness": .object(fields.mapValues { .object(["kind": .string($0.freshness.kind), "ageMs": $0.freshness.ageMs.map(HelperJSON.int) ?? .null]) }),
-            "fields": .object(fields.mapValues { .object(["status": .string($0.status), "value": $0.value, "reason": $0.reason.map(HelperJSON.string) ?? .null]) }),
-            "ok": .bool(ok)])
+            "scope": .string(scope), "source": .array(source.map(HelperJSON.string)),
+            "observedAtUtcMs": .string(String(observedAtUtcMs)),
+            "freshness": .object(
+                fields.mapValues {
+                    .object([
+                        "kind": .string($0.freshness.kind), "ageMs": $0.freshness.ageMs.map(HelperJSON.int) ?? .null,
+                    ])
+                }),
+            "fields": .object(
+                fields.mapValues {
+                    .object([
+                        "status": .string($0.status), "value": $0.value,
+                        "reason": $0.reason.map(HelperJSON.string) ?? .null,
+                    ])
+                }),
+            "ok": .bool(ok),
+        ])
     }
 }
 
@@ -68,7 +83,11 @@ struct HelperProbeEvidence: Sendable {
 }
 
 final class HelperProbeEvidenceStore: @unchecked Sendable {
-    private struct Key: Hashable { let probeID: String; let target: HelperProbeTarget; let scope: String }
+    private struct Key: Hashable {
+        let probeID: String
+        let target: HelperProbeTarget
+        let scope: String
+    }
     private var observations = [String: HelperProbeObservation]()
     private var newest = [Key: String]()
     private let lock = NSLock()
@@ -80,7 +99,9 @@ final class HelperProbeEvidenceStore: @unchecked Sendable {
     }
     func field(observationID: String, name: String) -> HelperProbeEvidence? {
         lock.withLock {
-            guard let observation = observations[observationID], let field = observation.fields[name], field.status == "read" else { return nil }
+            guard let observation = observations[observationID], let field = observation.fields[name],
+                field.status == "read"
+            else { return nil }
             return .init(observation: observation, fieldName: name, value: field.value, freshness: field.freshness)
         }
     }
@@ -90,10 +111,17 @@ final class HelperProbeEvidenceStore: @unchecked Sendable {
             guard observations[observation.observationID] == nil else { throw HelperError.conflict }
             guard observation.ok else { return }
             observations[observation.observationID] = observation
-            newest[.init(probeID: observation.probeID, target: observation.target, scope: observation.scope)] = observation.observationID
+            newest[.init(probeID: observation.probeID, target: observation.target, scope: observation.scope)] =
+                observation.observationID
         }
     }
-    func close() { lock.withLock { closed = true; observations.removeAll(); newest.removeAll() } }
+    func close() {
+        lock.withLock {
+            closed = true
+            observations.removeAll()
+            newest.removeAll()
+        }
+    }
 }
 
 struct HelperProbeResult: Sendable {
@@ -110,16 +138,24 @@ struct HelperProbeResult: Sendable {
     private let uuid: @Sendable () -> String
     private enum Timeout: Error { case expired }
 
-    init(catalog: HelperProbeCatalog, device: String, installationID: String, source: any HelperProbeSource,
-         evidence: HelperProbeEvidenceStore = .init(), clock: HelperClock = .init(),
-         uuid: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }) throws {
+    init(
+        catalog: HelperProbeCatalog, device: String, installationID: String, source: any HelperProbeSource,
+        evidence: HelperProbeEvidenceStore = .init(), clock: HelperClock = .init(),
+        uuid: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }
+    ) throws {
         guard ["mac", "phone"].contains(device) else { throw HelperError.invalid }
         try HelperWire.uuid(.string(installationID))
-        self.catalog = catalog; self.target = .init(device: device, installationID: installationID)
-        self.source = source; self.evidence = evidence; self.clock = clock; self.uuid = uuid
+        self.catalog = catalog
+        self.target = .init(device: device, installationID: installationID)
+        self.source = source
+        self.evidence = evidence
+        self.clock = clock
+        self.uuid = uuid
     }
 
-    func run(_ id: String, arguments: HelperJSON = .object([:]), redactor: HelperRedactor = .init(), deadline: Int64? = nil) async throws -> HelperProbeResult {
+    func run(
+        _ id: String, arguments: HelperJSON = .object([:]), redactor: HelperRedactor = .init(), deadline: Int64? = nil
+    ) async throws -> HelperProbeResult {
         let definition = try catalog.validate(id: id, device: target.device, arguments: arguments)
         try Task.checkCancellation()
         let started = clock.monotonic()
@@ -130,7 +166,10 @@ struct HelperProbeResult: Sendable {
         do {
             snapshot = try await withThrowingTaskGroup(of: HelperProbeSnapshot.self) { group in
                 group.addTask { try await self.source.collect(id, arguments: arguments) }
-                group.addTask { [clock] in try await clock.sleep(timeoutMs); throw Timeout.expired }
+                group.addTask { [clock] in
+                    try await clock.sleep(timeoutMs)
+                    throw Timeout.expired
+                }
                 defer { group.cancelAll() }
                 return try await group.next()!
             }
@@ -154,13 +193,18 @@ struct HelperProbeResult: Sendable {
         var redactedFields = [String: HelperProbeField]()
         for name in snapshot.fields.keys.sorted() {
             let field = snapshot.fields[name]!
-            redactedFields[name] = HelperProbeField(status: field.status, value: updated.redact(field.value, known: snapshot.knownLiterals),
-                reason: field.reason.map { updated.redact($0, known: snapshot.knownLiterals) }, freshness: field.freshness)
+            redactedFields[name] = HelperProbeField(
+                status: field.status, value: updated.redact(field.value, known: snapshot.knownLiterals),
+                reason: field.reason.map { updated.redact($0, known: snapshot.knownLiterals) },
+                freshness: field.freshness)
         }
-        let redacted = HelperProbeObservation(observationID: raw.observationID, probeID: raw.probeID, target: raw.target,
-            scope: raw.scope, source: raw.source, observedAtUtcMs: raw.observedAtUtcMs, fields: redactedFields).json()
+        let redacted = HelperProbeObservation(
+            observationID: raw.observationID, probeID: raw.probeID, target: raw.target,
+            scope: raw.scope, source: raw.source, observedAtUtcMs: raw.observedAtUtcMs, fields: redactedFields
+        ).json()
         guard try redacted.data().count <= HelperProbeCatalog.resultLimitBytes else {
-            return try failed(definition, arguments: arguments, reason: "tooLarge", redactor: redactor,
+            return try failed(
+                definition, arguments: arguments, reason: "tooLarge", redactor: redactor,
                 observationID: raw.observationID, observedAt: raw.observedAtUtcMs)
         }
         try Task.checkCancellation()
@@ -168,19 +212,29 @@ struct HelperProbeResult: Sendable {
         return .init(observation: redacted, redactor: updated)
     }
 
-    private func observation(_ definition: HelperProbeDefinition, arguments: HelperJSON, fields: [String: HelperProbeField],
-                             observationID: String? = nil, observedAt: Int64? = nil) throws -> HelperProbeObservation {
-        let id = observationID ?? uuid(), at = observedAt ?? clock.utc()
-        try HelperWire.uuid(.string(id)); guard at >= 0 else { throw HelperError.invalid }
-        return .init(observationID: id, probeID: definition.id, target: target, scope: definition.resolvedScope(arguments: arguments),
+    private func observation(
+        _ definition: HelperProbeDefinition, arguments: HelperJSON, fields: [String: HelperProbeField],
+        observationID: String? = nil, observedAt: Int64? = nil
+    ) throws -> HelperProbeObservation {
+        let id = observationID ?? uuid()
+        let at = observedAt ?? clock.utc()
+        try HelperWire.uuid(.string(id))
+        guard at >= 0 else { throw HelperError.invalid }
+        return .init(
+            observationID: id, probeID: definition.id, target: target,
+            scope: definition.resolvedScope(arguments: arguments),
             source: definition.source, observedAtUtcMs: at, fields: fields)
     }
 
-    private func failed(_ definition: HelperProbeDefinition, arguments: HelperJSON, reason: String, redactor: HelperRedactor,
-                        observationID: String? = nil, observedAt: Int64? = nil) throws -> HelperProbeResult {
+    private func failed(
+        _ definition: HelperProbeDefinition, arguments: HelperJSON, reason: String, redactor: HelperRedactor,
+        observationID: String? = nil, observedAt: Int64? = nil
+    ) throws -> HelperProbeResult {
         try Task.checkCancellation()
-        let result = try observation(definition, arguments: arguments, fields: definition.fields.mapValues { _ in .unreadable(reason) },
-            observationID: observationID, observedAt: observedAt).json()
+        let result = try observation(
+            definition, arguments: arguments, fields: definition.fields.mapValues { _ in .unreadable(reason) },
+            observationID: observationID, observedAt: observedAt
+        ).json()
         guard try result.data().count <= HelperProbeCatalog.resultLimitBytes else { throw HelperError.tooLarge }
         return .init(observation: result, redactor: redactor)
     }
@@ -191,11 +245,14 @@ struct HelperProbeResult: Sendable {
             guard field.freshness.ageMs.map({ $0 >= 0 }) ?? true else { throw HelperError.invalid }
             if field.status == "read" {
                 guard definition.fields[name]!.accepts(field.value), field.reason == nil,
-                      field.freshness.kind == "cached" || (field.freshness.kind == "current" && field.freshness.ageMs == 0) else { throw HelperError.invalid }
+                    field.freshness.kind == "cached"
+                        || (field.freshness.kind == "current" && field.freshness.ageMs == 0)
+                else { throw HelperError.invalid }
                 try noNUL(field.value)
             } else {
                 guard field.status == "unreadable", field.value == .null, let reason = field.reason, !reason.isEmpty,
-                      field.freshness == .init(kind: "unknown", ageMs: nil) else { throw HelperError.invalid }
+                    field.freshness == .init(kind: "unknown", ageMs: nil)
+                else { throw HelperError.invalid }
                 try noNUL(.string(reason))
             }
         }

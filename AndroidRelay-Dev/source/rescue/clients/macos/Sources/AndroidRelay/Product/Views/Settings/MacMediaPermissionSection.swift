@@ -29,16 +29,22 @@ struct MacMediaPermissionSection: View {
     let controller: MacPlaybackController
     @State private var results: [String: MacMediaPermissionResult] = [:]
     var body: some View {
-        Section(L10n.render("미디어 자동화")) {
+        Section {
             ForEach(["com.apple.Music", "com.spotify.client"], id: \.self) { player in
                 MacMediaPermissionRow(player: player, result: results[player] ?? .unchecked, enabled: enabled) {
                     guard enabled else { return }
                     Task {
-                        do { try await controller.requestPermission(player: player); results[player] = .allowed }
-                        catch { results[player] = .after(error) }
+                        do {
+                            try await controller.requestPermission(player: player)
+                            results[player] = .allowed
+                        } catch { results[player] = .after(error) }
                     }
                 }
             }
+        } header: {
+            Text(L10n.render("미디어 자동화"))
+        } footer: {
+            Text(MacMediaPermissionResult.unchecked.detail).font(.callout).foregroundStyle(RelayStatusColor.supporting)
         }
     }
 }
@@ -50,16 +56,24 @@ struct MacMediaPermissionRow: View {
     let request: () -> Void
     var body: some View {
         SettingsAdaptiveRow {
-            SettingsExplanation(title: player == "com.apple.Music" ? "Music" : "Spotify", detail: result.detail)
+            SettingsExplanation(
+                title: player == "com.apple.Music" ? "Music" : "Spotify",
+                detail: result == .unchecked ? "" : result.detail)
         } trailing: {
             HStack {
                 if result == .denied {
                     Button(L10n.render("시스템 설정 열기")) {
-                        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") else { return }
+                        guard
+                            let url = URL(
+                                string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
+                        else { return }
                         NSWorkspace.shared.open(url)
                     }.settingsTrailing()
                 }
-                Button(player == "com.apple.Music" ? L10n.render("음악 앱 제어 허용") : L10n.render("Spotify 제어 허용"), action: request)
+                Button(L10n.render("제어 허용"), action: request)
+                    .accessibilityLabel(
+                        player == "com.apple.Music" ? L10n.render("음악 앱 제어 허용") : L10n.render("Spotify 제어 허용")
+                    )
                     .disabled(!enabled)
             }
         }

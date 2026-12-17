@@ -149,8 +149,6 @@ if usb_support
     libusb = dependency('libusb-1.0', static: static)
     dependencies += libusb
     if host_machine.system() == 'darwin'
-        # scrcpy includes <libusb-1.0/libusb.h>; Homebrew's pkg-config Cflags
-        # only name the child directory. Do not rely on system SDL's includes.
         dependencies += declare_dependency(include_directories: include_directories(libusb.get_variable(pkgconfig: 'includedir')))
     endif
 endif

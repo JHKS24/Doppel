@@ -16,8 +16,10 @@ public struct HelperMacShellExecutor: Sendable {
         }.value
     }
 
-    public func prepare(plan: HelperShellPlan, originalCommand: String,
-                        adb: HelperMacADBExecutionContext? = nil) async throws -> HelperMacPreparedExecution {
+    public func prepare(
+        plan: HelperShellPlan, originalCommand: String,
+        adb: HelperMacADBExecutionContext? = nil
+    ) async throws -> HelperMacPreparedExecution {
         try configuration.validate()
         var preparedRunOwnsWorkingDirectory = false
         defer {
@@ -30,8 +32,9 @@ public struct HelperMacShellExecutor: Sendable {
         }
         let executedText = plan.route == .macSandbox ? originalCommand : plan.canonicalText
         guard let executedText,
-              HelperShellPlan.digest("doppel-shell-plan-v1\n" + plan.route.rawValue + "\n" + executedText)
-                == plan.executionPlanDigest else {
+            HelperShellPlan.digest("doppel-shell-plan-v1\n" + plan.route.rawValue + "\n" + executedText)
+                == plan.executionPlanDigest
+        else {
             throw HelperMacShellExecutionError.invalidPlan
         }
 
@@ -44,19 +47,22 @@ public struct HelperMacShellExecutor: Sendable {
         switch plan.route {
         case .macSandbox:
             guard adb == nil,
-                  plan.executablePaths.prefix(2).elementsEqual(["/usr/bin/sandbox-exec", "/bin/bash"]),
-                  FileManager.default.isExecutableFile(atPath: "/usr/bin/sandbox-exec"),
-                  FileManager.default.isExecutableFile(atPath: "/bin/bash") else {
+                plan.executablePaths.prefix(2).elementsEqual(["/usr/bin/sandbox-exec", "/bin/bash"]),
+                FileManager.default.isExecutableFile(atPath: "/usr/bin/sandbox-exec"),
+                FileManager.default.isExecutableFile(atPath: "/bin/bash")
+            else {
                 throw HelperMacShellExecutionError.sandboxUnavailable
             }
-            arguments = configuration.sandboxArgumentsPrefix
+            arguments =
+                configuration.sandboxArgumentsPrefix
                 + ["/bin/bash", "--noprofile", "--norc", "-c", originalCommand]
             environment = configuration.cleanEnvironment
             responsibility = true
             commitValidation = {
                 try configuration.validate()
                 if let current = configuration.currentProtectedPaths,
-                   try await current() != configuration.protectedPaths {
+                    try await current() != configuration.protectedPaths
+                {
                     throw HelperMacShellExecutionError.targetChanged
                 }
             }
@@ -64,10 +70,12 @@ public struct HelperMacShellExecutor: Sendable {
             protectionRelease = try await configuration.acquireProtectionLease?()
         case .macADB:
             guard let adb, let canonical = plan.canonicalText,
-                  plan.executablePaths.first == adb.executableURL.path,
-                  ToolDiscovery.locateBundledADB(resourceURL: adb.resourceURL) == adb.executableURL,
-                  Self.validADBEnvironment(adb.environment, base: configuration.cleanEnvironment,
-                                           serverPort: adb.target.serverPort) else {
+                plan.executablePaths.first == adb.executableURL.path,
+                ToolDiscovery.locateBundledADB(resourceURL: adb.resourceURL) == adb.executableURL,
+                Self.validADBEnvironment(
+                    adb.environment, base: configuration.cleanEnvironment,
+                    serverPort: adb.target.serverPort)
+            else {
                 throw HelperMacShellExecutionError.adbUnavailable
             }
             let serverRelease = try await Self.validate(adb: adb, plan: plan, prepareServer: true)
@@ -85,15 +93,16 @@ public struct HelperMacShellExecutor: Sendable {
         }
 
         do {
-            let run = try HelperPOSIXRun.spawn(arguments: arguments, environment: environment,
-                                               workingDirectory: configuration.workingDirectory,
-                                               timeoutSeconds: configuration.timeoutSeconds,
-                                               scratchLimit: configuration.scratchLimit,
-                                               cleanupWorkingDirectory: configuration.cleanupWorkingDirectory,
-                                               route: plan.route, shell: shell,
-                                               responsibility: responsibility,
-                                               adbExecutable: adbExecutable,
-                                               onFinish: protectionRelease)
+            let run = try HelperPOSIXRun.spawn(
+                arguments: arguments, environment: environment,
+                workingDirectory: configuration.workingDirectory,
+                timeoutSeconds: configuration.timeoutSeconds,
+                scratchLimit: configuration.scratchLimit,
+                cleanupWorkingDirectory: configuration.cleanupWorkingDirectory,
+                route: plan.route, shell: shell,
+                responsibility: responsibility,
+                adbExecutable: adbExecutable,
+                onFinish: protectionRelease)
             let prepared = HelperMacPreparedExecution(run: run, validation: commitValidation)
             preparedRunOwnsWorkingDirectory = true
             return prepared
@@ -103,8 +112,10 @@ public struct HelperMacShellExecutor: Sendable {
         }
     }
 
-    private static func validate(adb: HelperMacADBExecutionContext, plan: HelperShellPlan,
-                                 prepareServer: Bool) async throws -> (@Sendable () -> Void)? {
+    private static func validate(
+        adb: HelperMacADBExecutionContext, plan: HelperShellPlan,
+        prepareServer: Bool
+    ) async throws -> (@Sendable () -> Void)? {
         try adb.target.validate()
         guard try await adb.currentTarget() == adb.target else {
             throw HelperMacShellExecutionError.targetChanged
@@ -123,12 +134,13 @@ public struct HelperMacShellExecutor: Sendable {
             }
             let bindings = try await adb.currentBindings()
             guard plan.bindingUses.allSatisfy({ bindings.accepts(kind: $0.kind, value: $0.value) }),
-                  plan.bindingUses.allSatisfy({ use in
-                      use.kind != "package" || use.value == adb.target.appPackage
-                  }),
-                  plan.bindingUses.allSatisfy({ use in
-                      use.kind != "userId" || use.value == adb.target.appUserID
-                  }), try await adb.currentTarget() == adb.target else {
+                plan.bindingUses.allSatisfy({ use in
+                    use.kind != "package" || use.value == adb.target.appPackage
+                }),
+                plan.bindingUses.allSatisfy({ use in
+                    use.kind != "userId" || use.value == adb.target.appUserID
+                }), try await adb.currentTarget() == adb.target
+            else {
                 throw HelperMacShellExecutionError.targetChanged
             }
             return serverRelease
@@ -138,8 +150,10 @@ public struct HelperMacShellExecutor: Sendable {
         }
     }
 
-    private static func validADBEnvironment(_ value: [String: String], base: [String: String],
-                                            serverPort: UInt16) -> Bool {
+    private static func validADBEnvironment(
+        _ value: [String: String], base: [String: String],
+        serverPort: UInt16
+    ) -> Bool {
         serverPort == RelayIdentity.current.adbPort
             && value == RelayIdentity.current.adbEnvironment(base)
     }
@@ -153,11 +167,19 @@ public final class HelperMacPreparedExecution: @unchecked Sendable {
     private var claimed = false
 
     fileprivate init(run: HelperPOSIXRun, validation: (@Sendable () async throws -> Void)?) {
-        self.run = run; self.validation = validation; identity = run.identity
+        self.run = run
+        self.validation = validation
+        identity = run.identity
     }
 
     public func commit() async throws -> HelperShellResult {
-        guard lock.withLock({ if claimed { return false }; claimed = true; return true }) else {
+        guard
+            lock.withLock({
+                if claimed { return false }
+                claimed = true
+                return true
+            })
+        else {
             throw HelperMacShellExecutionError.invalidPlan
         }
         do {
@@ -178,7 +200,11 @@ public final class HelperMacPreparedExecution: @unchecked Sendable {
     }
 
     public func cancelBeforeStart() {
-        let shouldCancel = lock.withLock { if claimed { return false }; claimed = true; return true }
+        let shouldCancel = lock.withLock {
+            if claimed { return false }
+            claimed = true
+            return true
+        }
         if shouldCancel { run.cancelBeforeStart() }
     }
 
@@ -201,16 +227,18 @@ private enum HelperMacProcessControl {
 
     static func recover(_ identity: HelperMacExecutionIdentity) -> HelperMacExecutionRecoveryResult {
         guard identity.bootID == HelperClock.systemBootID(), identity.pid > 1,
-              identity.pid == identity.processGroupID, identity.pid == identity.sessionID,
-              identity.started > 0 else { return .ownershipUnconfirmed }
+            identity.pid == identity.processGroupID, identity.pid == identity.sessionID,
+            identity.started > 0
+        else { return .ownershipUnconfirmed }
         guard let leader = snapshot(identity.pid) else {
             return processIsAbsent(identity.pid) ? .notFound : .ownershipUnconfirmed
         }
         guard leader.started == identity.started,
-              leader.processGroupID == identity.processGroupID,
-              leader.sessionID == identity.sessionID else { return .ownershipUnconfirmed }
+            leader.processGroupID == identity.processGroupID,
+            leader.sessionID == identity.sessionID
+        else { return .ownershipUnconfirmed }
         guard let initial = groupMembers(identity.processGroupID),
-              initial.contains(where: { $0.pid == leader.pid && $0.started == leader.started })
+            initial.contains(where: { $0.pid == leader.pid && $0.started == leader.started })
         else { return .ownershipUnconfirmed }
         var owned = Dictionary(uniqueKeysWithValues: initial.map { ($0.pid, $0.started) })
         owned[leader.pid] = leader.started
@@ -222,7 +250,8 @@ private enum HelperMacProcessControl {
             return .terminated
         }
         guard groupState(identity.processGroupID, owned: &owned) == .owned,
-              kill(-identity.processGroupID, SIGKILL) == 0 || errno == ESRCH else {
+            kill(-identity.processGroupID, SIGKILL) == 0 || errno == ESRCH
+        else {
             return .ownershipUnconfirmed
         }
         return waitForGroup(identity.processGroupID, owned: &owned, seconds: 2) == .empty
@@ -237,7 +266,8 @@ private enum HelperMacProcessControl {
         guard count == MemoryLayout<proc_bsdinfo>.size, info.pbi_uid == getuid() else { return nil }
         let session = getsid(pid)
         guard session >= 0 else { return nil }
-        return .init(pid: pid,
+        return .init(
+            pid: pid,
             started: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
             parent: pid_t(info.pbi_ppid), processGroupID: pid_t(info.pbi_pgid),
             sessionID: session, status: info.pbi_status)
@@ -257,8 +287,9 @@ private enum HelperMacProcessControl {
     static func currentDirectory(_ pid: pid_t) -> String? {
         var info = proc_vnodepathinfo()
         let count = withUnsafeMutablePointer(to: &info) {
-            proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, $0,
-                         Int32(MemoryLayout<proc_vnodepathinfo>.size))
+            proc_pidinfo(
+                pid, PROC_PIDVNODEPATHINFO, 0, $0,
+                Int32(MemoryLayout<proc_vnodepathinfo>.size))
         }
         guard count == MemoryLayout<proc_vnodepathinfo>.size else { return nil }
         return withUnsafePointer(to: &info.pvi_cdir.vip_path) { path in
@@ -279,8 +310,10 @@ private enum HelperMacProcessControl {
         return errno == ESRCH
     }
 
-    private static func groupState(_ processGroupID: pid_t,
-                                   owned: inout [pid_t: UInt64]) -> GroupState {
+    private static func groupState(
+        _ processGroupID: pid_t,
+        owned: inout [pid_t: UInt64]
+    ) -> GroupState {
         guard let members = groupMembers(processGroupID) else { return .unavailable }
         let anchored = members.contains { owned[$0.pid] == $0.started }
         let active = members.filter { !$0.hasExited }
@@ -290,8 +323,10 @@ private enum HelperMacProcessControl {
         return .owned
     }
 
-    private static func waitForGroup(_ processGroupID: pid_t,
-                                     owned: inout [pid_t: UInt64], seconds: Double) -> GroupState {
+    private static func waitForGroup(
+        _ processGroupID: pid_t,
+        owned: inout [pid_t: UInt64], seconds: Double
+    ) -> GroupState {
         let deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + UInt64(seconds * 1_000_000_000)
         while clock_gettime_nsec_np(CLOCK_MONOTONIC) < deadline {
             let state = groupState(processGroupID, owned: &owned)
@@ -313,8 +348,10 @@ private final class HelperMacDescendantTracker: @unchecked Sendable {
     private var escaped: [pid_t: UInt64] = [:]
     private var enumerationFailed = false
 
-    init(root: ADBServerHandoff.Owner, processGroupID: pid_t, sessionID: pid_t,
-         workingDirectory: URL) {
+    init(
+        root: ADBServerHandoff.Owner, processGroupID: pid_t, sessionID: pid_t,
+        workingDirectory: URL
+    ) {
         self.root = root
         self.processGroupID = processGroupID
         self.sessionID = sessionID
@@ -336,7 +373,8 @@ private final class HelperMacDescendantTracker: @unchecked Sendable {
     func stopAndTerminateEscapedDescendants() -> Bool {
         let state: ([pid_t: UInt64], Bool) = queue.sync {
             scan()
-            timer?.cancel(); timer = nil
+            timer?.cancel()
+            timer = nil
             return (escaped, enumerationFailed)
         }
         let identities = state.0
@@ -358,15 +396,17 @@ private final class HelperMacDescendantTracker: @unchecked Sendable {
             return
         }
         let byPID = Dictionary(uniqueKeysWithValues: processes.map { ($0.pid, $0) })
-        var descendants = Set(known.compactMap { pid, started in
-            byPID[pid]?.started == started ? pid : nil
-        })
+        var descendants = Set(
+            known.compactMap { pid, started in
+                byPID[pid]?.started == started ? pid : nil
+            })
         var changed = true
         while changed {
             changed = false
             for process in processes where process.pid != root.pid && !descendants.contains(process.pid) {
                 if descendants.contains(process.parent) {
-                    descendants.insert(process.pid); changed = true
+                    descendants.insert(process.pid)
+                    changed = true
                 }
             }
         }
@@ -374,7 +414,8 @@ private final class HelperMacDescendantTracker: @unchecked Sendable {
             let isDescendant = descendants.contains(process.pid)
             var hasRunDirectory = false
             if !isDescendant, process.started >= root.started,
-               let cwd = HelperMacProcessControl.currentDirectory(process.pid) {
+                let cwd = HelperMacProcessControl.currentDirectory(process.pid)
+            {
                 hasRunDirectory = cwd == workingDirectory || cwd.hasPrefix(workingDirectory + "/")
             }
             guard isDescendant || hasRunDirectory else { continue }
@@ -392,8 +433,7 @@ private final class HelperMacDescendantTracker: @unchecked Sendable {
 
     private func signal(_ pid: pid_t, _ value: Int32) {
         guard let current = HelperMacProcessControl.snapshot(pid), escaped[pid] == current.started else { return }
-        if current.processGroupID == pid { _ = kill(-pid, value) }
-        else { _ = kill(pid, value) }
+        if current.processGroupID == pid { _ = kill(-pid, value) } else { _ = kill(pid, value) }
     }
 
     private func waitForExit(_ identities: [pid_t: UInt64], seconds: Double) {
@@ -444,20 +484,30 @@ private final class HelperPOSIXRun: @unchecked Sendable {
     private let onFinish: (@Sendable () -> Void)?
     private let descendantTracker: HelperMacDescendantTracker
 
-    private init(pid: Int32, owner: ADBServerHandoff.Owner, sessionID: Int32,
-                 stdoutFD: Int32, stderrFD: Int32,
-                 route: HelperShellRoute, shell: HelperShell, workingDirectory: URL,
-                 timeoutSeconds: Double, scratchLimit: Int64,
-                 cleanupWorkingDirectory: Bool, adbExecutable: URL?,
-                 onFinish: (@Sendable () -> Void)?) {
-        self.pid = pid; self.owner = owner; self.stdoutFD = stdoutFD; self.stderrFD = stderrFD
-        self.route = route; self.shell = shell; self.workingDirectory = workingDirectory
-        self.timeoutSeconds = timeoutSeconds; self.scratchLimit = scratchLimit
+    private init(
+        pid: Int32, owner: ADBServerHandoff.Owner, sessionID: Int32,
+        stdoutFD: Int32, stderrFD: Int32,
+        route: HelperShellRoute, shell: HelperShell, workingDirectory: URL,
+        timeoutSeconds: Double, scratchLimit: Int64,
+        cleanupWorkingDirectory: Bool, adbExecutable: URL?,
+        onFinish: (@Sendable () -> Void)?
+    ) {
+        self.pid = pid
+        self.owner = owner
+        self.stdoutFD = stdoutFD
+        self.stderrFD = stderrFD
+        self.route = route
+        self.shell = shell
+        self.workingDirectory = workingDirectory
+        self.timeoutSeconds = timeoutSeconds
+        self.scratchLimit = scratchLimit
         self.cleanupWorkingDirectory = cleanupWorkingDirectory
         self.onFinish = onFinish
-        identity = .init(bootID: HelperClock.systemBootID(), pid: pid,
-                         processGroupID: pid, sessionID: sessionID, started: owner.started)
-        descendantTracker = HelperMacDescendantTracker(root: owner, processGroupID: pid,
+        identity = .init(
+            bootID: HelperClock.systemBootID(), pid: pid,
+            processGroupID: pid, sessionID: sessionID, started: owner.started)
+        descendantTracker = HelperMacDescendantTracker(
+            root: owner, processGroupID: pid,
             sessionID: sessionID, workingDirectory: workingDirectory)
         if let adbExecutable {
             adbLifetimeID = ADBClientLifetime.shared.insert(pid: pid, executableURL: adbExecutable) { [weak self] in
@@ -466,14 +516,18 @@ private final class HelperPOSIXRun: @unchecked Sendable {
         }
     }
 
-    static func spawn(arguments: [String], environment: [String: String], workingDirectory: URL,
-                      timeoutSeconds: Double, scratchLimit: Int64, cleanupWorkingDirectory: Bool,
-                      route: HelperShellRoute,
-                      shell: HelperShell, responsibility: Bool, adbExecutable: URL?,
-                      onFinish: (@Sendable () -> Void)?) throws -> HelperPOSIXRun {
-        guard let executable = arguments.first, executable.hasPrefix("/"), !arguments.contains(where: { $0.contains("\0") })
+    static func spawn(
+        arguments: [String], environment: [String: String], workingDirectory: URL,
+        timeoutSeconds: Double, scratchLimit: Int64, cleanupWorkingDirectory: Bool,
+        route: HelperShellRoute,
+        shell: HelperShell, responsibility: Bool, adbExecutable: URL?,
+        onFinish: (@Sendable () -> Void)?
+    ) throws -> HelperPOSIXRun {
+        guard let executable = arguments.first, executable.hasPrefix("/"),
+            !arguments.contains(where: { $0.contains("\0") })
         else { throw HelperMacShellExecutionError.invalidConfiguration }
-        var outPipe = [Int32](repeating: -1, count: 2), errPipe = [Int32](repeating: -1, count: 2)
+        var outPipe = [Int32](repeating: -1, count: 2)
+        var errPipe = [Int32](repeating: -1, count: 2)
         guard pipe(&outPipe) == 0, pipe(&errPipe) == 0 else {
             for descriptor in outPipe + errPipe where descriptor >= 0 { close(descriptor) }
             throw HelperMacShellExecutionError.spawnFailed(errno)
@@ -481,7 +535,8 @@ private final class HelperPOSIXRun: @unchecked Sendable {
         for descriptor in outPipe + errPipe { _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC) }
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
-        var actionsReady = false, attributesReady = false
+        var actionsReady = false
+        var attributesReady = false
         defer {
             if actionsReady { posix_spawn_file_actions_destroy(&actions) }
             if attributesReady { posix_spawnattr_destroy(&attributes) }
@@ -491,38 +546,72 @@ private final class HelperPOSIXRun: @unchecked Sendable {
             throw HelperMacShellExecutionError.spawnFailed(code)
         }
         var code = posix_spawn_file_actions_init(&actions)
-        guard code == 0 else { try fail(code); fatalError() }
+        guard code == 0 else {
+            try fail(code)
+            fatalError()
+        }
         actionsReady = true
         code = posix_spawnattr_init(&attributes)
-        guard code == 0 else { try fail(code); fatalError() }
+        guard code == 0 else {
+            try fail(code)
+            fatalError()
+        }
         attributesReady = true
         let fileActions: [(Int32, Int32)] = [(outPipe[1], STDOUT_FILENO), (errPipe[1], STDERR_FILENO)]
         code = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
-        guard code == 0 else { try fail(code); fatalError() }
+        guard code == 0 else {
+            try fail(code)
+            fatalError()
+        }
         for (source, destination) in fileActions {
             code = posix_spawn_file_actions_adddup2(&actions, source, destination)
-            guard code == 0 else { try fail(code); fatalError() }
+            guard code == 0 else {
+                try fail(code)
+                fatalError()
+            }
         }
         for descriptor in outPipe + errPipe {
             code = posix_spawn_file_actions_addclose(&actions, descriptor)
-            guard code == 0 else { try fail(code); fatalError() }
+            guard code == 0 else {
+                try fail(code)
+                fatalError()
+            }
         }
         code = posix_spawn_file_actions_addchdir_np(&actions, workingDirectory.path)
-        guard code == 0 else { try fail(code); fatalError() }
+        guard code == 0 else {
+            try fail(code)
+            fatalError()
+        }
 
-        var emptyMask = sigset_t(), defaultSignals = sigset_t()
-        sigemptyset(&emptyMask); sigfillset(&defaultSignals)
-        sigdelset(&defaultSignals, SIGKILL); sigdelset(&defaultSignals, SIGSTOP)
+        var emptyMask = sigset_t()
+        var defaultSignals = sigset_t()
+        sigemptyset(&emptyMask)
+        sigfillset(&defaultSignals)
+        sigdelset(&defaultSignals, SIGKILL)
+        sigdelset(&defaultSignals, SIGSTOP)
         code = posix_spawnattr_setsigmask(&attributes, &emptyMask)
-        guard code == 0 else { try fail(code); fatalError() }
+        guard code == 0 else {
+            try fail(code)
+            fatalError()
+        }
         code = posix_spawnattr_setsigdefault(&attributes, &defaultSignals)
-        guard code == 0 else { try fail(code); fatalError() }
-        let closeOnExecDefault = Int16(0x4000), startSuspended = Int16(0x0080)
-        code = posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)
-                                        | closeOnExecDefault | startSuspended)
-        guard code == 0 else { try fail(code); fatalError() }
+        guard code == 0 else {
+            try fail(code)
+            fatalError()
+        }
+        let closeOnExecDefault = Int16(0x4000)
+        let startSuspended = Int16(0x0080)
+        code = posix_spawnattr_setflags(
+            &attributes,
+            Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)
+                | closeOnExecDefault | startSuspended)
+        guard code == 0 else {
+            try fail(code)
+            fatalError()
+        }
         if responsibility {
-            guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim") else {
+            guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim")
+            else {
                 for descriptor in outPipe + errPipe { close(descriptor) }
                 throw HelperMacShellExecutionError.responsibilityUnavailable
             }
@@ -539,7 +628,10 @@ private final class HelperPOSIXRun: @unchecked Sendable {
             value.utf8CString.withUnsafeBufferPointer { strdup($0.baseAddress!) }
         }
         defer { for value in cStrings { free(value) } }
-        guard cStrings.allSatisfy({ $0 != nil }) else { try fail(ENOMEM); fatalError() }
+        guard cStrings.allSatisfy({ $0 != nil }) else {
+            try fail(ENOMEM)
+            fatalError()
+        }
         var argv = Array(cStrings.prefix(arguments.count)) + [nil]
         var envp = Array(cStrings.suffix(environmentStrings.count)) + [nil]
         var child: pid_t = 0
@@ -548,24 +640,32 @@ private final class HelperPOSIXRun: @unchecked Sendable {
                 posix_spawn(&child, executable, &actions, &attributes, argvBuffer.baseAddress!, envBuffer.baseAddress!)
             }
         }
-        close(outPipe[1]); outPipe[1] = -1
-        close(errPipe[1]); errPipe[1] = -1
-        guard code == 0 else { try fail(code); fatalError() }
+        close(outPipe[1])
+        outPipe[1] = -1
+        close(errPipe[1])
+        errPipe[1] = -1
+        guard code == 0 else {
+            try fail(code)
+            fatalError()
+        }
         let sessionID = getsid(child)
         guard getpgid(child) == child, sessionID == child,
-              let owner = ADBServerHandoff.owner(child), owner.pid == child else {
+            let owner = ADBServerHandoff.owner(child), owner.pid == child
+        else {
             _ = kill(child, SIGKILL)
             var status: Int32 = 0
-            while waitpid(child, &status, 0) == -1 && errno == EINTR { }
-            close(outPipe[0]); close(errPipe[0])
+            while waitpid(child, &status, 0) == -1 && errno == EINTR {}
+            close(outPipe[0])
+            close(errPipe[0])
             throw HelperMacShellExecutionError.processIdentityUnavailable
         }
-        let run = HelperPOSIXRun(pid: child, owner: owner, sessionID: sessionID,
-                                 stdoutFD: outPipe[0], stderrFD: errPipe[0],
-                                 route: route, shell: shell, workingDirectory: workingDirectory,
-                                 timeoutSeconds: timeoutSeconds, scratchLimit: scratchLimit,
-                                 cleanupWorkingDirectory: cleanupWorkingDirectory,
-                                 adbExecutable: adbExecutable, onFinish: onFinish)
+        let run = HelperPOSIXRun(
+            pid: child, owner: owner, sessionID: sessionID,
+            stdoutFD: outPipe[0], stderrFD: errPipe[0],
+            route: route, shell: shell, workingDirectory: workingDirectory,
+            timeoutSeconds: timeoutSeconds, scratchLimit: scratchLimit,
+            cleanupWorkingDirectory: cleanupWorkingDirectory,
+            adbExecutable: adbExecutable, onFinish: onFinish)
         run.startReadersAndReaper()
         return run
     }
@@ -573,7 +673,8 @@ private final class HelperPOSIXRun: @unchecked Sendable {
     func commit() throws {
         let canStart = lock.withLock { () -> Bool in
             guard !committed, stopCause == nil else { return false }
-            committed = true; return true
+            committed = true
+            return true
         }
         guard canStart, matchesIdentity() else {
             cancelBeforeStart()
@@ -602,14 +703,16 @@ private final class HelperPOSIXRun: @unchecked Sendable {
         return await withCheckedContinuation { continuation in
             let immediate = lock.withLock { () -> HelperShellResult? in
                 if let completed { return completed }
-                waiters.append(continuation); return nil
+                waiters.append(continuation)
+                return nil
             }
             if let immediate { continuation.resume(returning: immediate) }
         }
     }
 
     private func startReadersAndReaper() {
-        let out = stdoutFD, err = stderrFD
+        let out = stdoutFD
+        let err = stderrFD
         DispatchQueue.global(qos: .utility).async { self.read(descriptor: out, stdout: true) }
         DispatchQueue.global(qos: .utility).async { self.read(descriptor: err, stdout: false) }
         DispatchQueue.global(qos: .utility).async { self.reap() }
@@ -626,14 +729,20 @@ private final class HelperPOSIXRun: @unchecked Sendable {
                     let remaining = max(0, HelperMacShellExecutionConfiguration.outputLimit - used)
                     let accepted = min(remaining, count)
                     if accepted > 0 {
-                        if isStdout { stdout.append(buffer, count: accepted) }
-                        else { stderr.append(buffer, count: accepted) }
+                        if isStdout {
+                            stdout.append(buffer, count: accepted)
+                        } else {
+                            stderr.append(buffer, count: accepted)
+                        }
                     }
                     overflow = count > remaining
                 }
                 if overflow { requestStop(.outputLimit, immediate: false, markTruncated: true) }
-            } else if count == -1 && errno == EINTR { continue }
-            else { break }
+            } else if count == -1 && errno == EINTR {
+                continue
+            } else {
+                break
+            }
         }
         markStreamClosed(descriptor: descriptor, stdout: isStdout)
     }
@@ -642,10 +751,12 @@ private final class HelperPOSIXRun: @unchecked Sendable {
         let shouldClose = lock.withLock { () -> Bool in
             if isStdout {
                 guard !stdoutClosed else { return false }
-                stdoutClosed = true; stdoutFD = -1
+                stdoutClosed = true
+                stdoutFD = -1
             } else {
                 guard !stderrClosed else { return false }
-                stderrClosed = true; stderrFD = -1
+                stderrClosed = true
+                stderrFD = -1
             }
             return true
         }
@@ -679,7 +790,10 @@ private final class HelperPOSIXRun: @unchecked Sendable {
             break
         }
         if exitObserved {
-            lock.withLock { killTimer?.cancel(); killTimer = nil }
+            lock.withLock {
+                killTimer?.cancel()
+                killTimer = nil
+            }
             terminateRemainingGroupWhileLeaderIdentityIsReserved()
         }
         if !descendantTracker.stopAndTerminateEscapedDescendants() {
@@ -758,15 +872,26 @@ private final class HelperPOSIXRun: @unchecked Sendable {
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         timer.schedule(deadline: .now() + 2)
         timer.setEventHandler { [weak self] in self?.forceCloseStreams() }
-        lock.withLock { drainTimer?.cancel(); drainTimer = timer }
+        lock.withLock {
+            drainTimer?.cancel()
+            drainTimer = timer
+        }
         timer.resume()
     }
 
     private func forceCloseStreams() {
         var descriptors: [Int32] = []
         lock.withLock {
-            if !stdoutClosed { stdoutClosed = true; if stdoutFD >= 0 { descriptors.append(stdoutFD) }; stdoutFD = -1 }
-            if !stderrClosed { stderrClosed = true; if stderrFD >= 0 { descriptors.append(stderrFD) }; stderrFD = -1 }
+            if !stdoutClosed {
+                stdoutClosed = true
+                if stdoutFD >= 0 { descriptors.append(stdoutFD) }
+                stdoutFD = -1
+            }
+            if !stderrClosed {
+                stderrClosed = true
+                if stderrFD >= 0 { descriptors.append(stderrFD) }
+                stderrFD = -1
+            }
             if !descriptors.isEmpty { cleanupUnconfirmed = true }
         }
         for descriptor in descriptors { close(descriptor) }
@@ -783,15 +908,20 @@ private final class HelperPOSIXRun: @unchecked Sendable {
             guard let self, self.scratchBytes() > self.scratchLimit else { return }
             self.requestStop(.scratchLimit, immediate: false)
         }
-        lock.withLock { timeoutTimer = timeout; scratchTimer = scratch }
-        timeout.resume(); scratch.resume()
+        lock.withLock {
+            timeoutTimer = timeout
+            scratchTimer = scratch
+        }
+        timeout.resume()
+        scratch.resume()
     }
 
     private func requestStop(_ cause: StopCause, immediate: Bool, markTruncated: Bool = false) {
         let first = lock.withLock { () -> Bool in
             if markTruncated { truncated = true }
             guard stopCause == nil else { return false }
-            stopCause = cause; return true
+            stopCause = cause
+            return true
         }
         guard first else { return }
         releaseReaper()
@@ -807,13 +937,17 @@ private final class HelperPOSIXRun: @unchecked Sendable {
             killTimer.schedule(deadline: .now() + 2)
             killTimer.setEventHandler { [weak self, weak killTimer] in
                 guard let self else { return }
-                if self.matchesIdentity() { _ = kill(-self.pid, SIGKILL) }
-                else if self.lock.withLock({ self.waitStatus == nil }) {
+                if self.matchesIdentity() {
+                    _ = kill(-self.pid, SIGKILL)
+                } else if self.lock.withLock({ self.waitStatus == nil }) {
                     self.lock.withLock { self.cleanupUnconfirmed = true }
                 }
                 killTimer?.cancel()
             }
-            lock.withLock { self.killTimer?.cancel(); self.killTimer = killTimer }
+            lock.withLock {
+                self.killTimer?.cancel()
+                self.killTimer = killTimer
+            }
             killTimer.resume()
         }
     }
@@ -834,14 +968,26 @@ private final class HelperPOSIXRun: @unchecked Sendable {
 
     private func scratchBytes() -> Int64 {
         var failed = false
-        guard let enumerator = FileManager.default.enumerator(at: workingDirectory,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileAllocatedSizeKey,
-                                         .totalFileAllocatedSizeKey, .fileSizeKey],
-            errorHandler: { _, _ in failed = true; return false }) else { return scratchLimit + 1 }
+        guard
+            let enumerator = FileManager.default.enumerator(
+                at: workingDirectory,
+                includingPropertiesForKeys: [
+                    .isRegularFileKey, .isSymbolicLinkKey, .fileAllocatedSizeKey,
+                    .totalFileAllocatedSizeKey, .fileSizeKey,
+                ],
+                errorHandler: { _, _ in
+                    failed = true
+                    return false
+                })
+        else { return scratchLimit + 1 }
         var total: Int64 = 0
         for case let file as URL in enumerator {
-            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey,
-                .fileAllocatedSizeKey, .totalFileAllocatedSizeKey, .fileSizeKey]) else { return scratchLimit + 1 }
+            guard
+                let values = try? file.resourceValues(forKeys: [
+                    .isRegularFileKey, .isSymbolicLinkKey,
+                    .fileAllocatedSizeKey, .totalFileAllocatedSizeKey, .fileSizeKey,
+                ])
+            else { return scratchLimit + 1 }
             guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
             total += Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0)
             if total > scratchLimit { break }
@@ -853,29 +999,39 @@ private final class HelperPOSIXRun: @unchecked Sendable {
         let snapshot: Snapshot? = lock.withLock {
             guard completed == nil, !finishing, let status = waitStatus, stdoutClosed, stderrClosed else { return nil }
             finishing = true
-            timeoutTimer?.cancel(); scratchTimer?.cancel(); drainTimer?.cancel(); killTimer?.cancel()
-            let elapsed = executionStartedNanoseconds.map {
-                Int64((clock_gettime_nsec_np(CLOCK_MONOTONIC) - $0) / 1_000_000)
-            } ?? 0
-            return Snapshot(stdout: stdout, stderr: stderr, status: status, cause: stopCause,
-                            truncated: truncated, cleanupUnconfirmed: cleanupUnconfirmed,
-                            elapsedMs: elapsed)
+            timeoutTimer?.cancel()
+            scratchTimer?.cancel()
+            drainTimer?.cancel()
+            killTimer?.cancel()
+            let elapsed =
+                executionStartedNanoseconds.map {
+                    Int64((clock_gettime_nsec_np(CLOCK_MONOTONIC) - $0) / 1_000_000)
+                } ?? 0
+            return Snapshot(
+                stdout: stdout, stderr: stderr, status: status, cause: stopCause,
+                truncated: truncated, cleanupUnconfirmed: cleanupUnconfirmed,
+                elapsedMs: elapsed)
         }
         guard let snapshot else { return }
         var effectiveCause = snapshot.cause
         if scratchBytes() > scratchLimit, effectiveCause == nil { effectiveCause = .scratchLimit }
         var cleanupFailed = snapshot.cleanupUnconfirmed
         if cleanupWorkingDirectory {
-            do { try FileManager.default.removeItem(at: workingDirectory) }
-            catch { cleanupFailed = true }
+            do { try FileManager.default.removeItem(at: workingDirectory) } catch { cleanupFailed = true }
         }
         onFinish?()
-        let exitCode: Int64?, signal: Int64?
+        let exitCode: Int64?
+        let signal: Int64?
         if snapshot.status & 0x7f == 0 {
-            exitCode = Int64((snapshot.status >> 8) & 0xff); signal = nil
+            exitCode = Int64((snapshot.status >> 8) & 0xff)
+            signal = nil
         } else if snapshot.status & 0x7f != 0x7f {
-            exitCode = nil; signal = Int64(snapshot.status & 0x7f)
-        } else { exitCode = nil; signal = nil }
+            exitCode = nil
+            signal = Int64(snapshot.status & 0x7f)
+        } else {
+            exitCode = nil
+            signal = nil
+        }
         let state: HelperShellResultState
         if cleanupFailed {
             state = .unknown
@@ -890,21 +1046,29 @@ private final class HelperPOSIXRun: @unchecked Sendable {
         var facts: [HelperShellResultFact] = []
         if cleanupFailed { facts.append(.cleanupUnconfirmed) }
         if route == .macADB,
-           effectiveCause != nil || signal != nil || exitCode == nil || exitCode != 0 {
+            effectiveCause != nil || signal != nil || exitCode == nil || exitCode != 0
+        {
             facts.append(.remoteEndUnknown)
         }
-        let metadata = HelperShellResultMetadata(state: state, exitCode: exitCode, observedSignal: signal,
+        let metadata = HelperShellResultMetadata(
+            state: state, exitCode: exitCode, observedSignal: signal,
             timedOut: snapshot.cause == .timedOut, truncated: snapshot.truncated,
             elapsedMs: snapshot.elapsedMs, facts: facts)
-        let value = (try? shell.result(stdout: snapshot.stdout, stderr: snapshot.stderr, metadata: metadata))
-            ?? (try! shell.result(stdout: Data(), stderr: Data(), metadata:
-                .init(state: .unknown, truncated: true, elapsedMs: snapshot.elapsedMs,
-                      facts: facts + [.cleanupUnconfirmed])))
+        let value =
+            (try? shell.result(stdout: snapshot.stdout, stderr: snapshot.stderr, metadata: metadata))
+            ?? (try! shell.result(
+                stdout: Data(), stderr: Data(),
+                metadata:
+                    .init(
+                        state: .unknown, truncated: true, elapsedMs: snapshot.elapsedMs,
+                        facts: facts + [.cleanupUnconfirmed])))
         let continuations = lock.withLock { () -> [CheckedContinuation<HelperShellResult, Never>] in
             guard completed == nil else { return [] }
             completed = value
-            let current = waiters; waiters.removeAll()
-            let lifetime = adbLifetimeID; adbLifetimeID = nil
+            let current = waiters
+            waiters.removeAll()
+            let lifetime = adbLifetimeID
+            adbLifetimeID = nil
             if let lifetime { ADBClientLifetime.shared.remove(lifetime) }
             return current
         }

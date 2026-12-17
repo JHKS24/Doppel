@@ -8,7 +8,10 @@ public struct ScreenStreamRecovery: Sendable {
     public init() {}
     public var exhausted: Bool { false }
     public mutating func reset() { self = Self() }
-    public mutating func ready(now: TimeInterval) { readyAt = now; retryAt = 0 }
+    public mutating func ready(now: TimeInterval) {
+        readyAt = now
+        retryAt = 0
+    }
     public mutating func failed(now: TimeInterval) {
         if ranHealthy(now: now) { failures = 0 }
         readyAt = nil

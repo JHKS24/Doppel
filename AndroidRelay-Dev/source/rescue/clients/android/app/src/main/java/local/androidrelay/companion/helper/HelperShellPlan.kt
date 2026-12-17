@@ -63,24 +63,35 @@ internal class HelperShellForms(private val policy: JSONObject) {
             }
             return if (omitted != null) HelperShellFormResult.Omitted(omitted.getString("reason")) else HelperShellFormResult.NotListed()
         }
+        val headArguments = first.drop(1)
+        val tail: Pair<List<HelperShellStage>, List<String>>? by lazy(LazyThreadSafetyMode.NONE) {
+            if (commands.size == 1) return@lazy emptyList<HelperShellStage>() to emptyList<String>()
+            val lookup = mutableMapOf<String, JSONObject>()
+            for (row in policy.getJSONArray("stdinFilters").values()) {
+                val filter = row as JSONObject
+                lookup.putIfAbsent(filter.getString("command"), filter)
+            }
+            val stages = mutableListOf<HelperShellStage>()
+            val ids = mutableListOf<String>()
+            for (words in commands.drop(1)) {
+                val filter = lookup[words.firstOrNull()] ?: return@lazy null
+                val args = words.drop(1)
+                if (!filterMatches(args, filter)) return@lazy null
+                stages += HelperShellStage(filter.getJSONObject("paths").getString("phone"), args)
+                ids += filter.getString("id")
+            }
+            stages to ids
+        }
         var unavailable: String? = null
         for (profile in candidates) for (form in profile.getJSONArray("forms").values()) {
-            val args = arguments(first.drop(1), form as JSONArray, bindings)
+            val args = arguments(headArguments, form as JSONArray, bindings)
             if (args.words == null) { if (unavailable == null) unavailable = args.unavailable; continue }
             val mutation = profile.getString("classification") == "mutation"
             if (mutation && remote) return HelperShellFormResult.MutationRemote
             if (mutation && commands.size > 1) continue
-            val stages = mutableListOf(HelperShellStage(profile.getString("path"), args.words))
-            val ids = mutableListOf<String>()
-            var allFilters = true
-            for (words in commands.drop(1)) {
-                val filter = policy.getJSONArray("stdinFilters").values().map { it as JSONObject }
-                    .firstOrNull { it.getString("command") == words.firstOrNull() }
-                if (filter == null || !filterMatches(words.drop(1), filter)) { allFilters = false; break }
-                stages += HelperShellStage(filter.getJSONObject("paths").getString("phone"), words.drop(1))
-                ids += filter.getString("id")
-            }
-            if (allFilters) return HelperShellFormResult.Matched(HelperShellFormMatch(profile, stages, ids, args.uses))
+            val (stages, ids) = tail ?: continue
+            val head = HelperShellStage(profile.getString("path"), args.words)
+            return HelperShellFormResult.Matched(HelperShellFormMatch(profile, listOf(head) + stages, ids, args.uses))
         }
         if (unavailable != null) return HelperShellFormResult.BindingUnavailable(unavailable)
         val forms = candidates.flatMap { profile -> profile.getJSONArray("forms").values().map { form ->

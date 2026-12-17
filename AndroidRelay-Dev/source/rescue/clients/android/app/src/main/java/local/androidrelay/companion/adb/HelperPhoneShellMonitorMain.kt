@@ -2,6 +2,7 @@ package local.androidrelay.companion.adb
 
 import android.content.AttributionSource
 import android.os.Binder
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Process
@@ -240,7 +241,9 @@ object HelperPhoneShellMonitorMain {
                 val provider = holder.javaClass.getField("provider").get(holder)
                 val call = provider.javaClass.methods.first { it.name == "call" && it.parameterTypes.size == 5 &&
                     it.parameterTypes.first().name == "android.content.AttributionSource" }.apply { isAccessible = true }
-                val attribution = AttributionSource.Builder(Process.myUid()).setPackageName("com.android.shell").build()
+                val attribution = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    AttributionSource.Builder(Process.myUid()).setPackageName("com.android.shell").build()
+                } else error("provider_missing")
                 call.invoke(provider, attribution, authority, "attach_helper_phone_shell", nonce,
                     Bundle().apply { putBinder("monitor", asBinder()); putString("apk", apk) }) as Bundle
             } finally {

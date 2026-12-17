@@ -11,6 +11,7 @@ import android.os.Build
 import android.service.notification.StatusBarNotification
 import org.json.JSONArray
 import org.json.JSONObject
+import local.androidrelay.companion.protocolv2.V2Bytes
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -90,7 +91,7 @@ object NotificationActions {
                 RemoteInput.addResultsToIntent(inputs, intent, results)
                 RemoteInput.setResultsSource(intent, RemoteInput.SOURCE_FREE_FORM_INPUT)
             } else null
-            val options = if (action.intent.isActivity && Build.VERSION.SDK_INT >= 34) {
+            val options = if (Build.VERSION.SDK_INT >= 34 && action.intent.isActivity) {
                 ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(
                     ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle()
             } else null
@@ -108,6 +109,5 @@ object NotificationActions {
     fun forget(key: String) = identities.forget(key)
     fun clear() = identities.clear()
     private fun receipt(id: String, state: String) = JSONObject().put("id", id).put("offset", 0).put("state", state)
-    private fun hash(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
-        .joinToString("") { "%02x".format(it) }
+    private fun hash(text: String) = V2Bytes.hex(MessageDigest.getInstance("SHA-256").digest(text.toByteArray()))
 }

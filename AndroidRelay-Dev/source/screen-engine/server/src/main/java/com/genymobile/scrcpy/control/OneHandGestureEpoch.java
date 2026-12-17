@@ -1,9 +1,5 @@
 package com.genymobile.scrcpy.control;
 
-/** A down/move/up sequence belongs to one input target and coordinate space.
- * SDK touches cannot migrate to a resized/repositioned viewport. Physical UHID
- * drags must tolerate those changes, because moving/resizing it is their job,
- * but must stop when the panel rotates or one-hand mode ends. */
 final class OneHandGestureEpoch {
     private OneHandGeometry initial;
 

@@ -10,8 +10,9 @@ public enum RealtimeScreenSignal {
         guard value.kind == .screenSignal, value.replyTo == nil else { throw V2Error.invalid }
         let signal = try value.decodedPayload(as: GoogleScreenMediaSignal.self)
         guard signal.isValid, UUID(uuidString: signal.session) != nil,
-              let resource = signal.resourceID, resource.utf8.count == 32,
-              resource.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { throw V2Error.invalid }
+            let resource = signal.resourceID, resource.utf8.count == 32,
+            resource.allSatisfy({ $0.isHexDigit && !$0.isUppercase })
+        else { throw V2Error.invalid }
         if let sender {
             switch signal.type {
             case .offer, .refresh, .bitrate: guard sender == .mac else { throw V2Error.invalid }

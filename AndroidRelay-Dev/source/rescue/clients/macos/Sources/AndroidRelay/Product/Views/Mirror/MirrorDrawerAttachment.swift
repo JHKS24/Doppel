@@ -50,9 +50,12 @@ import SwiftUI
     private var chrome: MirrorChromeSettings
     private var chromeChanges: AnyCancellable?
 
-    init(surface: (any MirrorDrawerSurface)? = nil, screens: @escaping () -> [CGRect] = { NSScreen.screens.map(\.visibleFrame) },
-         chrome: @escaping () -> MirrorChromeSettings = { MirrorChromeStore.shared().load() },
-         chromeCenter: NotificationCenter = DistributedNotificationCenter.default()) {
+    init(
+        surface: (any MirrorDrawerSurface)? = nil,
+        screens: @escaping () -> [CGRect] = { NSScreen.screens.map(\.visibleFrame) },
+        chrome: @escaping () -> MirrorChromeSettings = { MirrorChromeStore.shared().load() },
+        chromeCenter: NotificationCenter = DistributedNotificationCenter.default()
+    ) {
         self.surface = surface
         self.screens = screens
         readChrome = chrome
@@ -73,7 +76,8 @@ import SwiftUI
     func toggle(root: ProductRoot? = nil) {
         if surface == nil {
             guard let root else { return }
-            let panel = MirrorDrawerPanel(contentRect: .zero, styleMask: MirrorDrawerPanel.attachmentStyle,
+            let panel = MirrorDrawerPanel(
+                contentRect: .zero, styleMask: MirrorDrawerPanel.attachmentStyle,
                 backing: .buffered, defer: false)
             panel.title = L10n.render("곁 서랍")
             panel.isReleasedWhenClosed = false
@@ -84,7 +88,8 @@ import SwiftUI
             panel.animationBehavior = .none
             panel.collectionBehavior = [.transient, .moveToActiveSpace, .ignoresCycle, .fullScreenNone]
             panel.toggleDrawer = { [weak self] in self?.toggle() }
-            let host = NSHostingView(rootView: MirrorDrawerRoot(root: root, preferences: root.preferences, visibility: visibility))
+            let host = NSHostingView(
+                rootView: MirrorDrawerRoot(root: root, preferences: root.preferences, visibility: visibility))
             host.sizingOptions = []
             panel.contentView = host
             surface = panel
@@ -101,7 +106,10 @@ import SwiftUI
         if let visible = frame.visible { mirrorHidden = !visible }
         reconcile(order: changedAnchor)
     }
-    func hide() { mirrorHidden = true; reconcile() }
+    func hide() {
+        mirrorHidden = true
+        reconcile()
+    }
     func restore() {
         guard mirror?.visible != false else { return }
         mirrorHidden = false
@@ -126,7 +134,8 @@ import SwiftUI
 
     private func reconcile(order: Bool = false) {
         guard requested, !mirrorHidden, let mirror, mirror.visible != false,
-              let number = mirror.windowNumber, let surface else {
+            let number = mirror.windowNumber, let surface
+        else {
             visibility.isVisible = false
             surface?.hideAttachment()
             return
@@ -143,7 +152,9 @@ import SwiftUI
 }
 
 enum MirrorDrawerPlacement {
-    static func frame(mirror: CGRect, width: Double, screens: [CGRect], preferredSide: MirrorDrawerSide = .auto) -> CGRect {
+    static func frame(mirror: CGRect, width: Double, screens: [CGRect], preferredSide: MirrorDrawerSide = .auto)
+        -> CGRect
+    {
         let screen = screens.max { $0.intersection(mirror).area < $1.intersection(mirror).area } ?? mirror
         let desired = max(1, width)
         let rightRoom = max(0, screen.maxX - mirror.maxX)
@@ -156,8 +167,9 @@ enum MirrorDrawerPlacement {
         }
         let room = onRight ? rightRoom : leftRoom
         let actualWidth = room > 0 ? min(desired, room) : desired
-        return CGRect(x: onRight ? mirror.maxX : mirror.minX - actualWidth,
-                      y: mirror.minY, width: actualWidth, height: mirror.height)
+        return CGRect(
+            x: onRight ? mirror.maxX : mirror.minX - actualWidth,
+            y: mirror.minY, width: actualWidth, height: mirror.height)
     }
 
     static func preferredSide(settings: MirrorChromeSettings, mirror: CGRect) -> MirrorDrawerSide {
@@ -166,7 +178,7 @@ enum MirrorDrawerPlacement {
         return settings.style == .toolbar && settings.placement(isLandscape: landscape) == .right ? .left : .right
     }
 }
-private extension CGRect { var area: Double { isNull ? 0 : width * height } }
+extension CGRect { fileprivate var area: Double { isNull ? 0 : width * height } }
 
 struct MirrorDrawerRoot: View {
     let root: ProductRoot

@@ -48,6 +48,13 @@ import kotlin.coroutines.resume
 import local.androidrelay.companion.helper.HelperFailure as EngineFailure
 import local.androidrelay.companion.helper.HelperKeyStatus as EngineKeyStatus
 
+internal fun List<JSONObject>.firstJournalRows(field: String): Map<String, JSONObject> = buildMap {
+    for (row in this@firstJournalRows) {
+        val id = row.opt(field) as? String ?: continue
+        putIfAbsent(id, row)
+    }
+}
+
 internal class V4HelperAdapter private constructor(private val app: Context, private val runtime: HelperRuntime) : HelperScreenActions {
     companion object {
         @Volatile private var current: V4HelperAdapter? = null
@@ -189,7 +196,6 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
 
     private fun launch(block: suspend () -> Unit) = runtime.scope.launch { block() }
 
-
     private fun renderNow() {
         val e = engine
         val summary = e.budgetSummary.value
@@ -263,7 +269,6 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
         }
         postNotices()
     }
-
 
     private fun composing(): List<HelperAttachmentDescriptor> = engine.attachments.value.filter { it.turnID != askedAttachmentTurn }
 
@@ -575,7 +580,6 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
         else -> HelperStepKind.Check(HelperEngineWords.checkName(result?.optJSONObject("result")?.opt("check") as? String))
     }
 
-
     private fun objects(array: JSONArray?): List<JSONObject> = if (array == null) emptyList() else (0 until array.length()).mapNotNull { array.optJSONObject(it) }
 
     private fun mapAnswer(turnId: String, answer: JSONObject, interruption: HelperInterruption?) {
@@ -623,7 +627,7 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
                 if (answerJobs[turnId] !== job) return@post
                 val index = turns.indexOfFirst { it.id == turnId }.takeIf { it >= 0 } ?: return@post
                 setBody(index, HelperTurnBody.Answer(HelperAnswer(HelperEngineMapping.verdict(answer.opt("verdict") as? String), summary, scope,
-                    causes, steps, if (stop == null) proposalItems(proposals) else emptyList(), digest.ifEmpty { null }, askBack.ifEmpty { null },
+                    causes, steps, if (stop == null && proposals.isNotEmpty()) proposalItems(proposals) else emptyList(), digest.ifEmpty { null }, askBack.ifEmpty { null },
                     stop, HelperEngineMapping.modelName(modelId), effort, cost, settled, fallback,
                     route = paid.route, viaMac = paid.viaMac, fallback = paid.fallback, knownCases = cases, webSources = links)))
                 render()
@@ -631,37 +635,47 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
         }
     }
 
-    private fun proposalItems(proposals: List<HelperProposal>): List<HelperProposalItem> = proposals.map { proposal ->
+    private fun proposalItems(proposals: List<HelperProposal>,
+        journal: Map<String, JSONObject> = engine.journal.value.firstJournalRows("proposalID")
+    ): List<HelperProposalItem> = proposals.map { proposal ->
         val action = proposal.change.actionID
         val value = proposal.change.value
-        val row = engine.journal.value.firstOrNull { it.opt("proposalID") == proposal.id }
+        val row = journal[proposal.id]
         HelperProposalItem(proposal.id, HelperActionWords.proposalTitle(action, value), HelperActionWords.device(action),
             HelperActionWords.impact(action, value), HelperActionWords.preview(action, proposal.expected?.values, value),
             HelperEngineMapping.proposalState(row, proposal.id in applying, applyProblems[proposal.id], action, value))
     }
 
     private fun refreshProposalStates() {
-        for ((turnId, proposals) in turnProposals) {
-            val index = turns.indexOfFirst { it.id == turnId }.takeIf { it >= 0 } ?: continue
-            val body = turns[index].body as? HelperTurnBody.Answer ?: continue
+        if (turnProposals.isEmpty()) return
+        val journal = engine.journal.value.firstJournalRows("proposalID")
+        for ((index, turn) in turns.withIndex()) {
+            val proposals = turnProposals[turn.id] ?: continue
+            val body = turn.body as? HelperTurnBody.Answer ?: continue
             if (body.answer.interruption != null) continue
-            val items = proposalItems(proposals)
-            if (body.answer.proposals != items) turns[index] = turns[index].copy(body = HelperTurnBody.Answer(body.answer.copy(proposals = items)))
+            val items = proposalItems(proposals, journal)
+            if (body.answer.proposals != items) turns[index] = turn.copy(body = HelperTurnBody.Answer(body.answer.copy(proposals = items)))
         }
     }
 
     private fun postNotices() {
-        for (receipt in engine.notificationChanges.value) {
+        val changes = engine.notificationChanges.value
+        if (changes.isEmpty()) return
+        val journal = engine.journal.value.firstJournalRows("operationID")
+        val proposals = buildMap {
+            for (batch in turnProposals.values) for (proposal in batch) putIfAbsent(proposal.id, proposal)
+        }
+        for (receipt in changes) {
             val id = receipt.opt("operationID") as? String ?: continue
             if (!noticed.add(id)) continue
-            val row = engine.journal.value.firstOrNull { it.opt("operationID") == id }
+            val row = journal[id]
             val action = receipt.opt("actionID") as? String ?: row?.opt("actionID") as? String
             val after = receipt.optJSONObject("observedAfter") ?: row?.optJSONObject("observedAfter")
             val change = action?.let { HelperActionWords.debugChange(it, after, row?.optJSONObject("effects")) }
             engine.acknowledgeNotification(id)
             if (change == null) continue
             val byMac = (row?.opt("originInstallationID") as? String)?.let { it.isNotEmpty() && it != installation } ?: false
-            val reason = turnProposals.values.flatten().firstOrNull { it.id == row?.opt("proposalID") }?.reason
+            val reason = (row?.opt("proposalID") as? String)?.let { proposals[it]?.reason }
             val canUndo = receipt.optBoolean("undoAvailable")
             launch {
                 val words = reason?.let { text -> runCatching { engine.displayText(text) }.getOrDefault(text) }
@@ -669,7 +683,6 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
             }
         }
     }
-
 
     override fun opened(origin: HelperOrigin) {
         this.origin = origin
@@ -782,7 +795,6 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
             HelperApplyChoice.FULL_AUTHORITY -> HelperEffectiveMode.FULL_AUTHORITY
         })
     }
-
 
     private fun authorityChange(change: suspend () -> Unit) {
         authorityProblem = false
@@ -1170,7 +1182,6 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
             main.post { render() }
         }
     }
-
 
     private fun invocation(origin: HelperOrigin): Triple<String, String, String?> = when (origin) {
         is HelperOrigin.Screen -> Triple("phone.${origin.destination}", "toolbar", null)

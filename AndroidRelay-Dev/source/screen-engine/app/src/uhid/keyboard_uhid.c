@@ -37,19 +37,16 @@ sc_keyboard_uhid_send_input(struct sc_keyboard_uhid *kb,
 void
 sc_keyboard_uhid_switch_language(struct sc_keyboard_uhid *kb) {
     assert(sc_thread_is_main());
-    // Never release/repress a Space that the owner is already holding.
     if (kb->hid.keys[SC_SCANCODE_SPACE]) return;
     struct sc_hid_input restore;
     struct sc_hid_keyboard snapshot = kb->hid;
     struct sc_key_event event = { .action = SC_ACTION_UP, .scancode = SC_SCANCODE_LSHIFT,
         .mods_state = sc_mods_state_from_sdl(SDL_GetModState()) };
     if (!sc_hid_keyboard_generate_input_from_key(&snapshot, &restore, &event)) return;
-    // Keep held letters in both reports, so they never become new presses.
-    // Use Shift alone for the chord, then restore the physical modifiers.
     struct sc_hid_input press = restore;
     unsigned slot = 2;
     while (slot < press.size && press.data[slot]) ++slot;
-    if (slot == press.size) return; // no free HID slot without dropping a held key
+    if (slot == press.size) return;
     press.data[0] = 2;
     press.data[slot] = SC_SCANCODE_SPACE;
     sc_keyboard_uhid_send_input(kb, &press);

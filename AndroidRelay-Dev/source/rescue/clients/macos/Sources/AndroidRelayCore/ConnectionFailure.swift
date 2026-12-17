@@ -7,7 +7,9 @@ public enum ConnectionFailure: String, Sendable {
     public static func classify(_ error: Error) -> Self {
         if case ProductError.remote(let code) = error {
             if ["permission", "disabled", "paused"].contains(code) { return .permission }
-            if ["unsupported", "unsupported_operation", "unsupported_version", "update_phone"].contains(code) { return .unsupported }
+            if ["unsupported", "unsupported_operation", "unsupported_version", "update_phone"].contains(code) {
+                return .unsupported
+            }
         }
         if let failure = error as? MirrorEngineFailure {
             switch failure {

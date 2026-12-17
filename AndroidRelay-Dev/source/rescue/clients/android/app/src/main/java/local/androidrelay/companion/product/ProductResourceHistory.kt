@@ -3,6 +3,10 @@ package local.androidrelay.companion.product
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.File
+import java.io.ByteArrayOutputStream
+import java.util.TreeMap
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import java.util.UUID
 import kotlin.math.*
 
@@ -82,7 +86,7 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
     }
     private fun prepare(){verifyAncestors();check(root.mkdirs()||root.isDirectory);verifyAncestors()
         if(!initialized){
-            checkNotNull(root.listFiles()).filter {hour(it)!=null}.maxByOrNull {hour(it)!!}?.let {f->clockAnchorHour=hour(f);check(regularSize(f)<=1024*1024);val clock=JSONObject(f.readText()).optJSONObject("clockState")
+            checkNotNull(root.listFiles()).filter {hour(it)!=null}.maxByOrNull {hour(it)!!}?.let {f->clockAnchorHour=hour(f);check(regularSize(f)<=1024*1024);val clock=decodeShard(f).optJSONObject("clockState")
                 if(clock!=null){val epoch=clock.getString("epoch");val wall=clock.getLong("wall");val mono=clock.getLong("monotonic")
                     check(epoch.length in 1..64&&wall in 0..32503680000000L&&mono>=0);clockEpoch=epoch;persistedClockEpoch=epoch;clockReference=wall to mono}}
             initialized=true
@@ -96,13 +100,44 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
         val attr=java.nio.file.Files.readAttributes(f.toPath(),java.nio.file.attribute.BasicFileAttributes::class.java,java.nio.file.LinkOption.NOFOLLOW_LINKS)
         check(attr.isRegularFile&&!attr.isSymbolicLink&&attr.size()>=0){"unsafe_history"};return attr.size()
     }
-    private fun files():List<File>{verifyAncestors();return checkNotNull(root.listFiles()).filter { hour(it)!=null&&runCatching {regularSize(it)}.isSuccess }.sortedBy {hour(it)}}
-    private fun measuredStorageBytes():Long {verifyAncestors();if(!root.exists())return 0;var n=0L
-        checkNotNull(root.listFiles()).forEach {n=Math.addExact(n,regularSize(it))};return n}
-    fun storageBytes():Long=try{measuredStorageBytes()}catch(_:Exception){unavailableReason="history_unavailable";Long.MAX_VALUE}
+    private class Inventory {
+        var bytes = 0L
+        val hours = TreeMap<Long, Long>()
+        fun record(hour: Long, size: Long?) {
+            bytes = Math.addExact(bytes - (hours[hour] ?: 0), size ?: 0)
+            if (size == null) hours.remove(hour) else hours[hour] = size
+        }
+    }
+    private fun inventory(): Inventory {
+        verifyAncestors()
+        val result = Inventory()
+        if (!root.exists()) return result
+        for (entry in checkNotNull(root.listFiles())) {
+            val size = regularSize(entry)
+            result.bytes = Math.addExact(result.bytes, size)
+            hour(entry)?.let { result.hours[it] = size }
+        }
+        return result
+    }
+    fun storageBytes():Long=try{inventory().bytes}catch(_:Exception){unavailableReason="history_unavailable";Long.MAX_VALUE}
+    private fun decodeShard(file: File): JSONObject {
+        val data = file.readBytes()
+        if (data.size < 2 || data[0] != 0x1f.toByte() || data[1] != 0x8b.toByte()) return JSONObject(data.toString(Charsets.UTF_8))
+        val output = ByteArrayOutputStream()
+        GZIPInputStream(data.inputStream()).use { stream ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val n = stream.read(buffer)
+                if (n < 0) break
+                check(output.size() + n <= 1024 * 1024)
+                output.write(buffer, 0, n)
+            }
+        }
+        return JSONObject(output.toString("UTF-8"))
+    }
     private fun removeShard(f:File){verifyAncestors();check(hour(f)!=null);regularSize(f);check(f.delete())}
     private fun read(hour:Long):MutableList<ProductResourceHistoryPoint> { val f=file(hour);if(!f.exists())return mutableListOf();check(regularSize(f)<=1024*1024)
-        val j=JSONObject(f.readText());check(j.getInt("version")==1);val a=j.getJSONArray("points");return (0 until a.length()).map { ProductResourceHistoryPoint.parse(a.getJSONObject(it)) }.onEach { p ->
+        val j=decodeShard(f);check(j.getInt("version")==1);val a=j.getJSONArray("points");return (0 until a.length()).map { ProductResourceHistoryPoint.parse(a.getJSONObject(it)) }.onEach { p ->
             check(p.segment.length<=256 && (p.measurementIdentity?.length?:0)<=256 && p.endMillis>p.startMillis && p.endMillis-p.startMillis<=3600000)
             p.metrics.values.forEach { v -> check(v.weightedSum.isFinite()&&v.weightedSum in 0.0..1e36&&v.weight.isFinite()&&v.weight>=0&&v.weight<=1e7&&v.sampleCount in 1..10000000&&v.coverageSeconds.isFinite()&&v.coverageSeconds in 0.0..1e7&&v.maximum?.let { it.isFinite()&&it in 0.0..1e30 }==true) }
         }.toMutableList() }
@@ -110,7 +145,8 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
         try {
             if(incomingGeneration<runGeneration||finishedGeneration?.let { incomingGeneration<=it }==true)return
             if(incomingGeneration!=runGeneration){last=null;runGeneration=incomingGeneration}
-            prepare();val wall=s.sampledAtMillis
+            if (!initialized) prepare()
+            val wall=s.sampledAtMillis
             val basis="android-app-metrics-v1:cpu-core100:memory-pss-bytes:gpu-percent:cpu-power-watts:process-probe-v1:"+s.scope
             val old=last
             val sameProcess=old?.third==s.scope+":"+s.seriesIdentity
@@ -122,8 +158,8 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
             val continuous=old!=null&&monotonic>old.second&&monotonic-old.second<=o.intervalSeconds*3000L&&abs((wall-old.first)-(monotonic-old.second))<=5000&&old.third==s.scope+":"+s.seriesIdentity
             if(!continuous)segment=s.scope+":"+build+":"+UUID.randomUUID()
             val seconds=if(continuous)(monotonic-old!!.second)/1000.0 else 0.0;last=Triple(wall,monotonic,s.scope+":"+s.seriesIdentity)
-            val hour=wall/3600000;val minute=wall/60000*60000;val rows=dirty.getOrPut(hour){read(hour)}
-            val index=rows.indexOfFirst { it.startMillis==minute&&it.segment==segment };val oldPoint=rows.getOrNull(index)
+            val hour=wall/3600000;val minute=wall/60000*60000;val rows=dirty.getOrPut(hour){verifyAncestors();read(hour)}
+            val index=if (rows.lastOrNull()?.let { it.startMillis==minute && it.segment==segment } == true) rows.lastIndex else -1;val oldPoint=rows.getOrNull(index)
             val metrics=oldPoint?.metrics?.toMutableMap()?:mutableMapOf()
             mapOf(ProductResourceMetric.CPU to if(continuous)s.cpuPercent else null,ProductResourceMetric.MEMORY to s.memoryBytes?.toDouble(),ProductResourceMetric.GPU to s.gpuPercent,ProductResourceMetric.CPU_POWER to if(continuous)s.cpuPowerWatts else null,
                 ProductResourceMetric.DISK_READ to if(continuous)s.diskReadBytesPerSecond else null,
@@ -138,8 +174,18 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
         if(dirty.isNotEmpty())flush(now,o)
         last=null
     }
-    private fun encode(rows:List<ProductResourceHistoryPoint>)=JSONObject().put("version",1).put("points",JSONArray(rows.map { it.json() }))
-        .put("clockState",clockReference?.let {JSONObject().put("epoch",clockEpoch).put("wall",it.first).put("monotonic",it.second)}?:JSONObject.NULL).toString().toByteArray(Charsets.UTF_8)
+    private fun encode(rows: List<ProductResourceHistoryPoint>): ByteArray {
+        val clock = clockReference?.let {
+            JSONObject().put("epoch", clockEpoch).put("wall", it.first).put("monotonic", it.second)
+        }
+        val raw = JSONObject().put("version", 1).put("points", JSONArray(rows.map { it.json() }))
+            .put("clockState", clock ?: JSONObject.NULL).toString().toByteArray(Charsets.UTF_8)
+        check(raw.size <= 1024 * 1024)
+        if (raw.size < 2048) return raw
+        val packed = ByteArrayOutputStream()
+        GZIPOutputStream(packed).use { it.write(raw) }
+        return if (packed.size() < raw.size) packed.toByteArray() else raw
+    }
     private fun write(target:File,bytes:ByteArray){
         check(bytes.size<=1024*1024);verifyAncestors()
         if(java.nio.file.Files.exists(target.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS))regularSize(target)
@@ -150,22 +196,67 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
         }finally{if(java.nio.file.Files.exists(tmp.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)){regularSize(tmp);check(tmp.delete())}}
     }
     fun flush(now:Long,o:ProductResourceOptions){if(dirty.isEmpty()&&!initialized&&!root.exists())return
-        try {prepare();measuredStorageBytes()
+        try {prepare();val index = inventory()
             val anchor=clockAnchorHour;val newestDirty=dirty.keys.maxOrNull()
             if(clockEpoch!=persistedClockEpoch&&anchor!=null&&newestDirty!=null&&anchor>newestDirty&&file(anchor).exists())dirty[anchor]=read(anchor)
             val highestWritten=dirty.keys.maxOrNull()
-            dirty.keys.sortedDescending().forEach { hour->val bytes=encode(dirty.getValue(hour));check(bytes.size.toLong()<=o.maximumBytes);prune(now,o,bytes.size.toLong(),file(hour));write(file(hour),bytes) }
+            for (hour in dirty.keys.sortedDescending()) {
+                val bytes = encode(dirty.getValue(hour))
+                check(bytes.size.toLong() <= o.maximumBytes)
+                prune(index, now, o, bytes.size.toLong(), hour)
+                write(file(hour), bytes)
+                index.record(hour, bytes.size.toLong())
+            }
             if(highestWritten!=null){clockAnchorHour=maxOf(clockAnchorHour?.takeIf {file(it).exists()}?:highestWritten,highestWritten);persistedClockEpoch=clockEpoch}
-            dirty.clear();prune(now,o);unavailableReason=null}
+            dirty.clear();prune(index,now,o);unavailableReason=null}
         catch(_:Exception){unavailableReason="history_unavailable";dirty.clear()} }
-    private fun prune(now:Long,o:ProductResourceOptions,reserve:Long=0,excluding:File?=null){ measuredStorageBytes();val cutoff=now-o.retentionDays*86400000L
-        files().forEach { f->val h=f.nameWithoutExtension.toLongOrNull()?:return@forEach
-            if((h+1)*3600000<=cutoff){removeShard(f);rolled.remove(h)} else if((h+1)*3600000<now-2*86400000L&&f!=excluding&&h !in rolled){
-                val rows=read(h);val groups=rows.groupBy { it.segment };if(rows.size>groups.size){val rollup=groups.map { (key,group)->val m=mutableMapOf<ProductResourceMetric,ProductResourceMetricSummary>()
-                    group.forEach { p->p.metrics.forEach { (k,v)->m[k]=(m[k]?:ProductResourceMetricSummary()).merge(v) } };ProductResourceHistoryPoint(h*3600000,(h+1)*3600000,key,m.toMap(),group.first().measurementIdentity,group.flatMap { it.unsupportedReasons.entries.map { e->e.toPair() } }.toMap()) };val bytes=encode(rollup);if(measuredStorageBytes()<=o.maximumBytes-bytes.size)write(f,bytes)else return@forEach };rolled.add(h) } }
-        var bytes=Math.addExact(measuredStorageBytes(),reserve);files().forEach { f->if(bytes>o.maximumBytes&&f!=excluding){val n=regularSize(f);removeShard(f);bytes-=n} };check(bytes<=o.maximumBytes) }
+    private fun prune(index: Inventory, now: Long, o: ProductResourceOptions, reserve: Long = 0, excluding: Long? = null) {
+        val cutoff = now - o.retentionDays * 86400000L
+        for (hour in index.hours.keys.toList()) {
+            val end = (hour + 1) * 3600000L
+            if (end <= cutoff) {
+                removeShard(file(hour)); index.record(hour, null); rolled.remove(hour)
+                continue
+            }
+            if (end >= now - 2 * 86400000L || hour == excluding || hour in rolled) continue
+            val rows = read(hour)
+            val groups = rows.groupBy { it.segment }
+            if (rows.size > groups.size) {
+                val rollup = groups.map { (key, group) ->
+                    val metrics = mutableMapOf<ProductResourceMetric, ProductResourceMetricSummary>()
+                    val reasons = linkedMapOf<String, String>()
+                    for (point in group) {
+                        for ((k, v) in point.metrics) metrics[k] = (metrics[k] ?: ProductResourceMetricSummary()).merge(v)
+                        reasons.putAll(point.unsupportedReasons)
+                    }
+                    ProductResourceHistoryPoint(hour * 3600000, end, key, metrics, group.first().measurementIdentity, reasons)
+                }
+                val data = encode(rollup)
+                if (index.bytes > o.maximumBytes - data.size) continue
+                write(file(hour), data)
+                index.record(hour, data.size.toLong())
+            }
+            rolled.add(hour)
+        }
+        if (index.bytes <= o.maximumBytes - reserve) return
+        for (hour in index.hours.keys.toList()) {
+            if (hour == excluding) continue
+            removeShard(file(hour)); index.record(hour, null); rolled.remove(hour)
+            if (index.bytes <= o.maximumBytes - reserve) return
+        }
+        check(index.bytes <= o.maximumBytes - reserve)
+    }
     fun comparison(period:ProductResourcePeriod,now:Long,o:ProductResourceOptions):ProductResourceHistoryComparison { val duration=period.days*86400000L;val all=mutableListOf<ProductResourceHistoryPoint>()
-        try {prepare();prune(now,o);unavailableReason=null;files().forEach { f->val h=f.nameWithoutExtension.toLongOrNull()?:return@forEach;if((h+1)*3600000>now-duration*2)all.addAll(dirty[h]?:read(h)) };dirty.filterKeys { !file(it).exists() }.values.forEach { all.addAll(it) }}catch(_:Exception){unavailableReason="history_unavailable"}
+        try {
+            prepare()
+            val index = inventory()
+            prune(index, now, o)
+            unavailableReason = null
+            for (hour in index.hours.keys) if ((hour + 1) * 3600000L > now - duration * 2) {
+                all.addAll(dirty[hour] ?: read(hour))
+            }
+            for ((hour, rows) in dirty) if (hour !in index.hours) all.addAll(rows)
+        }catch(_:Exception){unavailableReason="history_unavailable"}
         val metricSegments=mutableMapOf<ProductResourceMetric,MutableSet<String>>()
         all.filter { it.startMillis>=now-duration*2&&it.startMillis>=now-o.retentionDays*86400000L&&it.endMillis<=now }.forEach { row ->
             row.metrics.keys.forEach { metric -> metricSegments.getOrPut(metric){mutableSetOf()}.add(row.measurementIdentity?:"legacy:"+row.segment) } }

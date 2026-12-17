@@ -4,7 +4,11 @@ public struct AndroidNotificationAction: Codable, Equatable, Identifiable, Senda
     public let id: String
     public let kind: String
     public let title: String?
-    public init(id: String, kind: String, title: String? = nil) { self.id = id; self.kind = kind; self.title = title }
+    public init(id: String, kind: String, title: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+    }
 }
 
 public struct AndroidNotificationSnapshot: Codable, Equatable, Identifiable, Sendable {
@@ -30,7 +34,9 @@ public struct AndroidNotificationSnapshot: Codable, Equatable, Identifiable, Sen
     public var isContinuousStatus: Bool { isOngoing == true || usesChronometer == true || !isClearable }
     public var openAction: AndroidNotificationAction? { actions?.first { $0.kind == "open" } }
     public var replyAction: AndroidNotificationAction? { actions?.first { $0.kind == "reply" } }
-    public var additionalActions: [AndroidNotificationAction] { actions?.filter { $0.kind == "action" && $0.title?.isEmpty == false } ?? [] }
+    public var additionalActions: [AndroidNotificationAction] {
+        actions?.filter { $0.kind == "action" && $0.title?.isEmpty == false } ?? []
+    }
     public var readAction: AndroidNotificationAction? { actions?.first { $0.kind == "markRead" } }
 
     public init(
@@ -65,8 +71,10 @@ public struct AndroidNotificationSnapshot: Codable, Equatable, Identifiable, Sen
         self.actions = actions
         self.isOngoing = isOngoing
         self.usesChronometer = usesChronometer
-        self.fieldsV2 = fieldsV2; self.groupAlertBehavior = groupAlertBehavior
-        self.sourceProfileID = sourceProfileID; self.sourceIsCurrentProfile = sourceIsCurrentProfile
+        self.fieldsV2 = fieldsV2
+        self.groupAlertBehavior = groupAlertBehavior
+        self.sourceProfileID = sourceProfileID
+        self.sourceIsCurrentProfile = sourceIsCurrentProfile
     }
 }
 
@@ -80,15 +88,20 @@ public struct AndroidNotificationSnapshotResponse: Codable, Equatable, Sendable 
     public let listenerHealth: NotificationListenerState?
     public let observation: V2Observation?
 
-    public init(permissionGranted: Bool, notifications: [AndroidNotificationSnapshot] = [],
-                sourceSession: String? = nil, sequence: UInt64? = nil, complete: Bool? = nil,
-                pagingAvailable: Bool? = nil, listenerHealth: NotificationListenerState? = nil, observation: V2Observation? = nil) {
+    public init(
+        permissionGranted: Bool, notifications: [AndroidNotificationSnapshot] = [],
+        sourceSession: String? = nil, sequence: UInt64? = nil, complete: Bool? = nil,
+        pagingAvailable: Bool? = nil, listenerHealth: NotificationListenerState? = nil,
+        observation: V2Observation? = nil
+    ) {
         self.permissionGranted = permissionGranted
         self.notifications = notifications
         self.sourceSession = sourceSession
         self.sequence = sequence
-        self.complete = complete; self.pagingAvailable = pagingAvailable
-        self.listenerHealth = listenerHealth; self.observation = observation
+        self.complete = complete
+        self.pagingAvailable = pagingAvailable
+        self.listenerHealth = listenerHealth
+        self.observation = observation
     }
 }
 
@@ -101,6 +114,7 @@ public struct AndroidMessageThread: Codable, Equatable, Identifiable, Sendable {
     public let updatedAtEpochMilliseconds: Int64
     public let unreadCount: Int
     public let newestIncomingAtEpochMilliseconds: Int64?
+    public let newestOutgoingAtEpochMilliseconds: Int64?
     public let fieldsV2: V2MessageFields?
     public let participantsResolved: Bool?
 
@@ -113,6 +127,7 @@ public struct AndroidMessageThread: Codable, Equatable, Identifiable, Sendable {
         unreadCount: Int,
         fieldsV2: V2MessageFields? = nil,
         newestIncomingAtEpochMilliseconds: Int64? = nil,
+        newestOutgoingAtEpochMilliseconds: Int64? = nil,
         participantsResolved: Bool? = nil
     ) {
         self.id = id
@@ -123,6 +138,7 @@ public struct AndroidMessageThread: Codable, Equatable, Identifiable, Sendable {
         self.fieldsV2 = fieldsV2
         self.unreadCount = max(0, unreadCount)
         self.newestIncomingAtEpochMilliseconds = newestIncomingAtEpochMilliseconds
+        self.newestOutgoingAtEpochMilliseconds = newestOutgoingAtEpochMilliseconds
         self.participantsResolved = participantsResolved
     }
 }
@@ -134,7 +150,9 @@ public struct AndroidMessageThreadResponse: Codable, Equatable, Sendable {
     public var pagingAvailable: Bool? = nil
     public var mmsLimitsAvailable: Bool? = nil
     public var complete: Bool? = nil
-    private enum CodingKeys: String, CodingKey { case permissionGranted, requiredPermission, threads, pagingAvailable, mmsLimitsAvailable, complete }
+    private enum CodingKeys: String, CodingKey {
+        case permissionGranted, requiredPermission, threads, pagingAvailable, mmsLimitsAvailable, complete
+    }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         permissionGranted = try values.decode(Bool.self, forKey: .permissionGranted)
@@ -142,7 +160,9 @@ public struct AndroidMessageThreadResponse: Codable, Equatable, Sendable {
         pagingAvailable = try values.decodeIfPresent(Bool.self, forKey: .pagingAvailable)
         mmsLimitsAvailable = try values.decodeIfPresent(Bool.self, forKey: .mmsLimitsAvailable)
         complete = try values.decodeIfPresent(Bool.self, forKey: .complete)
-        threads = permissionGranted ? try values.decode([AndroidMessageThread].self, forKey: .threads)
+        threads =
+            permissionGranted
+            ? try values.decode([AndroidMessageThread].self, forKey: .threads)
             : try values.decodeIfPresent([AndroidMessageThread].self, forKey: .threads) ?? []
     }
 
@@ -199,9 +219,11 @@ public struct AndroidTextMessage: Codable, Equatable, Identifiable, Sendable {
         self.kind = kind
         self.subscriptionID = subscriptionID
         self.attachments = attachments
-        self.fieldsV2 = fieldsV2; self.partial = partial
+        self.fieldsV2 = fieldsV2
+        self.partial = partial
         self.participantsResolved = participantsResolved
-        self.providerBox = providerBox; self.providerStatus = providerStatus
+        self.providerBox = providerBox
+        self.providerStatus = providerStatus
     }
 }
 public struct AndroidMessageAttachment: Codable, Equatable, Identifiable, Sendable {
@@ -220,7 +242,9 @@ public struct AndroidTextMessageResponse: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         permissionGranted = try values.decode(Bool.self, forKey: .permissionGranted)
         requiredPermission = try values.decodeIfPresent(String.self, forKey: .requiredPermission)
-        messages = permissionGranted ? try values.decode([AndroidTextMessage].self, forKey: .messages)
+        messages =
+            permissionGranted
+            ? try values.decode([AndroidTextMessage].self, forKey: .messages)
             : try values.decodeIfPresent([AndroidTextMessage].self, forKey: .messages) ?? []
     }
 
@@ -335,10 +359,8 @@ public struct AndroidOutboundFile: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var isValid: Bool {
-        TransferContract.isValidTransferID(id) &&
-            !fileName.isEmpty &&
-            byteCount >= 0 &&
-            TransferContract.isValidSHA256(sha256)
+        TransferContract.isValidTransferID(id) && !fileName.isEmpty && byteCount >= 0
+            && TransferContract.isValidSHA256(sha256)
     }
 }
 

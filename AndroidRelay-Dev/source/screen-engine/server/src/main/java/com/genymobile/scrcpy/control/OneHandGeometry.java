@@ -2,10 +2,6 @@ package com.genymobile.scrcpy.control;
 
 import com.genymobile.scrcpy.model.Point;
 
-/** One viewport in CURRENT display coordinates, after the capture PositionMapper.
- * Samsung publishes offsetX;offsetY;scale;gesture-area. The last four values are
- * a gesture trigger, not the viewport. DisplayInfo has already applied rotation:
- * neither its dimensions nor these offsets may be rotated a second time. */
 final class OneHandGeometry {
     final float x;
     final float y;
@@ -52,9 +48,6 @@ final class OneHandGeometry {
     Point toLogical(Point point) {
         int logicalX = Math.round((point.getX() - x) / scale);
         int logicalY = Math.round((point.getY() - y) / scale);
-        // A fractional last viewport pixel may round to width/height. It still
-        // belongs to the inside target, never to the opposite edge or a margin.
-        // Outside coordinates intentionally remain outside for OEM input flags.
         if (contains(point)) {
             logicalX = Math.max(0, Math.min(width - 1, logicalX));
             logicalY = Math.max(0, Math.min(height - 1, logicalY));

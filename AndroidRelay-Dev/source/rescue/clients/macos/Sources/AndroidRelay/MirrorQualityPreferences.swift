@@ -8,7 +8,8 @@ struct MirrorQualityPreferences {
     init(defaults: UserDefaults) { self.defaults = defaults }
     func load() -> ScrcpyOptions {
         guard let value = defaults.dictionary(forKey: key) else { return ScrcpyOptions() }
-        var options = ScrcpyOptions(maxSize: value["size"] as? Int ?? 1920,
+        var options = ScrcpyOptions(
+            maxSize: value["size"] as? Int ?? 1920,
             videoBitRateMbps: value["bitrate"] as? Int ?? 12,
             maxFPS: value["fps"] as? Int ?? 60,
             videoCodec: (value["codec"] as? String).flatMap(ScrcpyVideoCodec.init(rawValue:)) ?? .h264)

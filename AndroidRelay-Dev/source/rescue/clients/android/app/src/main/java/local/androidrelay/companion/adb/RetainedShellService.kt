@@ -257,7 +257,7 @@ internal class RetainedShellService(private val apk: String, private val nonce: 
         }
         private fun start() {
             Thread({
-                try { while (ownerInput.read() != -1) {  } }
+                try { while (ownerInput.read() != -1) { } }
                 catch (_: Exception) { } finally { close() }
             }, "shell-child-owner").apply { isDaemon = true; start() }
             Thread({

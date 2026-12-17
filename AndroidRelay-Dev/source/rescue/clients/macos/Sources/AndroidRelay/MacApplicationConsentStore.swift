@@ -67,7 +67,10 @@ struct KeychainMacApplicationConsentPersistence: MacApplicationConsentPersistenc
 
 final class MacApplicationConsentStore: @unchecked Sendable {
     enum Failure: Error { case invalidScope, fenced }
-    private struct Document: Codable { var version = 1; var records: [MacApplicationConsent] = [] }
+    private struct Document: Codable {
+        var version = 1
+        var records: [MacApplicationConsent] = []
+    }
     private let persistence: any MacApplicationConsentPersistence
     private let lock = NSLock()
     private var cachedDocument: Document?
@@ -76,9 +79,8 @@ final class MacApplicationConsentStore: @unchecked Sendable {
         let capability: MacApplicationConsentScope.Capability?
         let id: UUID?
         func matches(_ record: MacApplicationConsent) -> Bool {
-            (pairingID == nil || record.pairingID == pairingID) &&
-            (capability == nil || record.scope.capability == capability) &&
-            (id == nil || record.id == id)
+            (pairingID == nil || record.pairingID == pairingID)
+                && (capability == nil || record.scope.capability == capability) && (id == nil || record.id == id)
         }
     }
     private var pendingRevocations: [Revocation] = []
@@ -104,7 +106,8 @@ final class MacApplicationConsentStore: @unchecked Sendable {
         guard let data = try persistence.read() else { return Document() }
         let document = try JSONDecoder().decode(Document.self, from: data)
         guard document.version == 1,
-              Set(document.records.map(\.id)).count == document.records.count else { throw Failure.invalidScope }
+            Set(document.records.map(\.id)).count == document.records.count
+        else { throw Failure.invalidScope }
         for record in document.records { try validate(pairingID: record.pairingID, scope: record.scope) }
         return document
     }
@@ -115,28 +118,34 @@ final class MacApplicationConsentStore: @unchecked Sendable {
         case .work, .quota: break
         case .screen:
             guard UUID(uuidString: scope.resource) != nil, scope.inputAllowed != nil,
-                  scope.threadID == nil, scope.cwd == nil, scope.access == nil else { throw Failure.invalidScope }
+                scope.threadID == nil, scope.cwd == nil, scope.access == nil
+            else { throw Failure.invalidScope }
         case .notifications:
             guard scope.resource == "mac-notifications", ["metadata", "preview"].contains(scope.access),
-                  scope.threadID == nil, scope.cwd == nil, scope.inputAllowed == nil else { throw Failure.invalidScope }
+                scope.threadID == nil, scope.cwd == nil, scope.inputAllowed == nil
+            else { throw Failure.invalidScope }
         }
     }
 
-    func records(pairingID: String, capability: MacApplicationConsentScope.Capability) throws -> [MacApplicationConsent] {
+    func records(pairingID: String, capability: MacApplicationConsentScope.Capability) throws -> [MacApplicationConsent]
+    {
         try lock.withLock {
             try checkFence(pairingID: pairingID, capability: capability)
             return try load().records.filter { record in
-                record.pairingID == pairingID && record.scope.capability == capability &&
-                    !pendingRevocations.contains { $0.matches(record) }
+                record.pairingID == pairingID && record.scope.capability == capability
+                    && !pendingRevocations.contains { $0.matches(record) }
             }
         }
     }
-    private func checkFence(pairingID: String, capability: MacApplicationConsentScope.Capability, reapprovingScope: Bool = false) throws {
+    private func checkFence(
+        pairingID: String, capability: MacApplicationConsentScope.Capability, reapprovingScope: Bool = false
+    ) throws {
         if pendingRevocations.contains(where: {
-            $0.id == nil && ($0.pairingID == nil || $0.pairingID == pairingID) &&
-                ($0.capability == nil || $0.capability == capability) &&
-                (!reapprovingScope || $0.capability == nil)
-        }) { throw Failure.fenced }
+            $0.id == nil && ($0.pairingID == nil || $0.pairingID == pairingID)
+                && ($0.capability == nil || $0.capability == capability) && (!reapprovingScope || $0.capability == nil)
+        }) {
+            throw Failure.fenced
+        }
     }
     func contains(_ consent: MacApplicationConsent) throws -> Bool {
         try records(pairingID: consent.pairingID, capability: consent.scope.capability).contains(consent)
@@ -149,12 +158,15 @@ final class MacApplicationConsentStore: @unchecked Sendable {
             cachedDocument = nil
             var document = try load()
             let existing = document.records.first(where: { record in
-                record.pairingID == pairingID && record.scope == scope && !pendingRevocations.contains { $0.matches(record) }
+                record.pairingID == pairingID && record.scope == scope
+                    && !pendingRevocations.contains { $0.matches(record) }
             })
             let replacesChoice = scope.capability == .screen || scope.capability == .notifications
             if let existing, !replacesChoice, pendingRevocations.isEmpty { return existing }
             let record = existing ?? MacApplicationConsent(id: UUID(), pairingID: pairingID, scope: scope)
-            document.records.removeAll { record in pendingRevocations.contains { $0.matches(record) } || record.id == existing?.id }
+            document.records.removeAll { record in
+                pendingRevocations.contains { $0.matches(record) } || record.id == existing?.id
+            }
             if replacesChoice {
                 document.records.removeAll { $0.pairingID == pairingID && $0.scope.capability == scope.capability }
             }
@@ -165,7 +177,9 @@ final class MacApplicationConsentStore: @unchecked Sendable {
             return record
         }
     }
-    func revoke(pairingID: String? = nil, capability: MacApplicationConsentScope.Capability? = nil, id: UUID? = nil) throws {
+    func revoke(pairingID: String? = nil, capability: MacApplicationConsentScope.Capability? = nil, id: UUID? = nil)
+        throws
+    {
         try lock.withLock {
             pendingRevocations.append(.init(pairingID: pairingID, capability: capability, id: id))
             cachedDocument = nil

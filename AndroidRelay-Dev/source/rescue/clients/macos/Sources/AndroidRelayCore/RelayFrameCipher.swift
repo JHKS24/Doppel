@@ -98,15 +98,15 @@ public struct RelayFrameCipher: Sendable {
     }
 }
 
-private extension Data {
-    init?(base64URLString: String) {
+extension Data {
+    fileprivate init?(base64URLString: String) {
         var value = base64URLString.replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
         value += String(repeating: "=", count: (4 - value.count % 4) % 4)
         self.init(base64Encoded: value)
     }
 
-    static func random(count: Int) throws -> Data {
+    fileprivate static func random(count: Int) throws -> Data {
         var bytes = [UInt8](repeating: 0, count: count)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
             throw RelayFrameCipherError.invalidFrame

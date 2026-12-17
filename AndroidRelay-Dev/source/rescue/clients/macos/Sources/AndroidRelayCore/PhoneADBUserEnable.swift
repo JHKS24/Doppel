@@ -22,7 +22,9 @@ public enum PhoneADBUserEnable {
     public enum Failure: Error {
         case blocked(String)
         public var knownReason: Reason? {
-            switch self { case .blocked(let value): Reason(rawValue: value) }
+            switch self {
+            case .blocked(let value): Reason(rawValue: value)
+            }
         }
     }
 }

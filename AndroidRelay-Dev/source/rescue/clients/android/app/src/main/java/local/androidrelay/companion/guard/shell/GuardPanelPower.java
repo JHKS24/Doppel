@@ -199,7 +199,7 @@ final class GuardPanelPower extends Binder implements AutoCloseable {
             receipt.writeInterfaceToken("local.androidrelay.guard.PanelPowerReply.v1");
             receipt.writeInt(ok ? 1 : 0);
             callback.transact(FIRST_CALL_TRANSACTION, receipt, null, IBinder.FLAG_ONEWAY);
-        } catch (Exception ignored) {  }
+        } catch (Exception ignored) { }
         finally { receipt.recycle(); }
     }
 
@@ -212,13 +212,13 @@ final class GuardPanelPower extends Binder implements AutoCloseable {
             if (listenerRegistered) {
                 listenerRegistered = false;
                 try { displayGlobal.getClass().getMethod("unregisterDisplayListener", DisplayListener.class).invoke(displayGlobal, displayListener); }
-                catch (Exception ignored) {  }
+                catch (Exception ignored) { }
             }
             if (monitorThread != null) monitorThread.quitSafely();
-            try { restoreOverride(); } catch (Exception ignored) {  }
+            try { restoreOverride(); } catch (Exception ignored) { }
             finally {
                 if (keepActive != null) {
-                    try { keepActive.close(); } catch (Exception ignored) {  }
+                    try { keepActive.close(); } catch (Exception ignored) { }
                     keepActive = null;
                 }
             }

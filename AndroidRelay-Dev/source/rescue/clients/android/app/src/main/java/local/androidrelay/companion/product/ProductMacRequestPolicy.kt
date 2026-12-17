@@ -9,13 +9,13 @@ internal object ProductMacRequestPolicy {
     private val primaryActions = setOf(
         "helperSync", "helperContext", "helperApply", "helperInference", "helperInferenceResult", "helperInferenceCancel", "helperKeyOffer",
         "adbUserEnable", "connectionDebugging", "connectionDebuggingState", "wirelessAdbRestoreState", "wirelessAdbRestoreConsent", "phoneFilePickerRequest", "phoneFeatureEnable",
-        "files", "photos", "get", "ackFile", "offer", "put", "finish", "transferStatus", "cancel",
+        "files", "photos", "get", "ackFile", "folderAccess", "createFolder", "offerInFolder", "offer", "put", "finish", "transferStatus", "cancel",
         "clipboardGet", "clipboardAck", "clipboardSet", "clipboardImageGet", "clipboardImageRead",
         "clipboardImageAck", "clipboardImageBegin", "clipboardImagePut", "clipboardImageFinish", "clipboardImageCancel",
     )
     fun requiresPrimary(action: String): Boolean = action in primaryActions
     fun serializesPrimaryMutation(action: String): Boolean = action in setOf(
-        "ackFile", "cancel", "offer", "put", "clipboardAck", "clipboardSet", "clipboardImageAck",
+        "ackFile", "cancel", "offerInFolder", "offer", "put", "clipboardAck", "clipboardSet", "clipboardImageAck",
         "clipboardImageBegin", "clipboardImagePut", "clipboardImageCancel",
     )
 

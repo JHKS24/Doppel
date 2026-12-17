@@ -1,5 +1,5 @@
-import Foundation
 import Darwin
+import Foundation
 
 public enum ToolDiscovery {
     private static let protocolCache = RelayEngineProtocolCache()
@@ -9,13 +9,16 @@ public enum ToolDiscovery {
         resourceURL: URL? = Bundle.main.resourceURL
     ) -> URL? {
         guard let resourceURL else { return nil }
-        let candidates = [resourceURL.appending(path: "PlatformTools/adb"),
-                          resourceURL.appending(path: "../../../../Resources/PlatformTools/adb").standardizedFileURL]
+        let candidates = [
+            resourceURL.appending(path: "PlatformTools/adb"),
+            resourceURL.appending(path: "../../../../Resources/PlatformTools/adb").standardizedFileURL,
+        ]
         for candidate in candidates {
             var info = stat()
             guard candidate.path.hasPrefix("/"), lstat(candidate.path, &info) == 0,
-                  info.st_mode & S_IFMT == S_IFREG,
-                  fileManager.isExecutableFile(atPath: candidate.path) else { continue }
+                info.st_mode & S_IFMT == S_IFREG,
+                fileManager.isExecutableFile(atPath: candidate.path)
+            else { continue }
             return candidate.standardizedFileURL
         }
         return nil
@@ -40,7 +43,7 @@ public enum ToolDiscovery {
             .map(String.init).filter { $0.hasPrefix("/") }
         func executable(_ path: String) -> URL? {
             guard path.hasPrefix("/"), fileManager.isExecutableFile(atPath: path),
-                  (try? URL(fileURLWithPath: path).resolvingSymlinksInPath()
+                (try? URL(fileURLWithPath: path).resolvingSymlinksInPath()
                     .resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
             else { return nil }
             return URL(fileURLWithPath: path)
@@ -58,10 +61,13 @@ public enum ToolDiscovery {
             if let bundled { return bundled }
             let sdkDirectories = [environment["ANDROID_HOME"], environment["ANDROID_SDK_ROOT"]]
                 .compactMap { $0 }.filter { !$0.isEmpty }
-            candidates = sdkDirectories.map { $0 + "/platform-tools/adb" }
+            candidates =
+                sdkDirectories.map { $0 + "/platform-tools/adb" }
                 + pathDirectories.map { $0 + "/adb" }
-                + [homeDirectory.appending(path: "Library/Android/sdk/platform-tools/adb").path,
-                   "/opt/homebrew/bin/adb", "/usr/local/bin/adb"]
+                + [
+                    homeDirectory.appending(path: "Library/Android/sdk/platform-tools/adb").path,
+                    "/opt/homebrew/bin/adb", "/usr/local/bin/adb",
+                ]
         case .scrcpy:
             if let explicit = environment["ANDROID_RELAY_SCREEN_ENGINE"], !explicit.isEmpty {
                 return resolve(explicit).flatMap { supportsRelayProtocol($0) ? $0 : nil }
@@ -91,9 +97,13 @@ final class RelayEngineProtocolCache: @unchecked Sendable {
         init?(_ url: URL) {
             var info = stat()
             guard url.path.withCString({ stat($0, &info) }) == 0 else { return nil }
-            device = info.st_dev; inode = info.st_ino; size = info.st_size
-            modifiedSeconds = info.st_mtimespec.tv_sec; modifiedNanoseconds = info.st_mtimespec.tv_nsec
-            changedSeconds = info.st_ctimespec.tv_sec; changedNanoseconds = info.st_ctimespec.tv_nsec
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            modifiedSeconds = info.st_mtimespec.tv_sec
+            modifiedNanoseconds = info.st_mtimespec.tv_nsec
+            changedSeconds = info.st_ctimespec.tv_sec
+            changedNanoseconds = info.st_ctimespec.tv_nsec
         }
     }
     private let lock = NSLock()

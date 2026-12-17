@@ -52,7 +52,9 @@ enum SystemKeychain {
         guard usesUserKeychain else { return .unlocked(MemoryKeychain.searchList) }
         var keychain: SecKeychain?
         var state: SecKeychainStatus = 0
-        let path = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Keychains/login.keychain-db").path
+        let path = FileManager.default.homeDirectoryForCurrentUser.appending(
+            path: "Library/Keychains/login.keychain-db"
+        ).path
         let status = withoutUI {
             let opened = SecKeychainOpen(path, &keychain)
             guard opened == errSecSuccess, let keychain else { return opened }
@@ -63,8 +65,8 @@ enum SystemKeychain {
     }
 }
 
-public extension RelayIdentity {
-    func prepareDoppelProcess() throws {
+extension RelayIdentity {
+    public func prepareDoppelProcess() throws {
         try prepareProcess(setKeychainInteractionAllowed: SystemKeychain.setUserInteractionAllowed)
     }
 }
@@ -88,19 +90,24 @@ final class MemoryKeychain: @unchecked Sendable {
         (query[kSecUseDataProtectionKeychain as String] as? Bool) ?? false
     }
     private static func key(_ item: [String: Any]) -> Key {
-        Key(itemClass: itemClass(item), service: (item[kSecAttrService as String] as? String) ?? "",
+        Key(
+            itemClass: itemClass(item), service: (item[kSecAttrService as String] as? String) ?? "",
             account: (item[kSecAttrAccount as String] as? String) ?? "",
             group: (item[kSecAttrAccessGroup as String] as? String) ?? "", dataProtection: dataProtection(item))
     }
     private func matches(_ key: Key, _ query: [String: Any]) -> Bool {
-        guard key.itemClass == Self.itemClass(query), key.dataProtection == Self.dataProtection(query) else { return false }
+        guard key.itemClass == Self.itemClass(query), key.dataProtection == Self.dataProtection(query) else {
+            return false
+        }
         if let service = query[kSecAttrService as String] as? String, service != key.service { return false }
         if let account = query[kSecAttrAccount as String] as? String, account != key.account { return false }
         if let group = query[kSecAttrAccessGroup as String] as? String, group != key.group { return false }
         return true
     }
     private func found(_ query: [String: Any]) -> [Key] {
-        items.keys.filter { matches($0, query) }.sorted { ($0.service, $0.account, $0.group) < ($1.service, $1.account, $1.group) }
+        items.keys.filter { matches($0, query) }.sorted {
+            ($0.service, $0.account, $0.group) < ($1.service, $1.account, $1.group)
+        }
     }
 
     func copy(_ query: [String: Any]) -> (OSStatus, CFTypeRef?) {

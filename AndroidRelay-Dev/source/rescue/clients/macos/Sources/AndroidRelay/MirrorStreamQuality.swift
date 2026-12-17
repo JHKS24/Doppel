@@ -30,8 +30,10 @@ struct MirrorStreamQuality: Equatable, Sendable {
     var adaptationFailure: GatewayError?
     var codecChanged: Bool { codec.map { $0 != requestedCodec } ?? false }
     var bitrateLimited: Bool { admittedBitrate < requestedBitrate }
-    var adapted: Bool { (adaptedSize.map { $0 < requestedSize } ?? false) || (adaptedFPS.map { $0 < requestedFPS } ?? false)
-        || (targetBitrate.map { $0 < Double(admittedBitrate) } ?? false) }
+    var adapted: Bool {
+        (adaptedSize.map { $0 < requestedSize } ?? false) || (adaptedFPS.map { $0 < requestedFPS } ?? false)
+            || (targetBitrate.map { $0 < Double(admittedBitrate) } ?? false)
+    }
     mutating func useLiveCap(_ cap: MirrorLiveBitrateCap) {
         liveBitrateCap = cap
         requestedBitrate = cap.megabits * 1_000_000
@@ -44,8 +46,11 @@ struct MirrorStreamQuality: Equatable, Sendable {
     }
     mutating func observe(_ stats: GoogleScreenSendStats, codec: String?) {
         if let codec = codec.flatMap({ Codec(rawValue: $0.lowercased()) }) { self.codec = codec }
-        width = Self.dimension(stats.frameWidth); height = Self.dimension(stats.frameHeight)
-        fps = stats.framesPerSecond; targetBitrate = stats.targetBitrate
-        adaptedSize = Self.dimension(stats.adaptedMaxSize); adaptedFPS = Self.dimension(stats.adaptedMaxFPS)
+        width = Self.dimension(stats.frameWidth)
+        height = Self.dimension(stats.frameHeight)
+        fps = stats.framesPerSecond
+        targetBitrate = stats.targetBitrate
+        adaptedSize = Self.dimension(stats.adaptedMaxSize)
+        adaptedFPS = Self.dimension(stats.adaptedMaxFPS)
     }
 }

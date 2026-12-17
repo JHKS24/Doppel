@@ -56,6 +56,7 @@ final class SurfaceFlagAdapter {
             return new Root((SurfaceControl) builderType.getMethod("build").invoke(builder), stack);
         }
         public void publish(Root root) throws ReflectiveOperationException {
+            if (android.os.Build.VERSION.SDK_INT < 34) throw new NoSuchMethodException("unsupported_android");
             try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
                 SurfaceControl.Transaction.class.getMethod("setLayerStack", SurfaceControl.class, int.class)
                     .invoke(transaction, root.surface, root.stack);
@@ -74,7 +75,7 @@ final class SurfaceFlagAdapter {
                 if (root != null && root.surface.isValid())
                     transaction.setVisibility(root.surface, false).reparent(root.surface, null);
                 transaction.apply();
-            } catch (RuntimeException ignored) {  }
+            } catch (RuntimeException ignored) { }
             finally { if (root != null) discard(root); }
         }
         public void discard(Root root) { root.surface.release(); }

@@ -209,7 +209,7 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
             work.attach { questionJob.cancel() }
             questionJob.invokeOnCompletion { work.finish() }
         }
-        awaitClose {  }
+        awaitClose { }
     }
     suspend fun cancel(questionID: String) {
         runCatching {cancelShellOperations()}

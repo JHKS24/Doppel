@@ -30,6 +30,6 @@ internal class IndependentEncodedWorkQueue(private val execute: (() -> Unit) -> 
     fun close(cleanup: () -> Unit) = synchronized(lock) {
         if (closing) return
         closing = true
-        try { execute(cleanup) } catch (_: RejectedExecutionException) {  }
+        try { execute(cleanup) } catch (_: RejectedExecutionException) { }
     }
 }

@@ -151,6 +151,21 @@ internal class ProductPages(
             addView(ui.settingsGroup().apply {
                 addView(ui.settingsRow("mobile", UiText.text("인터넷으로 연결"), UiText.text("같은 Wi-Fi가 아니어도 연결을 유지해요"),
                     ui.toggle(settings.mobileDataEnabled, UiText.text("인터넷으로 연결")) { settings.setMobileData(it) }))
+                if (activity.packageManager.getLaunchIntentForPackage("com.tailscale.ipn") != null) {
+                    val connectivity = activity.getSystemService(ConnectivityManager::class.java)
+                    fun vpnOn() = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+                        ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                    lateinit var vpnToggle: CompoundButton
+                    vpnToggle = ui.toggle(vpnOn(), "Tailscale") { on ->
+                        if (on != vpnOn()) {
+                            activity.sendBroadcast(Intent(if (on) "com.tailscale.ipn.CONNECT_VPN" else "com.tailscale.ipn.DISCONNECT_VPN")
+                                .setClassName("com.tailscale.ipn", "com.tailscale.ipn.IPNReceiver"))
+                            vpnToggle.postDelayed({ vpnToggle.isChecked = vpnOn() }, 8_000)
+                        }
+                    }
+                    addView(ui.groupDivider())
+                    addView(ui.settingsRow("shield", "Tailscale", UiText.text("삼성 월렛처럼 VPN을 막는 앱을 쓸 땐 잠시 꺼 두세요"), vpnToggle))
+                }
                 addView(ui.groupDivider())
                 val label = UiText.text("모바일 데이터에서는 알림 멈춤")
                 addView(ui.settingsRow("notifications", label, UiText.text("Wi-Fi에서 자동 재개"),

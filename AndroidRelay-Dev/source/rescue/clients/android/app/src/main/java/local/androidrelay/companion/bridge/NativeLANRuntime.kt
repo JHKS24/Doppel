@@ -48,6 +48,7 @@ internal object NativeLANRuntime {
     private val listeners get() = listenerSet.values
     private val endpointPublication = NativeLANEndpointPublication()
     val reportedEndpoints get() = endpointPublication.endpoints
+    val clientIPv4 get() = endpointPublication.clientIPv4
     private fun publishEndpoints() = endpointPublication.update(listenerSet.endpoints)
     private val listeningPort get() = listenerSet.listeningPort
     private val retryBindings = Runnable { networkDirty.set(true); update() }
@@ -77,7 +78,6 @@ internal object NativeLANRuntime {
             schedule(network = true, reannounce = !screenWake)
         }
     }
-    private var multicast: android.net.wifi.WifiManager.MulticastLock? = null
     private val reconcile = Runnable { signalQueued.set(false); update() }
     private val retryConfiguration = Runnable { update() }
     private val retryAdvertisement = Runnable { update() }
@@ -163,10 +163,8 @@ internal object NativeLANRuntime {
         if (networkUnavailable) listenerSet.networkUnavailable() else listenerSet.clear()
         publishEndpoints()
         main.removeCallbacks(retryBindings); main.removeCallbacks(retryAdvertisement)
-        runCatching { multicast?.release() }; multicast = null
     }
     private fun retryRegistration() {
-        runCatching { multicast?.release() }; multicast = null
         main.removeCallbacks(retryAdvertisement)
         main.postDelayed(retryAdvertisement, registrationBackoff.failed(android.os.SystemClock.elapsedRealtime()))
     }
@@ -238,7 +236,10 @@ internal object NativeLANRuntime {
                 } catch (error: java.net.BindException) { listener.close(); throw error }
                 catch (_: Exception) { listener.close(); null }
             }
-            publishEndpoints()
+            endpointPublication.update(listenerSet.endpoints, bindings.firstOrNull {
+                it.interfaceName in clients && it.endpoint.address is java.net.Inet4Address &&
+                    it.endpoint.address.isSiteLocalAddress
+            }?.endpoint?.address?.hostAddress)
             if (addressesChanged) { advertisementRefresh.networkChanged(); registrationBackoff.reset() }
             main.removeCallbacks(retryBindings)
             listenerSet.remaining(now)?.let { main.postDelayed(retryBindings, it) }
@@ -251,8 +252,6 @@ internal object NativeLANRuntime {
         }
         main.removeCallbacks(retryAdvertisement)
         val token = generation
-        if (multicast == null) multicast = runCatching { app.getSystemService(android.net.wifi.WifiManager::class.java).createMulticastLock("androidrelay-native-lan")
-            .apply { setReferenceCounted(false); acquire() } }.getOrNull()
         val info = NsdServiceInfo().apply {
             serviceName = advertisementName; serviceType = RelayIdentity.discoveryType; setPort(listeningPort); setAttribute("v", "2")
             if (Build.VERSION.SDK_INT >= 33) setNetwork(null)
@@ -263,7 +262,7 @@ internal object NativeLANRuntime {
             override fun onRegistrationFailed(service: NsdServiceInfo, code: Int) { main.post { if (token == generation) { clearRegistration(); retryRegistration() } } }
             override fun onServiceUnregistered(service: NsdServiceInfo) { main.post {
                 if (token == generation && registration === this) {
-                    registration = null; generation++; runCatching { multicast?.release() }; multicast = null
+                    registration = null; generation++
                     registrationBackoff.reset(); networkDirty.set(true); schedule()
                 }
             } }

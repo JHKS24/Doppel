@@ -14,12 +14,16 @@ final class GuardPhysicalInput extends Binder implements AutoCloseable {
     private IBinder receiver;
     private Thread reader;
 
-    GuardPhysicalInput(GuardShellMain.ShellProvider provider, String session) throws Exception {
+    static GuardPhysicalInput acquire(GuardShellMain.ShellProvider provider, String session) throws Exception {
         String apk = Os.getenv("CLASSPATH");
         if (apk == null || !apk.startsWith("/data/app/") || !apk.endsWith("/base.apk") || apk.contains(":"))
             throw new IllegalStateException("input_unavailable");
         System.load(apk + "!/lib/arm64-v8a/libguard_touch_input.so");
-        if (!acquireNative()) throw new IllegalStateException("input_unavailable");
+        if (!acquireNative()) return null;
+        return new GuardPhysicalInput(provider, session);
+    }
+
+    private GuardPhysicalInput(GuardShellMain.ShellProvider provider, String session) throws Exception {
         try {
             Bundle extras = new Bundle(); extras.putBinder("bridge", this);
             Bundle response = provider.call("physicalInput", session, extras);
@@ -47,7 +51,7 @@ final class GuardPhysicalInput extends Binder implements AutoCloseable {
                     if (!receiver.transact(FIRST_CALL_TRANSACTION, event, null, IBinder.FLAG_ONEWAY)) break;
                 } finally { event.recycle(); }
             }
-        } catch (Exception ignored) {  }
+        } catch (Exception ignored) { }
         finally { close(); }
     }
 

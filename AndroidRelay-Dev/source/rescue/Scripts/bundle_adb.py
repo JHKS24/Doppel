@@ -37,14 +37,13 @@ def main():
         for name in ("adb", "NOTICE.txt", "source.properties"):
             copy_regular(source / name, snapshot / name, mode=0o755 if name == "adb" else 0o644)
         verify_platform_tools(snapshot)
-        version = pins()["platformTools"]["version"]
         linked = subprocess.check_output(["/usr/bin/otool", "-L", str(snapshot / "adb")], text=True, timeout=10)
         for line in linked.splitlines():
             if line.startswith("\t") and not line.strip().startswith(("/usr/lib/", "/System/Library/")):
                 raise SystemExit("ADB has an unbundled dynamic library dependency")
         manifest = {
             "source": "https://developer.android.com/tools/releases/platform-tools",
-            "version": version,
+            "version": pins()["platformTools"]["version"],
             "upstreamSHA256": hashlib.sha256((snapshot / "adb").read_bytes()).hexdigest(),
             "noticeSHA256": hashlib.sha256((snapshot / "NOTICE.txt").read_bytes()).hexdigest(),
             "note": "Executable is signed with the containing app during packaging.",

@@ -154,7 +154,7 @@ class CompositedCaptureService : Service() {
             }
             updatePhysicalGeometry()
             getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, main)
-            check(CompositedCaptureProvider.install(this, capture)) { "projection_busy" }
+            check(CompositedCaptureProvider.install(this, capture, value)) { "projection_busy" }
             val generation = ScreenSharingRevocation.register(this) { main.post { finish() }; Unit }
             check(ScreenSharingRevocation.current(generation) && ProductSettings(this).allows("screen")) { "projection_revoked" }
         } catch (error: Exception) {

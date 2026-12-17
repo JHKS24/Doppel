@@ -1,10 +1,11 @@
 package local.androidrelay.companion.relay
 
 import android.content.Context
+import android.media.projection.MediaProjection
 import java.io.Closeable
 
 internal object CompositedCaptureProvider {
-    private data class Source(val owner: Any, val capture: IScreenCaptureService)
+    private data class Source(val owner: Any, val capture: IScreenCaptureService, val projection: MediaProjection?)
     private class Binding(val token: String, val source: Source, val current: () -> Boolean, val ended: () -> Unit) {
         @Volatile var retired = false
         var geometryChanged: (() -> Unit)? = null
@@ -14,8 +15,11 @@ internal object CompositedCaptureProvider {
     private var binding: Binding? = null
     val ready: Boolean get() = synchronized(lock) { source != null }
 
-    fun install(owner: Any, capture: IScreenCaptureService): Boolean = synchronized(lock) {
-        if (source != null) false else { source = Source(owner, capture); true }
+    fun install(owner: Any, capture: IScreenCaptureService, projection: MediaProjection? = null): Boolean = synchronized(lock) {
+        if (source != null) false else { source = Source(owner, capture, projection); true }
+    }
+    fun audioProjection(): MediaProjection = synchronized(lock) {
+        checkNotNull(source?.projection) { "projection_consent_required" }
     }
     fun bind(context: Context, token: String, current: () -> Boolean, ended: () -> Unit): Closeable {
         val previous = synchronized(lock) { binding }

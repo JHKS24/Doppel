@@ -7,7 +7,9 @@ public struct ConnectionHealth: Sendable {
     private var firstFailure: Date?
     public init() {}
     public mutating func success() {
-        state = .connected; consecutiveFailures = 0; firstFailure = nil
+        state = .connected
+        consecutiveFailures = 0
+        firstFailure = nil
     }
     @discardableResult public mutating func failure(at date: Date = Date()) -> State {
         consecutiveFailures += 1

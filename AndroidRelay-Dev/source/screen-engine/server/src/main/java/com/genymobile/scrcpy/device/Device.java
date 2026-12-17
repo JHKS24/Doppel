@@ -94,7 +94,6 @@ public final class Device {
             KeepActive.pulse(new java.io.File(KeepActive.COVER_LOCK), displayPowerOff,
                     flags -> ServiceManager.getPowerManager().userActivity(displayId, flags));
         } catch (java.io.IOException e) {
-            // Unknown cover ownership must not send a pulse that can light the panel.
             Ln.w("Keep active skipped: cover lease unavailable");
         }
     }
@@ -200,9 +199,6 @@ public final class Device {
         return pressReleaseKeycode(KeyEvent.KEYCODE_POWER, displayId, Device.INJECT_MODE_ASYNC);
     }
 
-    /**
-     * Keep an explicit desktop rotation until this control session closes.
-     */
     public static void rotateDevice(int displayId) {
         assert displayId != DISPLAY_ID_NONE;
 

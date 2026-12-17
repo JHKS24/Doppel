@@ -35,6 +35,7 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var client: RelayWebSocketClient? = null
     private var activeConfiguration: RelayConfiguration? = null
+    private var serverURL: String? = null
     private var publisher: RelaySnapshotPublisher? = null
     private var shouldRun = false
     private var reconnectBackoff = RelayReconnectBackoff()
@@ -42,6 +43,13 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
     private val reconnect = RelayReconnectSchedule(SystemClock::elapsedRealtime,
         { task, delay -> handler.postDelayed(task, delay) }, { handler.removeCallbacks(it) }, ::connect)
     private val retryNetwork = Runnable(::connect)
+    private val returnToPrimary: Runnable = Runnable {
+        val configuration = activeConfiguration ?: return@Runnable
+        val current = client ?: return@Runnable
+        if (!current.isOpen || serverURL != configuration.fallbackServerURL) return@Runnable
+        current.connect(relayNetwork(), configuration.serverURL)
+        handler.postDelayed(returnToPrimary, 60_000)
+    }
     private var requests = RelayWorkQueues { Log.w(TAG, "work.failed.${it.javaClass.simpleName}") }
     private val snapshotLock = Any()
     private var snapshotQueued = false
@@ -257,12 +265,14 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
         if (intent?.action == "retry") getSharedPreferences("relay_waiting_state_" + pairingID, MODE_PRIVATE).edit()
             .putInt("attempts", 0).putInt("authenticationFailures", 0).apply()
         if (intent?.action != "retry" && shouldRun && activeConfiguration == RelayConfigurationStore.loadPairing(this, pairingID)) return
+        val replaceCarrier = intent?.action == "retry" || shouldRun
         if (intent?.action == "retry") RelayFailureDiagnostics.lifecycle(RelayFailureDiagnostics.Lifecycle.EXPLICIT_RETRY)
         else if (shouldRun) RelayFailureDiagnostics.lifecycle(RelayFailureDiagnostics.Lifecycle.CONFIGURATION_CHANGED)
         reconnect.clear()
         val saved = RelayAuthenticatedPeerHistory.preferences(this, pairingID)
         val configuration = RelayConfigurationStore.loadPairing(this, pairingID)
         if (configuration?.localOnly == true) { stopped(); return }
+        if (activeConfiguration != configuration) serverURL = configuration?.serverURL
         activeConfiguration = configuration
         val pairingID = configuration?.pairingID
         if (pairingID != null && saved.getString("pairingID", null) != pairingID) {
@@ -275,8 +285,8 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
         if (reconnectBackoff.authenticationStopped) { state(RelayConnectionPhase.AUTHENTICATION_REQUIRED, "authentication", notification = UiText.text("Mac에서 이 휴대폰을 다시 연결해 주세요")); return }
         reconcileNetworkEvidence()
         requestCellularStandby()
-        Log.i(TAG, "service.start")
-        if (intent?.action == "retry") retryRelayCarrier() else connect()
+        Log.i(TAG, "service.start fallback=${configuration?.fallbackServerURL != null}")
+        if (replaceCarrier) retryRelayCarrier() else connect()
         return
     }
 
@@ -308,9 +318,13 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
 
     override fun onConnected(source: RelayWebSocketClient) {
         if (source === client) clearAuthenticatedState()
+        val opened = source.serverURL
         handler.post {
             if (source !== client) return@post
             reconnect.clear()
+            serverURL = opened
+            handler.removeCallbacks(returnToPrimary)
+            if (opened == activeConfiguration?.fallbackServerURL) handler.postDelayed(returnToPrimary, 60_000)
             if (RelayPhoneSessions.current(pairingID)?.paths?.current != null) {
                 Log.i(TAG, "signaling.connected.direct_retained")
                 return@post
@@ -412,8 +426,14 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
     }
 
     override fun onDisconnected(source: RelayWebSocketClient, reason: String) {
+        val failedServerURL = source.serverURL
         handler.post {
-            if (source !== client) return@post
+            if (source !== client || source.isOpen) return@post
+            activeConfiguration?.let { configuration ->
+                configuration.fallbackServerURL?.let { fallback ->
+                    serverURL = if (failedServerURL == fallback) configuration.serverURL else fallback
+                }
+            }
             if (source.retainingDirectSession || RelayPhoneSessions.current(pairingID)?.paths?.current != null) {
                 RelayFailureDiagnostics.connection(reason)
                 Log.i(TAG, "signaling.disconnected.direct_retained.$reason")
@@ -429,12 +449,12 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
         }
     }
 
-    override fun onDialFailed(source: RelayWebSocketClient, network: Long?) {
+    override fun onDialFailed(source: RelayWebSocketClient, network: Long?, beforeOpen: Boolean) {
         handler.post {
             if (source !== client || !shouldRun) return@post
             if (network != null && network == cellularNetwork?.networkHandle && network != defaultNetwork?.networkHandle) {
                 cellularRetryAt = SystemClock.elapsedRealtime() + 30_000
-                if (!source.isOpen) connect()
+                if (!source.isOpen && activeConfiguration?.fallbackServerURL == null) connect()
                 handler.removeCallbacks(retryNetwork)
                 handler.postDelayed(retryNetwork, 30_000)
             } else if (network != null && network == defaultNetwork?.networkHandle && source.isOpen && source.networkID != network) {
@@ -467,6 +487,7 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
         }
         if (configuration.localOnly) { stopped(); return }
         val previousConfiguration = activeConfiguration
+        if (previousConfiguration != configuration || serverURL == null) serverURL = configuration.serverURL
         val waiting = getSharedPreferences("relay_waiting_state_" + pairingID, MODE_PRIVATE)
         if (waiting.getString("pairingID", null) != configuration.pairingID) {
             waiting.edit().clear().putString("pairingID", configuration.pairingID).apply()
@@ -480,7 +501,7 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
             if (!hasUsableNetwork()) { networkWait(); return }
             retained.defaultNetworkChanged(defaultNetwork?.networkHandle, reachability.usable(defaultNetwork?.networkHandle))
             network?.let { networkRecovery.noteDial(it.networkHandle, defaultNetwork?.networkHandle) }
-            retained.connect(network)
+            retained.connect(network, serverURL!!)
             Log.i(TAG, "signaling.reconnect.direct_retained")
             return
         }
@@ -502,7 +523,7 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
         }
         next.defaultNetworkChanged(defaultNetwork?.networkHandle, reachability.usable(defaultNetwork?.networkHandle), localPeerRoute(defaultNetwork))
         network?.let { networkRecovery.noteDial(it.networkHandle, defaultNetwork?.networkHandle) }
-        next.connect(network)
+        next.connect(network, serverURL!!)
         state(RelayConnectionPhase.CONNECTING, if (configuration.relayProtocolVersion == 1) "relay_presence_unavailable" else null)
         if (RelayPhoneSessions.current(pairingID)?.paths?.current == null) {
             RelayRuntimeState.update(pairingID, false, UiText.text("연결 중"))
@@ -514,15 +535,17 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
     private fun scheduleReconnect(reason: String? = null, retryAfterSeconds: Long = 0) {
         if (!shouldRun) return
         reconnect.clear()
-        val delay = reconnectBackoff.delay(reason == "authentication", retryAfterSeconds,
+        val firstFallbackAttempt = activeConfiguration?.fallbackServerURL != null && reconnectBackoff.attempts < 2 && reason != "authentication"
+        var delay = reconnectBackoff.delay(reason == "authentication", retryAfterSeconds,
             peerPresenceAvailable = activeConfiguration?.relayProtocolVersion == 2,
             activeCarrier = RelayPhoneSessions.current(pairingID)?.paths?.current != null)
         getSharedPreferences("relay_waiting_state_" + pairingID, MODE_PRIVATE).edit().putInt("attempts", reconnectBackoff.attempts)
             .putInt("authenticationFailures", reconnectBackoff.authenticationFailures).apply()
         if (delay == null) {
-                state(RelayConnectionPhase.AUTHENTICATION_REQUIRED, reason, notification = UiText.text("Mac에서 이 휴대폰을 다시 연결해 주세요"))
+            state(RelayConnectionPhase.AUTHENTICATION_REQUIRED, reason, notification = UiText.text("Mac에서 이 휴대폰을 다시 연결해 주세요"))
             return
         }
+        if (firstFallbackAttempt) delay = maxOf(100, retryAfterSeconds.coerceIn(0, 1800) * 1000)
         if (RelayPhoneSessions.current(pairingID)?.paths?.current == null) state(
             if (hasUsableNetwork()) RelayConnectionPhase.BACKOFF else RelayConnectionPhase.NETWORK_WAIT,
             reason, SystemClock.elapsedRealtime() + delay, notification = UiText.text("연결 끊김, 잠시 후 자동으로 다시 연결해요"))

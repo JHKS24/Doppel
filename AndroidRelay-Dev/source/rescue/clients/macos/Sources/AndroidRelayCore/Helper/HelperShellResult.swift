@@ -15,11 +15,17 @@ public struct HelperShellResultMetadata: Sendable {
     public let elapsedMs: Int64
     public let stageExitCodes: [Int64?]
     public let facts: [HelperShellResultFact]
-    public init(state: HelperShellResultState, exitCode: Int64? = nil, observedSignal: Int64? = nil,
-                timedOut: Bool = false, truncated: Bool = false, elapsedMs: Int64 = 0,
-                stageExitCodes: [Int64?] = [], facts: [HelperShellResultFact] = []) {
-        self.state = state; self.exitCode = exitCode; self.observedSignal = observedSignal
-        self.timedOut = timedOut; self.truncated = truncated; self.elapsedMs = elapsedMs
+    public init(
+        state: HelperShellResultState, exitCode: Int64? = nil, observedSignal: Int64? = nil,
+        timedOut: Bool = false, truncated: Bool = false, elapsedMs: Int64 = 0,
+        stageExitCodes: [Int64?] = [], facts: [HelperShellResultFact] = []
+    ) {
+        self.state = state
+        self.exitCode = exitCode
+        self.observedSignal = observedSignal
+        self.timedOut = timedOut
+        self.truncated = truncated
+        self.elapsedMs = elapsedMs
         self.stageExitCodes = stageExitCodes
         self.facts = HelperShellResultFact.allCases.filter { facts.contains($0) }
     }
@@ -34,44 +40,73 @@ public struct HelperShellResult: Sendable {
         .object([
             "state": .string(metadata.state.rawValue), "exitCode": metadata.exitCode.map(HelperJSON.int) ?? .null,
             "observedSignal": metadata.observedSignal.map(HelperJSON.int) ?? .null,
-            "timedOut": .bool(metadata.timedOut), "truncated": .bool(metadata.truncated), "elapsedMs": .int(metadata.elapsedMs),
+            "timedOut": .bool(metadata.timedOut), "truncated": .bool(metadata.truncated),
+            "elapsedMs": .int(metadata.elapsedMs),
             "stageExitCodes": .array(metadata.stageExitCodes.map { $0.map(HelperJSON.int) ?? .null }),
             "facts": .array(metadata.facts.map { .string($0.rawValue) }),
-            "stdout": .string(stdout), "stderr": .string(stderr), "shortened": .bool(shortened)
+            "stdout": .string(stdout), "stderr": .string(stderr), "shortened": .bool(shortened),
         ])
     }
     public var worstJSONBytes: Int { Self.worstJSONBytes(json) }
 
-    public static func make(stdout: Data, stderr: Data, metadata: HelperShellResultMetadata,
-                            mask: HelperShellMask) throws -> HelperShellResult {
-        guard stdout.count <= 65536, stderr.count <= 65536 - stdout.count, metadata.stageExitCodes.count <= 4 else { throw HelperError.invalid }
-        let out = mask.tokens(HelperShellMask.decodeUTF8(stdout)), err = mask.tokens(HelperShellMask.decodeUTF8(stderr))
-        let full = HelperShellResult(metadata: metadata, stdout: out.map(\.text).joined(), stderr: err.map(\.text).joined(), shortened: false)
+    public static func make(
+        stdout: Data, stderr: Data, metadata: HelperShellResultMetadata,
+        mask: HelperShellMask
+    ) throws -> HelperShellResult {
+        guard stdout.count <= 65536, stderr.count <= 65536 - stdout.count, metadata.stageExitCodes.count <= 4 else {
+            throw HelperError.invalid
+        }
+        let out = mask.tokens(HelperShellMask.decodeUTF8(stdout))
+        let err = mask.tokens(HelperShellMask.decodeUTF8(stderr))
+        let full = HelperShellResult(
+            metadata: metadata, stdout: out.map(\.text).joined(), stderr: err.map(\.text).joined(), shortened: false)
         if full.worstJSONBytes <= 16384 { return full }
         let overhead = HelperShellResult(metadata: metadata, stdout: "", stderr: "", shortened: false).worstJSONBytes
-        let available = 16384 - overhead, outCost = out.reduce(0) { $0 + stringContentCost($1.text) }, errCost = err.reduce(0) { $0 + stringContentCost($1.text) }
-        var outBudget = (available + 1) / 2, errBudget = available / 2
-        if outCost <= outBudget { outBudget = outCost; errBudget = available - outCost }
-        else if errCost <= errBudget { errBudget = errCost; outBudget = available - errCost }
-        return try HelperShellResult(metadata: metadata, stdout: middleCut(out, budget: outBudget), stderr: middleCut(err, budget: errBudget), shortened: true)
+        let available = 16384 - overhead
+        let outCost = out.reduce(0) { $0 + stringContentCost($1.text) }
+        let errCost = err.reduce(0) { $0 + stringContentCost($1.text) }
+        var outBudget = (available + 1) / 2
+        var errBudget = available / 2
+        if outCost <= outBudget {
+            outBudget = outCost
+            errBudget = available - outCost
+        } else if errCost <= errBudget {
+            errBudget = errCost
+            outBudget = available - errCost
+        }
+        return try HelperShellResult(
+            metadata: metadata, stdout: middleCut(out, budget: outBudget), stderr: middleCut(err, budget: errBudget),
+            shortened: true)
     }
 
     private static func middleCut(_ tokens: [HelperShellMaskToken], budget: Int) throws -> String {
         let costs = tokens.map { stringContentCost($0.text) }
         if costs.reduce(0, +) <= budget { return tokens.map(\.text).joined() }
-        let bytes = tokens.map { $0.text.utf8.count }, total = bytes.reduce(0, +)
+        let bytes = tokens.map { $0.text.utf8.count }
+        let total = bytes.reduce(0, +)
         func marker(_ removed: Int) -> String { "\n[가운데 \(removed)바이트 줄임]\n" }
         let markerCost = stringContentCost(marker(total))
         guard budget >= markerCost else { throw HelperError.invalid }
-        let remainder = budget - markerCost, headBudget = (remainder + 1) / 2, tailBudget = remainder / 2
-        var head = 0, tail = tokens.count, headCost = 0, tailCost = 0, keptBytes = 0
+        let remainder = budget - markerCost
+        let headBudget = (remainder + 1) / 2
+        let tailBudget = remainder / 2
+        var head = 0
+        var tail = tokens.count
+        var headCost = 0
+        var tailCost = 0
+        var keptBytes = 0
         while head < tail, headCost + costs[head] <= headBudget {
-            headCost += costs[head]; keptBytes += bytes[head]; head += 1
+            headCost += costs[head]
+            keptBytes += bytes[head]
+            head += 1
         }
         while tail > head, tailCost + costs[tail - 1] <= tailBudget {
-            tail -= 1; tailCost += costs[tail]; keptBytes += bytes[tail]
+            tail -= 1
+            tailCost += costs[tail]
+            keptBytes += bytes[tail]
         }
-        return tokens.prefix(head).map(\.text).joined() + marker(total - keptBytes) + tokens.suffix(from: tail).map(\.text).joined()
+        return tokens.prefix(head).map(\.text).joined() + marker(total - keptBytes)
+            + tokens.suffix(from: tail).map(\.text).joined()
     }
 
     public static func stringContentCost(_ text: String) -> Int {
@@ -91,7 +126,9 @@ public struct HelperShellResult: Sendable {
         case .number(let value): return value.utf8.count
         case .string(let value): return 2 + stringContentCost(value)
         case .array(let values): return 2 + max(0, values.count - 1) + values.reduce(0) { $0 + worstJSONBytes($1) }
-        case .object(let values): return 2 + max(0, values.count - 1) + values.reduce(0) { $0 + 3 + stringContentCost($1.key) + worstJSONBytes($1.value) }
+        case .object(let values):
+            return 2 + max(0, values.count - 1)
+                + values.reduce(0) { $0 + 3 + stringContentCost($1.key) + worstJSONBytes($1.value) }
         }
     }
 }

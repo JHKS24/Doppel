@@ -9,9 +9,11 @@ public enum ClipboardClockCalibration {
 
     public static func productPayload(_ data: Data, action: String, offset: Int64?) throws -> Data {
         guard offset != nil, action == "clipboardGet" || action == "clipboardImageGet",
-              var value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return data }
+            var value = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return data }
         if action == "clipboardGet" {
-            value["createdAtMacMilliseconds"] = macMilliseconds(value["createdAtMilliseconds"] as? Int64, offset: offset)
+            value["createdAtMacMilliseconds"] = macMilliseconds(
+                value["createdAtMilliseconds"] as? Int64, offset: offset)
         } else if var image = value["image"] as? [String: Any] {
             image["createdAtMacMilliseconds"] = macMilliseconds(image["createdAt"] as? Int64, offset: offset)
             value["image"] = image

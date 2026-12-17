@@ -224,7 +224,7 @@ class ProductFileAccess(
             chooseRecentFilesFolder(forEnable);return
         }
         ProductComponents(activity,ProductTheme(activity)).message(UiText.text("파일 액세스"),
-            UiText.text("‘선택한 폴더만 공유’를 고르면 그 폴더와 하위 폴더만 Mac에 보여요. ‘모든 파일’은 휴대폰 저장소 전체를 보여 주고, 시스템 설정에서 모든 파일 접근을 허용해야 해요."),
+            UiText.text("선택한 폴더와 하위 폴더를 Mac에서 볼 수 있어요. 쓰기를 허용하면 Mac에서 파일을 저장하고 폴더를 만들 수 있어요. ‘모든 파일’은 휴대폰 저장소 전체에 접근해요."),
             scopeChoices().map{choice->ProductDialogAction(UiText.text(choice.label),choice.role){
                 when(choice.kind){
                     FileChoiceKind.ALL_FILES->chooseAllFilesScope(forEnable)
@@ -236,7 +236,7 @@ class ProductFileAccess(
     fun chooseRecentFilesFolder(forEnable:Boolean=false){
         launch(forEnable,allFiles=false,retry={chooseRecentFilesFolder(forEnable)}){
             activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
                 folderRequestCode)
         }
     }

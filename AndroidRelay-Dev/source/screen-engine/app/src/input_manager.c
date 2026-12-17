@@ -452,8 +452,6 @@ sc_input_manager_process_key(struct sc_input_manager *im,
 
     SDL_Keycode sdl_keycode = event->key;
     uint16_t mod = event->mod;
-    // Local shortcut modifiers have no device-side release. Do not smuggle
-    // them into an already-owned key's UP or repeat report.
     uint16_t device_mod = mod & ~im->sdl_shortcut_mods;
     bool down = event->type == SDL_EVENT_KEY_DOWN;
     bool ctrl = event->mod & SDL_KMOD_CTRL;
@@ -462,10 +460,9 @@ sc_input_manager_process_key(struct sc_input_manager *im,
     bool tracked = event->scancode > 0 && event->scancode < SDL_SCANCODE_COUNT;
     if (tracked && !down && im->command_keys_down[event->scancode]) {
         im->command_keys_down[event->scancode] = false;
-        return; // The mapped chord already sent its matching UP.
+        return;
     }
     if (tracked && im->device_keys_down[event->scancode]) {
-        // A modifier pressed after DOWN cannot claim this key's UP or repeats.
         if (!down) im->device_keys_down[event->scancode] = false;
         goto device_key;
     }
@@ -475,9 +472,6 @@ sc_input_manager_process_key(struct sc_input_manager *im,
         return;
     }
 
-    // Android Relay: Command editing belongs to the Android app, while
-    // Alt retains upstream screen shortcuts. C/X/V keep clipboard handling.
-    // Complete the chord here so filtered Command-up cannot leave Ctrl held.
     if ((((mod & SDL_KMOD_GUI) && !(mod & SDL_KMOD_ALT)) || (tracked && im->command_keys_down[event->scancode]))
             && sdl_keycode >= SDLK_A && sdl_keycode <= SDLK_Z
             && sdl_keycode != SDLK_C && sdl_keycode != SDLK_X
@@ -746,8 +740,6 @@ sc_input_manager_process_key(struct sc_input_manager *im,
     }
 
 device_key:
-    // Focus/presentation cancellation must release held keys even while the
-    // displayed video is paused. New presses remain blocked.
     if (!im->kp || (paused && down)) {
         return;
     }
@@ -824,8 +816,6 @@ sc_input_manager_get_position(struct sc_input_manager *im, float x, float y) {
 
 static bool
 sc_input_manager_inside_video(struct sc_input_manager *im, float x, float y) {
-    // SDL mouse coordinates and screen->rect are both window points. Checking
-    // before integer conversion also rejects fractional points just outside.
     return sc_relay_input_in_video(&im->screen->rect, x, y);
 }
 
@@ -847,7 +837,6 @@ sc_input_manager_process_mouse_motion(struct sc_input_manager *im,
     if (!im->mp->relative_mode && !im->mouse_buttons_state
             && (im->mouse_buttons_down
                 || !sc_input_manager_inside_video(im, event->x, event->y))) {
-        // A rejected press cannot turn into a drag when it enters the video.
         return;
     }
 
@@ -900,8 +889,6 @@ sc_input_manager_process_touch(struct sc_input_manager *im,
             vacant = i;
         } else if (held->touchID == event->touchID) {
             if (cancel) {
-                // Android CANCEL ends the whole contact set. Native pinch may
-                // send it for a rejected first finger; release any accepted one.
                 if (im->touch_contacts[i].accepted) {
                     cancelled = *held;
                     contact = i;
@@ -922,7 +909,7 @@ sc_input_manager_process_touch(struct sc_input_manager *im,
         contact = vacant;
         im->touch_contacts[contact].event = *event;
     } else if (contact < 0) {
-        return; // no accepted DOWN, so never manufacture a gesture
+        return;
     }
 
     struct sc_size window_size = sc_sdl_get_window_size(im->screen->window);
@@ -1016,8 +1003,6 @@ sc_input_manager_process_mouse_button(struct sc_input_manager *im,
                           : SC_MOUSE_BINDING_CLICK;
         if (binding == SC_MOUSE_BINDING_CLICK && !mouse_relative_mode
                 && !sc_input_manager_inside_video(im, event->x, event->y)) {
-            // Retain the local border double-click shortcut, without ever
-            // sending that press (or its release) to the phone.
             if (im->screen->video && event->button == SDL_BUTTON_LEFT
                     && event->clicks == 2 && isfinite(event->x) && isfinite(event->y)) {
                 sc_screen_resize_to_fit(im->screen);
@@ -1034,8 +1019,6 @@ sc_input_manager_process_mouse_button(struct sc_input_manager *im,
         *held = SC_MOUSE_BINDING_DISABLED;
     }
 
-    // A release belongs to the accepted DOWN even after modifiers, geometry,
-    // or presentation state change. Rejected presses retain no phone binding.
     enum sc_action action = down ? SC_ACTION_DOWN : SC_ACTION_UP;
     assert(binding != SC_MOUSE_BINDING_AUTO);
     switch (binding) {
@@ -1163,7 +1146,6 @@ sc_input_manager_process_mouse_wheel(struct sc_input_manager *im,
         return;
     }
 
-    // SDL wheel coordinates use the same window points as mouse buttons.
     float mouse_x = event->mouse_x;
     float mouse_y = event->mouse_y;
     if (!im->mp->relative_mode && !sc_input_manager_inside_video(im, mouse_x, mouse_y)) {

@@ -16,7 +16,10 @@ import Foundation
         var reportedCode: V2ErrorCode? = nil
         var rejectionCode: V2ErrorCode? { if case .rejected(let code) = gatewayError { code } else { reportedCode } }
         var relayCanHelp: Bool {
-            switch gatewayError { case .rejected, .wrongRoute, .sequence, .unsupportedProfile: false; default: true }
+            switch gatewayError {
+            case .rejected, .wrongRoute, .sequence, .unsupportedProfile: false
+            default: true
+            }
         }
         var isTransient: Bool {
             switch gatewayError {
@@ -49,30 +52,50 @@ import Foundation
     var now: () -> TimeInterval
     private let sleep: @MainActor (TimeInterval) async throws -> Void
     var changed: (() -> Void)?
-    init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         sleep: @escaping @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
-        self.now = now; self.sleep = sleep
+    init(
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        sleep: @escaping @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+    ) {
+        self.now = now
+        self.sleep = sleep
     }
     var delay: TimeInterval { recovery.delay(now: now()) }
     func attempts(network: String, relay: Bool) -> Int { (relay ? relayAttempts : directAttempts)[network] ?? 0 }
     func failure(network: String) -> PathFailure? { refusal ?? failures[network] }
-    func selectNetwork(_ network: String) { failure = refusal ?? failures[network]; changed?() }
-    func setProblem(_ problem: String?) { self.problem = problem; changed?() }
-    func cancelRetry() { retryWake?.cancel(); retryWake = nil }
-    func resetCounters(network: String) { directAttempts[network] = 0; relayAttempts[network] = 0 }
+    func selectNetwork(_ network: String) {
+        failure = refusal ?? failures[network]
+        changed?()
+    }
+    func setProblem(_ problem: String?) {
+        self.problem = problem
+        changed?()
+    }
+    func cancelRetry() {
+        retryWake?.cancel()
+        retryWake = nil
+    }
+    func resetCounters(network: String) {
+        directAttempts[network] = 0
+        relayAttempts[network] = 0
+    }
     @discardableResult func authenticated(network: String, routeID: String) -> Bool {
         guard authenticatedRoute?.network != network || authenticatedRoute?.routeID != routeID else { return false }
         authenticatedRoute = (network, routeID)
         guard refusal == nil, failures[network]?.isTransient != false else { return false }
-        cancelRetry(); recovery.reset()
-        resetCounters(network: network); failures[network] = nil
-        failure = nil; problem = nil
+        cancelRetry()
+        recovery.reset()
+        resetCounters(network: network)
+        failures[network] = nil
+        failure = nil
+        problem = nil
         if session?.ownsLiveGatewayResource != true { state = .idle }
         changed?()
         return true
     }
     private var authorization: (session: String, allowed: Bool, capabilities: Set<String>)?
-    @discardableResult func observeAuthorization(sessionID: String, screenAllowed: Bool, capabilities: Set<String>) -> Bool {
+    @discardableResult func observeAuthorization(sessionID: String, screenAllowed: Bool, capabilities: Set<String>)
+        -> Bool
+    {
         let previous = authorization
         authorization = (sessionID, screenAllowed, capabilities)
         guard let previous, let refusal, let code = refusal.rejectionCode else { return false }
@@ -86,60 +109,109 @@ import Foundation
         default: relevant = false
         }
         guard relevant else { return false }
-        self.refusal = nil; failures = failures.filter { $0.value != refusal }
-        directAttempts = [:]; relayAttempts = [:]; cancelRetry(); recovery.reset()
-        failure = nil; problem = nil
+        self.refusal = nil
+        failures = failures.filter { $0.value != refusal }
+        directAttempts = [:]
+        relayAttempts = [:]
+        cancelRetry()
+        recovery.reset()
+        failure = nil
+        problem = nil
         if session?.ownsLiveGatewayResource != true { state = .idle }
-        changed?(); return true
+        changed?()
+        return true
     }
     func resetAttempts(network: String? = nil) {
         refusal = nil
-        cancelRetry(); recovery.reset(); generation = UUID()
+        cancelRetry()
+        recovery.reset()
+        generation = UUID()
         if let network {
-            directAttempts[network] = 0; relayAttempts[network] = 0; failures[network] = nil
+            directAttempts[network] = 0
+            relayAttempts[network] = 0
+            failures[network] = nil
         } else {
-            directAttempts.removeAll(); relayAttempts.removeAll()
+            directAttempts.removeAll()
+            relayAttempts.removeAll()
             failures.removeAll()
         }
-        failure = nil; problem = nil; state = .idle; changed?()
+        failure = nil
+        problem = nil
+        state = .idle
+        changed?()
     }
     @discardableResult func beginPrimary() -> UUID {
-        generation = UUID(); session?.stop(); session = nil
+        generation = UUID()
+        session?.stop()
+        session = nil
         return generation
     }
     @discardableResult func adopt(_ session: ScreenStreamSession, generation: UUID) -> Bool {
-        guard self.generation == generation else { session.stop(); return false }
+        guard self.generation == generation else {
+            session.stop()
+            return false
+        }
         if self.session !== session { self.session?.stop() }
-        self.session = session; return true
+        self.session = session
+        return true
     }
-    func discard(generation: UUID) { guard self.generation == generation else { return }; session = nil }
+    func discard(generation: UUID) {
+        guard self.generation == generation else { return }
+        session = nil
+    }
     func borrow(_ bridge: RelayADBTunnel) { self.bridge = bridge }
     func remember(endpoint: NetworkEndpoint, selectedDeviceID: String?) {
         if restore == nil { restore = (endpoint, selectedDeviceID) }
     }
     @discardableResult func retire(ifGeneration: UUID? = nil) -> BorrowedBootstrap? {
         guard ifGeneration == nil || ifGeneration == generation else { return nil }
-        generation = UUID(); cancelRetry(); session?.stop(); session = nil; state = .idle
-        let detached = BorrowedBootstrap(bridge: bridge, endpoint: restore?.endpoint, selectedDeviceID: restore?.selectedDeviceID)
-        bridge = nil; restore = nil; changed?(); return detached
+        generation = UUID()
+        cancelRetry()
+        session?.stop()
+        session = nil
+        state = .idle
+        let detached = BorrowedBootstrap(
+            bridge: bridge, endpoint: restore?.endpoint, selectedDeviceID: restore?.selectedDeviceID)
+        bridge = nil
+        restore = nil
+        changed?()
+        return detached
     }
-    func connecting(attempt: Int, relay: Bool) { state = .connecting(attempt: attempt, relay: relay); changed?() }
-    func ready(network: String, relay: Bool? = nil) {
-        problem = nil; recovery.ready(now: now()); readyNetwork = network
-        if let relay { state = .ready(relay: relay); failure = nil; failures[network] = nil }
+    func connecting(attempt: Int, relay: Bool) {
+        state = .connecting(attempt: attempt, relay: relay)
         changed?()
     }
-    func rejected(network: String, reason: PathState.Failure, error: GatewayError?, attempts: Int, relay: Bool, code: V2ErrorCode) {
-        let failure = PathFailure(reason: reason, gatewayError: error, attempts: attempts, relay: relay, reportedCode: code)
-        if !failure.isTransient { refusal = failure }
-        self.failure = failure; failures[network] = failure; state = .gatewayRejected(code); changed?()
+    func ready(network: String, relay: Bool? = nil) {
+        problem = nil
+        recovery.ready(now: now())
+        readyNetwork = network
+        if let relay {
+            state = .ready(relay: relay)
+            failure = nil
+            failures[network] = nil
+        }
+        changed?()
     }
-    func failed(generation: UUID, network: String, relay: Bool, connected: Bool, reason: PathState.Failure,
-                gatewayError: GatewayError?, retryMessage: String,
-                mayWake: @escaping () -> Bool, wake: @escaping () -> Void) {
+    func rejected(
+        network: String, reason: PathState.Failure, error: GatewayError?, attempts: Int, relay: Bool, code: V2ErrorCode
+    ) {
+        let failure = PathFailure(
+            reason: reason, gatewayError: error, attempts: attempts, relay: relay, reportedCode: code)
+        if !failure.isTransient { refusal = failure }
+        self.failure = failure
+        failures[network] = failure
+        state = .gatewayRejected(code)
+        changed?()
+    }
+    func failed(
+        generation: UUID, network: String, relay: Bool, connected: Bool, reason: PathState.Failure,
+        gatewayError: GatewayError?, retryMessage: String,
+        mayWake: @escaping () -> Bool, wake: @escaping () -> Void
+    ) {
         guard self.generation == generation else { return }
         if recovery.ranHealthy(now: now()), let readyNetwork {
-            directAttempts[readyNetwork] = 0; relayAttempts[readyNetwork] = 0
+            directAttempts[readyNetwork] = 0
+            relayAttempts[readyNetwork] = 0
         }
         var attempts = relay ? relayAttempts : directAttempts
         let count = (attempts[network] ?? 0) + 1
@@ -147,13 +219,17 @@ import Foundation
         if relay { relayAttempts = attempts } else { directAttempts = attempts }
         let failure = PathFailure(reason: reason, gatewayError: gatewayError, attempts: count, relay: relay)
         self.failure = failure
-        failures[network] = failure; cancelRetry()
-        recovery.failed(now: now()); changed?()
-        let delay = self.delay, sleep = sleep
+        failures[network] = failure
+        cancelRetry()
+        recovery.failed(now: now())
+        changed?()
+        let delay = self.delay
+        let sleep = sleep
         retryWake = Task { [weak self] in
             do { try await sleep(delay) } catch { return }
             guard !Task.isCancelled, let self, self.generation == generation, mayWake() else { return }
-            retryWake = nil; wake()
+            retryWake = nil
+            wake()
         }
     }
 }

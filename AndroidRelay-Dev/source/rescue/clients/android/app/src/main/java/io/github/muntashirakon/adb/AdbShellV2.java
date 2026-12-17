@@ -4,7 +4,6 @@ package io.github.muntashirakon.adb;
 import java.io.IOException;
 import java.util.Arrays;
 
-/** Incremental shell-v2 frames; ADB WRTE boundaries need not match shell frames. */
 final class AdbShellV2 {
     interface Output { boolean accept(byte[] data) throws IOException; }
     private final byte[] header = new byte[5];

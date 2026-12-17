@@ -19,18 +19,6 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509ExtendedKeyManager;
 import javax.net.ssl.X509ExtendedTrustManager;
 
-/**
- * Explicit endpoint-identification policies for LOCAL ADB, not HTTPS/Web PKI.
- *
- * TLS admits only structurally valid, self-signed RSA certificates on literal loopback sockets.
- * This is PROVISIONAL, NOT proof of server identity. Identity is completed by:
- * - PAIRING: TLS-exporter-bound SPAKE2 plus authenticated device peer-info;
- * - COMMAND: a fresh ContentProvider challenge acknowledged with Binder UID shell/root.
- * CancellableAdbConnection cannot expose general shell operations before that second proof.
- *
- * The custom SSLParameters identifiers are implemented by the extended trust manager below.
- * They are not aliases for HTTPS, no-op flags, certificate pins, or trust-on-first-use enrollment.
- */
 public final class LocalAdbTls {
     public enum Identity {
         PAIRING("SSZ-ADB-LOCAL-PAKE-v1"), COMMAND("SSZ-ADB-LOCAL-SHELL-UID-v1");
@@ -46,8 +34,6 @@ public final class LocalAdbTls {
         if (key == null || certificate == null || identity == null) {
             throw new GeneralSecurityException("Missing local ADB TLS identity");
         }
-        // Android's platform exporter is a hidden API. Scope the bundled provider
-        // to local ADB so pairing works without changing the app's other TLS clients.
         SSLContext context = SSLContext.getInstance("TLSv1.3", org.conscrypt.Conscrypt.newProvider());
         context.init(new KeyManager[]{new ClientKeyManager(key, certificate)},
                 new TrustManager[]{new EndpointTrustManager(identity)}, new SecureRandom());

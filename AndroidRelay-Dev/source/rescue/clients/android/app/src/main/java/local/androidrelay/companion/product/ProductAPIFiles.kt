@@ -1,6 +1,8 @@
 package local.androidrelay.companion.product
 
 import local.androidrelay.companion.sharing.PhotosMimePolicy
+import local.androidrelay.companion.sharing.RecentShareCatalog
+import local.androidrelay.companion.sharing.PhoneFolder
 import android.util.Base64
 import local.androidrelay.companion.sharing.OutgoingFileStore
 import org.json.JSONObject
@@ -9,7 +11,16 @@ import org.json.JSONArray
 internal fun ProductAPI.dispatchFiles(action:String,p:JSONObject):JSONObject = when(action){
         "files"->outgoingFiles(false)
         "photos"->outgoingFiles(true)
-        "offer"->ProductRuntime.json(store.offer(FileManifest(p.getString("id"),p.getString("name"),p.getString("size").toLong(),p.getString("sha256"),p.getString("mime"))))
+        "folderAccess" -> JSONObject().put("token", RecentShareCatalog.writableFolder(context, p.getString("folder"), p.optString("kind") == "photos") ?: JSONObject.NULL)
+        "createFolder" -> {
+            val folder = PhoneFolder(context, p.getString("folderToken"))
+            JSONObject().put("name", folder.createDirectory(p.getString("name")))
+        }
+        "offer", "offerInFolder" -> {
+            val token = if (action == "offerInFolder") p.getString("folderToken") else null
+            ProductRuntime.json(store.offer(FileManifest(p.getString("id"), p.getString("name"), p.getString("size").toLong(),
+                p.getString("sha256"), p.getString("mime"), token)))
+        }
         "put"->ProductRuntime.json(store.append(p.getString("id"),p.getString("offset").toLong(),Base64.decode(p.getString("data"),Base64.NO_WRAP),p.getString("sha256")))
         "finish"->ProductRuntime.json(store.finish(p.getString("id"),DownloadPublisher(context)::publish))
         "transferStatus"->ProductRuntime.json(store.status(p.getString("id")))

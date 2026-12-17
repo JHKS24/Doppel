@@ -227,7 +227,7 @@ class ProductAPI internal constructor(internal val context: Context, internal va
             require(request.parameters.isEmpty()) { "invalid" }
             ProductSubscriptions.list(context, includeRevision = true)
         } else if ((request.action in setOf("callState", "callAnswer", "callReject", "callEnd", "callDial") &&
-            "callFieldsV2" in channel.negotiatedCapabilities) || request.action == "bluetoothSettings" ||
+            "callFieldsV2" in channel.negotiatedCapabilities) || request.action == "bluetoothSettings" || request.action == "callContactEditor" ||
             (request.action == "contacts" && "contactsRevisionV2" in channel.negotiatedCapabilities)) dispatchChecked(request.action, parameters) {
             dispatchCallsV2(request, channel) { callObservation = it }
         } else if (request.action == "callState") dispatchChecked(request.action, parameters) {
@@ -297,9 +297,9 @@ class ProductAPI internal constructor(internal val context: Context, internal va
             "notifications_paused_cellular"
         }
         if(action!="status" && action!="watch")check(settings.connected){"paused"}
-        val feature=when(action){"phoneControl"->if (p.optString("command") in setOf("volumeDown", "volumeUp", "volumeMute")) null else "screen";"search","messageContacts","mmsLimits","threads","messages","sendSMS","smsReceipt","subscriptions","mmsAttachmentPrepare","mmsAttachmentRead","mmsAttachmentDiscard","mmsOffer","mmsPut","mmsFinish","sendMMS","mmsReceipt"->"messages";"calls","contacts","contactProfile","callSubscriptions","callState","callAnswer","callReject","callEnd","callDial","bluetoothSettings"->"calls"
+        val feature=when(action){"phoneControl"->if (p.optString("command") in setOf("volumeDown", "volumeUp", "volumeMute")) null else "screen";"search","messageContacts","mmsLimits","threads","messages","sendSMS","smsReceipt","subscriptions","mmsAttachmentPrepare","mmsAttachmentRead","mmsAttachmentDiscard","mmsOffer","mmsPut","mmsFinish","sendMMS","mmsReceipt"->"messages";"calls","contacts","contactProfile","callSubscriptions","callState","callAnswer","callReject","callEnd","callDial","bluetoothSettings","callContactEditor"->"calls"
             "notifications","notification","notificationClearAll","notificationDetail","notificationAction","media","mediaArtwork","mediaCommand"->"notifications";"clipboardGet","clipboardSet","clipboardAck","clipboardImageGet","clipboardImageRead","clipboardImageAck","clipboardImageBegin","clipboardImagePut","clipboardImageFinish","clipboardImageCancel"->"clipboard"
-            "apps","adbUserEnable","latencyProbeStart"->"screen";"photos"->"photos";"phoneFilePickerRequest","files","offer","put","finish","get","phoneMediaOpen","phoneMediaRead","phoneMediaClose"->"files"
+            "apps","adbUserEnable","latencyProbeStart"->"screen";"photos"->"photos";"phoneFilePickerRequest","files","folderAccess","createFolder","offerInFolder","offer","put","finish","get","phoneMediaOpen","phoneMediaRead","phoneMediaClose"->"files"
             "recent","prepareRecent"->if(p.optString("kind")=="photos")"photos" else "files";"recentThumbnail","recentThumbnails"->"photos";else->null}
         if(feature!=null) {
             val allowed = if(action == "get" && settings.enabled("photos")) {
@@ -336,7 +336,7 @@ class ProductAPI internal constructor(internal val context: Context, internal va
         "contacts","contactProfile","calls","callAnswer","callReject","callEnd","callDial"->dispatchCalls(action,p)
         "threads","messages","sendSMS","smsReceipt","subscriptions","mmsAttachmentPrepare","mmsAttachmentRead","mmsAttachmentDiscard","mmsOffer","mmsPut","mmsFinish","sendMMS","mmsReceipt"->dispatchMessages(action,p)
         "notifications","notificationDetail","notificationAction","notification","notificationClearAll"->dispatchNotifications(action,p)
-        "files","photos","offer","put","finish","transferStatus","cancel","get","ackFile"->dispatchFiles(action,p)
+        "files","photos","folderAccess","createFolder","offerInFolder","offer","put","finish","transferStatus","cancel","get","ackFile"->dispatchFiles(action,p)
         "clipboardGet","clipboardImageGet","clipboardImageRead","clipboardImageAck","clipboardImageBegin","clipboardImagePut","clipboardImageFinish","clipboardImageCancel","clipboardAck","clipboardSet"->dispatchClipboard(action,p)
         else->error("unsupported")
     }

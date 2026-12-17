@@ -8,9 +8,6 @@ import java.util.UUID
 class BulkTransferStore(
     private val root: File,
     private val now: () -> Long = System::currentTimeMillis,
-    private val available: () -> Long = { root.usableSpace },
-    private val budget: Long = 2L * 1024 * 1024 * 1024,
-    private val externalReserved: (() -> Long)? = null,
 ) {
     data class Entry(val offer: V2TransferOffer, var state: V2TransferState, var offset: Long,
                      var touched: Long, val outgoing: Boolean, var binding: String? = null,
@@ -52,9 +49,6 @@ class BulkTransferStore(
             if (it.offer.copy(transport = offer.transport) != offer || it.outgoing != outgoing) throw TransferFailure("source_changed")
             return@synchronized status(offer.transferID)
         }
-        if (entries.values.count { !terminal(it.state) } >= 4096 || entries.size >= 8192) throw TransferFailure("busy")
-        val reserved = entries.values.filter { !terminal(it.state) && (externalReserved == null || !it.outgoing) }.sumOf { it.offer.size } + (externalReserved?.invoke() ?: 0)
-        if ((if (outgoing && externalReserved != null) 0 else offer.size) > budget - reserved || (!outgoing && offer.size > (available() - reserved).coerceAtLeast(0) / 2)) throw TransferFailure("space")
         val entry = Entry(offer, V2TransferState.OFFERED, 0, now(), outgoing)
         if (!outgoing) java.io.FileOutputStream(body(offer.transferID)).use { it.fd.sync() }
         persist(entry); entries[offer.transferID] = entry
@@ -200,7 +194,7 @@ class BulkTransferStore(
         val e = entry(id)
         return V2TransferStatus(transferID = id, state = e.state, durableOffset = e.offset, size = e.offer.size,
             sha256 = e.offer.sha256, windowBytes = e.offer.windowBytes, bindingID = e.binding,
-            retentionSeconds = ((expiry(e) - now()).coerceIn(0, 86_400_000) / 1000))
+            retentionSeconds = expiry(e)?.let { (it - now()).coerceIn(0, 86_400_000) / 1000 })
     }
     @Synchronized fun outgoingIDs(): List<String> = entries.values.filter { it.outgoing }.map { it.offer.transferID }
     @Synchronized fun releaseOutgoing(id: String) {
@@ -217,9 +211,10 @@ class BulkTransferStore(
             .maxByOrNull { it.touched }?.let { status(it.offer.transferID) }
     @Synchronized fun sweep() {
         entries.values.toList().forEach { e ->
-            if (terminal(e.state) || now() >= expiry(e) && e.offer.transferID !in committing) closeBody(e.offer.transferID)
+            val expired = expiry(e)?.let { now() >= it } == true
+            if (terminal(e.state) || expired && e.offer.transferID !in committing) closeBody(e.offer.transferID)
             if (terminal(e.state) && body(e.offer.transferID).exists() && !body(e.offer.transferID).delete()) throw TransferFailure("space")
-            if (now() >= expiry(e) && e.offer.transferID !in committing) {
+            if (expired && e.offer.transferID !in committing) {
                 if (terminal(e.state)) { File(root, e.offer.transferID + ".json").delete(); entries.remove(e.offer.transferID) }
                 else { e.state = V2TransferState.EXPIRED; e.touched = now(); e.binding = null; e.pending.clear(); persist(e) }
                 body(e.offer.transferID).delete()
@@ -228,8 +223,10 @@ class BulkTransferStore(
         root.listFiles().orEmpty().filter { it.extension in listOf("part", "tmp") && it.nameWithoutExtension !in entries }
             .forEach { it.delete() }
     }
-    private fun expiry(e: Entry) = e.touched + if (terminal(e.state)) 7 * 86_400_000L else
-        if (e.offer.purpose == V2TransferPurpose.CLIPBOARDIMAGE) 600_000L else 86_400_000L
+    private fun expiry(e: Entry): Long? =
+        if (e.outgoing && e.offer.purpose == V2TransferPurpose.FILE && !terminal(e.state)) null
+        else e.touched + if (terminal(e.state)) 7 * 86_400_000L else
+            if (e.offer.purpose == V2TransferPurpose.CLIPBOARDIMAGE) 600_000L else 86_400_000L
     private fun entry(id: String): Entry { SafeTransferStore.validID(id); return entries[id] ?: throw TransferFailure("not_found") }
     private fun body(id: String) = File(root, "$id.part")
     private fun closeBody(id: String) { receivingFiles.remove(id)?.close() }

@@ -148,7 +148,6 @@ static inline bool sc_relay_v4_set_mode(struct sc_relay_v4_look *look, int bar, 
     look->bars[bar][at].mode = mode; return true;
 }
 
-
 static inline float sc_relay_v4_tool_box(enum sc_relay_v4_width w) { return w == SC_RELAY_V4_NARROW ? 24 : w == SC_RELAY_V4_WIDE ? 38 : 30; }
 static inline float sc_relay_v4_nav_slot(enum sc_relay_v4_width w) { return w == SC_RELAY_V4_NARROW ? 44 : w == SC_RELAY_V4_WIDE ? 92 : 64; }
 
@@ -158,7 +157,6 @@ static inline float sc_relay_v4_button_width(float box, enum sc_relay_v4_mode mo
     float width = mode == SC_RELAY_V4_TEXT ? label : box + text + SC_RELAY_V4_GAP;
     return width < box ? box : width;
 }
-
 
 static const int sc_relay_v4_collapse_order[3] = {SC_RELAY_V4_SHOT, SC_RELAY_V4_ROTATE, SC_RELAY_V4_DRAWER};
 
@@ -252,7 +250,6 @@ static inline struct sc_relay_v4_strip_fit sc_relay_v4_fit_strip(const struct sc
     f.width = SC_RELAY_V4_NARROW; f.icons_only = true;
     return f;
 }
-
 
 static inline const char *sc_relay_v4_path_symbol(const char *path) {
     if (!path) return "link";

@@ -13,7 +13,7 @@ actor LocalADBTunnel: LocalADBBridging {
     let id = UUID()
     private let upstream: NetworkEndpoint
     private let onStopped: @Sendable (UUID) async -> Void
-    private let queue = DispatchQueue(label: "local.androidrelay.lan-adb")
+    private let queue = DispatchQueue(label: "local.androidrelay.lan-adb", qos: .userInitiated)
     private var listener: NWListener?
     private var local: NWConnection?
     private var remote: NWConnection?
@@ -55,11 +55,16 @@ actor LocalADBTunnel: LocalADBBridging {
     func stop() async {
         guard !stopped else { return }
         stopped = true
-        timeout?.cancel(); timeout = nil
-        listener?.cancel(); listener = nil
-        local?.cancel(); local = nil
-        remote?.cancel(); remote = nil
-        continuation?.resume(throwing: ProductError.notConnected); continuation = nil
+        timeout?.cancel()
+        timeout = nil
+        listener?.cancel()
+        listener = nil
+        local?.cancel()
+        local = nil
+        remote?.cancel()
+        remote = nil
+        continuation?.resume(throwing: ProductError.notConnected)
+        continuation = nil
         await onStopped(id)
     }
 
@@ -67,9 +72,13 @@ actor LocalADBTunnel: LocalADBBridging {
         guard !stopped else { return }
         switch state {
         case .ready:
-            guard let port = listener?.port?.rawValue else { await stop(); return }
+            guard let port = listener?.port?.rawValue else {
+                await stop()
+                return
+            }
             armTimeout()
-            continuation?.resume(returning: NetworkEndpoint(host: "127.0.0.1", port: port)); continuation = nil
+            continuation?.resume(returning: NetworkEndpoint(host: "127.0.0.1", port: port))
+            continuation = nil
         case .failed: await stop()
         default: break
         }
@@ -77,11 +86,13 @@ actor LocalADBTunnel: LocalADBBridging {
 
     private func accept(_ incoming: NWConnection) {
         guard !stopped, local == nil, let port = NWEndpoint.Port(rawValue: upstream.port) else {
-            incoming.cancel(); return
+            incoming.cancel()
+            return
         }
         local = incoming
         armTimeout()
-        listener?.cancel(); listener = nil
+        listener?.cancel()
+        listener = nil
         let outgoing = NWConnection(host: NWEndpoint.Host(upstream.host), port: port, using: Self.parameters())
         remote = outgoing
         outgoing.stateUpdateHandler = { [weak self] state in Task { await self?.remoteChanged(state) } }
@@ -96,7 +107,8 @@ actor LocalADBTunnel: LocalADBBridging {
         guard !stopped else { return }
         switch state {
         case .ready:
-            timeout?.cancel(); timeout = nil
+            timeout?.cancel()
+            timeout = nil
             if let local, let remote {
                 pump(from: local, to: remote)
                 pump(from: remote, to: local)
@@ -113,21 +125,32 @@ actor LocalADBTunnel: LocalADBBridging {
         }
     }
 
-    private func forward(_ data: Data?, complete: Bool, failed: Bool,
-                         from source: NWConnection, to destination: NWConnection) async {
+    private func forward(
+        _ data: Data?, complete: Bool, failed: Bool,
+        from source: NWConnection, to destination: NWConnection
+    ) async {
         guard !stopped else { return }
-        guard !failed, let data, !data.isEmpty else { await stop(); return }
-        destination.send(content: data, completion: .contentProcessed { [weak self] error in
-            Task {
-                guard let self else { return }
-                if error != nil || complete { await self.stop() }
-                else { await self.pump(from: source, to: destination) }
-            }
-        })
+        guard !failed, let data, !data.isEmpty else {
+            await stop()
+            return
+        }
+        destination.send(
+            content: data,
+            completion: .contentProcessed { [weak self] error in
+                Task {
+                    guard let self else { return }
+                    if error != nil || complete {
+                        await self.stop()
+                    } else {
+                        await self.pump(from: source, to: destination)
+                    }
+                }
+            })
     }
 
     private static func parameters() -> NWParameters {
         let parameters = NWParameters.tcp
+        parameters.serviceClass = .responsiveData
         (parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
         return parameters
     }

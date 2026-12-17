@@ -85,13 +85,10 @@ sc_controller_resize_display(struct sc_controller *controller,
 void sc_controller_private_output_init(void);
 #endif
 
-// Frontend hooks. Call only for the owner's explicit button action. The main
-// app admits recording; stop/cancel finishes this window's current operation.
 void sc_controller_unlock_request_record(struct sc_controller *, bool pocket);
 void sc_controller_unlock_request_stop(struct sc_controller *, bool cancel);
 struct sc_unlock_presentation sc_controller_unlock_presentation(struct sc_controller *);
 
-// Private renderer commands, handled on the SDL thread. No window is opened.
 void sc_controller_unlock_command(struct sc_controller *, const struct sc_unlock_packet *, struct sc_size);
 void sc_controller_unlock_geometry(struct sc_controller *, struct sc_size);
 void sc_controller_unlock_user_input(struct sc_controller *);

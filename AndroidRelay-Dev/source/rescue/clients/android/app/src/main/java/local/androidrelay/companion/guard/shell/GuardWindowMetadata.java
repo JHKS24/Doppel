@@ -88,7 +88,7 @@ final class GuardWindowMetadata extends Binder implements AutoCloseable {
                 if (role == 3 && visible) pip = true;
                 if (role == 4 && visible) split = true;
                 if (role == 5 && visible) decor = true;
-            } catch (ReflectiveOperationException ignored) {  }
+            } catch (ReflectiveOperationException ignored) { }
         }
         entries = next;
         if (pip || pipVisible) pipSeenAt = SystemClock.elapsedRealtime();
@@ -122,7 +122,7 @@ final class GuardWindowMetadata extends Binder implements AutoCloseable {
                 if (token != null) for (Entry entry : snapshot) {
                     if (token.equals(entry.token)) { roles[i] = entry.role; descriptions[i] = trace ? entry.describe() : ""; break; }
                 }
-            } catch (Exception ignored) {  }
+            } catch (Exception ignored) { }
         }
         reply.writeNoException(); reply.writeInt(ready ? 1 : 0);
         reply.writeInt(pipVisible || SystemClock.elapsedRealtime() - pipSeenAt <= 750 ? 1 : 0);

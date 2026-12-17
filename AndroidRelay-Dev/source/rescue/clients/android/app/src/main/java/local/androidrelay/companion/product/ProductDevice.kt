@@ -1,6 +1,7 @@
 package local.androidrelay.companion.product
 
 import local.androidrelay.companion.UiText
+import local.androidrelay.companion.bridge.NativeLANRuntime
 
 import android.Manifest
 import android.app.NotificationManager
@@ -68,12 +69,13 @@ object ProductDevice {
             .put("notificationRevision", ProductSignals.notificationRevision())
             .put("presentationRevision", ProductSignals.presentationRevision())
             .put("mediaRevision", ProductSignals.mediaRevision())
+            .put("outgoingRevision", ProductSignals.outgoingRevision())
             .put("clipboardRevision", if (settings.allows("clipboard")) local.androidrelay.companion.bridge.ClipboardBridgeStore.revision(context) else JSONObject.NULL)
             .put("clipboardImageRevision", if (settings.allows("clipboard")) ProductSignals.clipboardImageRevision() else JSONObject.NULL)
             .put("eventDrivenUpdates", local.androidrelay.companion.relay.RelayObserverHealth.registrations.let {
                 it.isNotEmpty() && it.values.all { registration -> registration.status == local.androidrelay.companion.relay.RelayObserverStatus.REGISTERED }
             })
-            .put("phoneFeatureEnableSupported", true).put("phoneFilePickerRequestsSupported", true).put("groupMMSRepliesSupported", true).put("appPackage", context.packageName)
+            .put("phoneFeatureEnableSupported", true).put("phoneFilePickerRequestsSupported", true).put("phoneFoldersSupported", true).put("groupMMSRepliesSupported", true).put("appPackage", context.packageName)
             .put("appUserId", installationUserId())
             .put("appVersionCode", appInfo.longVersionCode)
             .put("appVersionName", appInfo.versionName)
@@ -85,8 +87,8 @@ object ProductDevice {
             .put("cellularUsageToday", usage ?: JSONObject.NULL)
             .put("chargeCompletionEpochMilliseconds", battery.chargeCompletionEpochMilliseconds ?: JSONObject.NULL)
             .put("isCharging",battery.isCharging).put("network",network ?: JSONObject.NULL).put("policy",settings.policy())
-            .put("phoneHotspotAddresses", local.androidrelay.companion.bridge.NativeLANRuntime.hotspotAddresses?.let { JSONArray(it) } ?: JSONObject.NULL)
-            .put("localAppEndpoints", JSONArray(local.androidrelay.companion.bridge.NativeLANRuntime.reportedEndpoints))
+            .put("phoneHotspotAddresses", NativeLANRuntime.hotspotAddresses?.let { JSONArray(it) } ?: JSONObject.NULL)
+            .put("localAppEndpoints", JSONArray(NativeLANRuntime.reportedEndpoints))
             .put("localADBEndpoint", ProductStatusTiming.measure(ProductStatusTiming.Phase.LOCAL_ADB) { localADBEndpoint(context, cm, readiness) } ?: JSONObject.NULL)
             .put("usbDebuggingEnabled", local.androidrelay.companion.adb.ConnectionDebugging.usbEnabled(context))
             .put("wirelessDebuggingEnabled", android.provider.Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1)
@@ -117,15 +119,19 @@ object ProductDevice {
 
     private fun localADBEndpoint(context: Context, cm: ConnectivityManager, readiness: ProductReadinessSnapshot): String? {
         val configuration = RelayConfigurationStore.load(context) ?: return null
-        val network = cm.activeNetwork ?: return null
-        val capabilities = cm.getNetworkCapabilities(network) ?: return null
-        if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-            !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return null
-        val address = cm.getLinkProperties(network)?.linkAddresses?.map { it.address }
-            ?.filterIsInstance<Inet4Address>()?.firstOrNull { it.isSiteLocalAddress && !it.isLoopbackAddress }
-            ?.hostAddress ?: return null
+        val address = NativeLANRuntime.clientIPv4 ?: run {
+            val network = cm.activeNetwork ?: return null
+            val capabilities = cm.getNetworkCapabilities(network) ?: return null
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                !(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                  capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) return null
+            cm.getLinkProperties(network)?.linkAddresses?.firstOrNull {
+                it.address is Inet4Address && it.address.isSiteLocalAddress
+            }?.address?.hostAddress ?: return null
+        }
         val wireless = android.provider.Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
         val tlsPort = local.androidrelay.companion.relay.RelayAdbRoute.wirelessPort(context)
+            .takeIf { it != 0 } ?: local.androidrelay.companion.adb.OnDeviceAdb.macListenerPort
         if (wireless && tlsPort in 1..65535 && tlsPort != 5555) return "$address:$tlsPort"
         if (readiness.approved) return null
         return "$address:${local.androidrelay.companion.relay.RelayAdbRoute.port(context, configuration)}"

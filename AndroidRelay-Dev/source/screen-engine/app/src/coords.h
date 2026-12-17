@@ -20,12 +20,9 @@ struct sc_position {
     // accordingly.
     struct sc_size screen_size;
     struct sc_point point;
-    // Local diagnostics only. Never part of the normal positional wire fields.
     struct {
         float x, y, rx, ry, rw, rh;
         int rotation;
-        // Cursor sampled at button dispatch, in SDL window points, not pixels.
-        // Diagnostic only: a queued event may precede the current cursor.
         float cursor_x, cursor_y;
         bool cursor_valid;
     } trace;

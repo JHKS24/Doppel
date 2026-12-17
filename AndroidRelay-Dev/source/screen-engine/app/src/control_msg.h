@@ -27,7 +27,6 @@
 // Used for injecting an additional virtual pointer for pinch-to-zoom
 #define SC_POINTER_ID_VIRTUAL_FINGER UINT64_C(-3)
 
-// Read session environment before starting input/controller threads.
 void sc_control_msg_init(void);
 
 enum sc_control_msg_type {
@@ -54,9 +53,7 @@ enum sc_control_msg_type {
     SC_CONTROL_MSG_TYPE_CAMERA_ZOOM_OUT,
     SC_CONTROL_MSG_TYPE_RESIZE_DISPLAY,
     SC_CONTROL_MSG_TYPE_SCAN_FILE,
-    // Relay extension, sent only with the negotiated screenVideoSuspensionV1.
     SC_CONTROL_MSG_TYPE_SET_VIDEO_PAUSED = 125,
-    // Local queue entry only, expanded to a standard touch by controller.c.
     SC_CONTROL_MSG_TYPE_UNLOCK_STEP = 255,
 };
 
@@ -156,8 +153,6 @@ sc_control_msg_log(const struct sc_control_msg *msg);
 bool
 sc_control_msg_is_droppable(const struct sc_control_msg *msg);
 
-// Adjacent unsent mouse MOVE events may be replaced; same-target scrolls
-// may accumulate without crossing key/button, resize or target boundaries.
 bool
 sc_control_msg_can_coalesce(const struct sc_control_msg *older,
                             const struct sc_control_msg *newer);

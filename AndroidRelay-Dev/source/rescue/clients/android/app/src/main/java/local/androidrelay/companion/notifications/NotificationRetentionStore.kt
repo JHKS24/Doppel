@@ -1,5 +1,6 @@
 package local.androidrelay.companion.notifications
 
+import local.androidrelay.companion.protocolv2.V2Bytes
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -37,10 +38,15 @@ internal class NotificationRetentionStore(
     private val rows = linkedMapOf<String, Row>()
     private val tombstones = linkedMapOf<String, Row>()
     private val lengths = mutableMapOf<String, Long>()
+    private val bySequence = java.util.TreeMap<Long, String>()
+    private val byFingerprint = HashMap<String, String>()
+    private var liveBytes = 0L
     private var summaryProjectionKey: String? = null
     private val summaryHashes = mutableMapOf<String, String>()
+    private var lastSummary: Triple<Long, Int, Int>? = null
     val epoch: String
     private var sequence = 0L
+    private var reservedThrough = 0L
     private var revision = 0L
     private var failed = false
     private var retryAt = 0L
@@ -59,7 +65,10 @@ internal class NotificationRetentionStore(
         if (meta.exists()) {
             val value = read(META, 4 * 1024 * 1024)
             check(value.getInt("version") == 1) { "corrupt" }
-            epoch = uuid(value.getString("epoch")); sequence = decimal(value.getString("sequence")); revision = decimal(value.getString("revision"))
+            epoch = uuid(value.getString("epoch"))
+            reservedThrough = decimal(value.getString("sequence"))
+            sequence = if (value.has("issued")) decimal(value.getString("issued")) else reservedThrough
+            revision = decimal(value.getString("revision"))
             val deleted = value.optJSONArray("deleted") ?: JSONArray()
             check(deleted.length() <= MAX_TOMBSTONES) { "size" }
             repeat(deleted.length()) { i ->
@@ -67,7 +76,9 @@ internal class NotificationRetentionStore(
                 val id = uuid(entry.getString(0))
                 val row = Row(id, decimal(entry.getString(1)), hashValue(entry.getString(2)), "", "",
                     entry.getString(3), "", entry.getLong(4), deleted = true)
-                check(row.sequence in 1..sequence && tombstones.put(id, row) == null) { "corrupt" }
+                check(row.sequence in 1..reservedThrough && tombstones.put(id, row) == null) { "corrupt" }
+                sequence = maxOf(sequence, row.sequence)
+                byFingerprint[row.fingerprint] = id
             }
             val values = value.getJSONArray("policies"); check(values.length() <= 1024) { "size" }
             repeat(values.length()) { i ->
@@ -85,18 +96,25 @@ internal class NotificationRetentionStore(
         for (file in files) {
             val id = uuid(file.name.removeSuffix(".row"))
             if (id in tombstones) { obsolete += file; continue }
-            val value = read(file.name, MAX_ROW_FILE)
+            val length = file.length()
+            val value = read(file.name, MAX_ROW_FILE, length)
             check(value.getString("id") == id) { "corrupt" }
             val row = Row(id, decimal(value.getString("sequence")), hashValue(value.getString("fingerprint")),
                 value.getString("sourceEpoch"), value.getString("sourceKey"), value.getString("logicalRevision"),
                 value.getString("payload"), value.getLong("at"), value.getString("suppression"),
                 value.optString("acknowledgedHash").takeIf { it.isNotEmpty() && it != "null" }?.let(::hashValue), value.getBoolean("deleted"))
-            check(row.sequence in 1..sequence && row.payload.toByteArray().size <= MAX_PAYLOAD && row.suppression in SUPPRESSION) { "corrupt" }
-            check(rows.values.none { it.sequence == row.sequence || it.fingerprint == row.fingerprint }) { "corrupt" }
+            check(row.sequence in 1..reservedThrough && row.payload.toByteArray().size <= MAX_PAYLOAD && row.suppression in SUPPRESSION) { "corrupt" }
+            sequence = maxOf(sequence, row.sequence)
+            if (value.has("archiveRevision")) revision = maxOf(revision, decimal(value.getString("archiveRevision")))
+            check(byFingerprint.put(row.fingerprint, id) == null) { "corrupt" }
             if (row.deleted) { tombstones[id] = row; obsolete += file }
-            else { rows[id] = row; lengths[id] = file.length() }
+            else {
+                check(bySequence.put(row.sequence, id) == null) { "corrupt" }
+                rows[id] = row
+                lengths[id] = length; liveBytes += length
+            }
         }
-        check(rows.size <= maximumRecords && lengths.values.sum() <= maximumBytes) { "size" }
+        check(rows.size <= maximumRecords && liveBytes <= maximumBytes) { "size" }
         if (obsolete.isNotEmpty()) {
             trimTombstones()
             persistMeta()
@@ -133,17 +151,25 @@ internal class NotificationRetentionStore(
         return true
     }
     @Synchronized fun retain(sourceEpoch: String, key: String, logicalRevision: String, payload: String): Row {
-        healthy(); require(sourceEpoch.matches(Regex("[0-9a-f]{32}")) && key.isNotEmpty()) { "invalid" }
+        healthy(); require(sourceEpoch.matches(EPOCH_FORMAT) && key.isNotEmpty()) { "invalid" }
         decimal(logicalRevision); require(payload.toByteArray().size <= MAX_PAYLOAD) { "size" }
         val fingerprint = sha("$key\u0000$logicalRevision")
-        (rows.values.asSequence() + tombstones.values.asSequence()).firstOrNull { it.fingerprint == fingerprint }?.let { return it }
+        byFingerprint[fingerprint]?.let { return rows[it] ?: tombstones.getValue(it) }
         check(rows.size < maximumRecords) { "space" }
         val row = Row(UUID.randomUUID().toString(), increment(sequence), fingerprint, sourceEpoch, NotificationWireIdentity.encode(key), logicalRevision, payload, now())
-        val sealed = sealRow(row)
-        check(lengths.values.sum() + sealed.size <= maximumBytes) { "space" }
-        sequence = row.sequence; revision = increment(revision)
-        persistMeta()
-        write(row.id + ".row", sealed); rows[row.id] = row; lengths[row.id] = sealed.size.toLong()
+        val nextRevision = increment(revision)
+        val sealed = sealRow(row, nextRevision)
+        check(liveBytes + sealed.size <= maximumBytes) { "space" }
+        if (row.sequence > reservedThrough) {
+            val end = sequence + minOf(SEQUENCE_BATCH, Long.MAX_VALUE - sequence)
+            persistMeta(end)
+            reservedThrough = end
+        }
+        write(row.id + ".row", sealed)
+        sequence = row.sequence; revision = nextRevision
+        rows[row.id] = row; lengths[row.id] = sealed.size.toLong()
+        liveBytes += sealed.size
+        bySequence[row.sequence] = row.id; byFingerprint[fingerprint] = row.id
         return row
     }
     @Synchronized fun row(id: String, recordRevision: String = "1"): Row {
@@ -165,7 +191,8 @@ internal class NotificationRetentionStore(
         trimTombstones()
         revision = increment(revision)
         persistMeta()
-        rows.remove(id); lengths.remove(id); summaryHashes.remove(id)
+        rows.remove(id); bySequence.remove(old.sequence); summaryHashes.remove(id)
+        liveBytes -= lengths.remove(id)!!
         val file = File(directory, "$id.row")
         try {
             check(file.delete() || !file.exists()) { "unavailable" }
@@ -179,53 +206,73 @@ internal class NotificationRetentionStore(
         val cutoff: Long; val after: Long
         if (parts == null) { cutoff = sequence; after = 0 }
         else { require(parts.size == 3 && parts[0] == epoch) { "expired" }; cutoff = decimal(parts[1]); after = decimal(parts[2]); require(cutoff <= sequence && after <= cutoff) { "invalid" } }
-        val values = rows.values.filter { !it.deleted && it.sequence > after && it.sequence <= cutoff }.sortedBy { it.sequence }
+        val selected = ArrayList<Row>(limit)
         var bytes = 0
-        val selected = values.take(limit).takeWhile { bytes += it.payload.toByteArray().size * 2 + 2048; bytes <= 450 * 1024 }
-        check(values.isEmpty() || selected.isNotEmpty()) { "size" }
-        return selected to if (selected.size < values.size) "$epoch:$cutoff:${selected.last().sequence}" else null
+        for (id in bySequence.subMap(after, false, cutoff, true).values) {
+            val row = rows.getValue(id)
+            val size = row.payload.toByteArray().size * 2 + 2048
+            if (selected.size == limit || bytes + size > 450 * 1024) {
+                check(selected.isNotEmpty()) { "size" }
+                return selected to "$epoch:$cutoff:${selected.last().sequence}"
+            }
+            bytes += size
+            selected.add(row)
+        }
+        return selected to null
     }
     @Synchronized fun summary(projection: (String) -> String = { it }, projectionKey: String? = null): Triple<Long, Int, Int> {
         healthy()
         if (projectionKey == null || projectionKey != summaryProjectionKey) {
-            summaryHashes.clear(); summaryProjectionKey = projectionKey
+            summaryHashes.clear(); summaryProjectionKey = projectionKey; lastSummary = null
+        } else {
+            lastSummary?.takeIf { it.first == revision }?.let { return it }
         }
-        val active = rows.values.filterNot { it.deleted }
-        val unacknowledged = active.count { row ->
+        val unacknowledged = rows.values.count { row ->
             row.acknowledgedHash == null || row.acknowledgedHash !=
                 summaryHashes.getOrPut(row.id) { sha(projection(row.payload)) }
         }
-        return Triple(revision, active.size, unacknowledged)
+        return Triple(revision, rows.size, unacknowledged).also { lastSummary = it }
     }
     @Synchronized fun confirmWritable() { healthy(); persistMeta() }
     @Synchronized fun archiveRevision(): String { healthy(); return revision.toString() }
     @Synchronized fun sequence(): String { healthy(); return sequence.toString() }
-    @Synchronized fun containsPending(key: String, logicalRevision: String): Boolean = rows.values.any {
-        !it.deleted && it.fingerprint == sha("$key\u0000$logicalRevision") && it.suppression == "pending"
+    @Synchronized fun containsPending(key: String, logicalRevision: String): Boolean {
+        val id = byFingerprint[sha("$key\u0000$logicalRevision")] ?: return false
+        return rows[id]?.suppression == "pending"
     }
     private fun replace(row: Row) {
-        if (rows[row.id]?.payload != row.payload) summaryHashes.remove(row.id)
-        val bytes = sealRow(row)
-        check(lengths.values.sum() - (lengths[row.id] ?: 0) + bytes.size <= maximumBytes) { "space" }
-        revision = increment(revision); persistMeta(); write(row.id + ".row", bytes)
-        rows[row.id] = row; lengths[row.id] = bytes.size.toLong()
+        val nextRevision = increment(revision)
+        val bytes = sealRow(row, nextRevision)
+        val total = liveBytes - lengths.getValue(row.id) + bytes.size
+        check(total <= maximumBytes) { "space" }
+        write(row.id + ".row", bytes)
+        revision = nextRevision
+        rows[row.id] = row; lengths[row.id] = bytes.size.toLong(); liveBytes = total
     }
-    private fun sealRow(row: Row) = cipher.seal(row.id + ".row", row.json().toString().toByteArray()).also { check(it.size <= MAX_ROW_FILE) { "size" } }
+    private fun sealRow(row: Row, updated: Long): ByteArray {
+        val data = row.json().put("archiveRevision", updated.toString())
+        return cipher.seal(row.id + ".row", data.toString().toByteArray()).also { check(it.size <= MAX_ROW_FILE) { "size" } }
+    }
     private fun trimTombstones() {
         if (tombstones.size <= MAX_TOMBSTONES) return
         val active = currentRevisions()
         val expired = tombstones.values.sortedWith(compareByDescending<Row> { it.logicalRevision in active }
             .thenByDescending { it.sequence }).drop(MAX_TOMBSTONES)
-        expired.forEach { tombstones.remove(it.id) }
+        expired.forEach { tombstones.remove(it.id); byFingerprint.remove(it.fingerprint) }
     }
-    private fun persistMeta() = write(META, cipher.seal(META, JSONObject().put("version", 1).put("epoch", epoch)
-        .put("sequence", sequence.toString()).put("revision", revision.toString())
+    private fun persistMeta(reservation: Long = reservedThrough) = write(META, cipher.seal(META, JSONObject().put("version", 1).put("epoch", epoch)
+        .put("sequence", reservation.toString()).put("issued", sequence.toString()).put("revision", revision.toString())
         .put("deleted", JSONArray(tombstones.values.map {
             JSONArray(listOf(it.id, it.sequence.toString(), it.fingerprint, it.logicalRevision, it.at))
         })).put("policies", JSONArray(policies.values.map { it.json() })).toString().toByteArray()))
-    private fun read(name: String, maximum: Int): JSONObject {
-        val file = File(directory, name); check(file.length() in 1..maximum.toLong()) { "corrupt" }
-        return JSONObject(String(cipher.open(name, file.readBytes()), Charsets.UTF_8))
+    private fun read(name: String, maximum: Int, length: Long = File(directory, name).length()): JSONObject {
+        check(length in 1..maximum.toLong()) { "corrupt" }
+        val bytes = ByteArray(length.toInt())
+        File(directory, name).inputStream().use { stream ->
+            java.io.DataInputStream(stream).readFully(bytes)
+            check(stream.read() == -1) { "corrupt" }
+        }
+        return JSONObject(String(cipher.open(name, bytes), Charsets.UTF_8))
     }
     private fun write(name: String, bytes: ByteArray) {
         healthy(); val temp = File(directory, "$name.tmp")
@@ -248,22 +295,27 @@ internal class NotificationRetentionStore(
         policies.clear(); policies.putAll(reopened.policies)
         rows.clear(); rows.putAll(reopened.rows)
         tombstones.clear(); tombstones.putAll(reopened.tombstones)
-        lengths.clear(); lengths.putAll(reopened.lengths)
-        sequence = reopened.sequence; revision = reopened.revision
+        lengths.clear(); lengths.putAll(reopened.lengths); liveBytes = reopened.liveBytes
+        bySequence.clear(); bySequence.putAll(reopened.bySequence)
+        byFingerprint.clear(); byFingerprint.putAll(reopened.byFingerprint)
+        summaryHashes.clear(); lastSummary = null
+        sequence = reopened.sequence; reservedThrough = reopened.reservedThrough; revision = reopened.revision
         failed = false
     }
     companion object {
         private const val META = "meta.enc"
+        private const val SEQUENCE_BATCH = 64L
+        private val EPOCH_FORMAT = Regex("[0-9a-f]{32}")
         private const val MAX_TOMBSTONES = 10_000
         private const val MAX_ROW_FILE = 256 * 1024
         const val MAX_PAYLOAD = 32 * 1024
         val MODES = setOf("both", "phoneOnly", "macOnly")
         val SUPPRESSION = setOf("pending", "suppressed", "alreadyAbsent", "notClearable", "stale", "failed")
-        fun sha(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        fun sha(value: String): String = V2Bytes.hex(MessageDigest.getInstance("SHA-256").digest(value.toByteArray()))
         fun uuid(value: String): String { require(UUID.fromString(value).toString() == value) { "invalid" }; return value }
-        fun decimal(value: String): Long { require(value.matches(Regex("0|[1-9][0-9]{0,18}"))) { "invalid" }; return value.toLongOrNull()?.takeIf { it >= 0 } ?: error("invalid") }
+        fun decimal(value: String): Long { require(value.length in 1..19 && (value.length == 1 || value[0] != '0') && value.all { it in '0'..'9' }) { "invalid" }; return value.toLongOrNull()?.takeIf { it >= 0 } ?: error("invalid") }
         fun packageName(value: String): String { require(value.toByteArray().size in 1..255 && (value == "android" || value.matches(Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")))) { "invalid" }; return value }
-        private fun hashValue(value: String): String { require(value.matches(Regex("[0-9a-f]{64}"))) { "invalid" }; return value }
+        private fun hashValue(value: String): String { require(value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }) { "invalid" }; return value }
         private fun increment(value: Long): Long { check(value < Long.MAX_VALUE) { "space" }; return value + 1 }
     }
 }

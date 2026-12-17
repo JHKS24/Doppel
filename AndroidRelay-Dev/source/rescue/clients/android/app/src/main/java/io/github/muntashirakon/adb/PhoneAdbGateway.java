@@ -6,11 +6,6 @@ import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-/**
- * ADB terminator INSIDE the encrypted paired-app relay, never a listening TCP server.
- * The desktop has no Android ADB credential: the phone's private TLS key remains on
- * the phone. A fresh Binder shell-identity proof precedes every gateway connection.
- */
 public final class PhoneAdbGateway implements Closeable {
     @FunctionalInterface public interface Owner { void own(Closeable operation) throws IOException; }
     @FunctionalInterface public interface Connector {
@@ -34,7 +29,6 @@ public final class PhoneAdbGateway implements Closeable {
         operation = value;
     }
 
-    /** The tunnel's bounded serial writer is the sole caller; no concurrent frame assembly. */
     public void accept(byte[] bytes) throws Exception {
         if (closed) throw new IOException("ADB gateway closed");
         frames.append(bytes, packet -> {
@@ -65,7 +59,6 @@ public final class PhoneAdbGateway implements Closeable {
         });
     }
 
-    /** Owned tunnel reader; close() unblocks both its handshake wait and TLS reads. */
     public void read() throws Exception {
         try {
             if (!ready.await(40, TimeUnit.SECONDS) || closed) throw new IOException("ADB gateway handshake incomplete");
@@ -81,7 +74,6 @@ public final class PhoneAdbGateway implements Closeable {
         }
     }
 
-    /** Cancellation closes raw transport only; no TLS cleanup under a gateway monitor. */
     @Override public void close() {
         Closeable current;
         synchronized (this) {

@@ -128,7 +128,7 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
     }
     fun noteUserAction(id: String) = scope.launch {
         try { components().backend.noteAction(id, System.currentTimeMillis()) }
-        catch (_:Exception) {  }
+        catch (_:Exception) { }
     }
     private suspend fun makeQuestion(): HelperQuestion {
         if (purpose.value !in HELPER_PURPOSES) throw HelperFailure(HelperError.INVALID)

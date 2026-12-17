@@ -18,18 +18,29 @@ class CompositedCaptureActivity : LocalizedActivity() {
         val settings = ProductSettings(this)
         val availability = availability(android.os.Build.VERSION.SDK_INT, settings.enabled("screen"),
             settings.connected, CompositedCaptureProvider.ready)
+        if (availability in setOf(Availability.ELIGIBLE, Availability.READY) &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            if (savedInstanceState == null) requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 92)
+            return
+        }
         if (availability != Availability.ELIGIBLE) {
             Toast.makeText(this, UiText.text(message(availability)), Toast.LENGTH_LONG).show()
             finish(); return
         }
-        if (savedInstanceState == null) {
-            try {
-                @Suppress("DEPRECATION")
-                startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 91)
-            } catch (_: Exception) {
-                Toast.makeText(this, UiText.text("화면 공유를 시작하지 못했어요. 앱을 다시 열어 승인해 주세요."), Toast.LENGTH_LONG).show()
-                finish()
-            }
+        if (savedInstanceState == null) requestProjection()
+    }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 92) return
+        if (CompositedCaptureProvider.ready) finish() else requestProjection()
+    }
+    private fun requestProjection() {
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 91)
+        } catch (_: Exception) {
+            Toast.makeText(this, UiText.text("화면 공유를 시작하지 못했어요. 앱을 다시 열어 승인해 주세요."), Toast.LENGTH_LONG).show()
+            finish()
         }
     }
     @Deprecated("Activity consent callback retained for the existing non-AndroidX activity stack")

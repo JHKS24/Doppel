@@ -1,5 +1,6 @@
 package local.androidrelay.companion.clipboard
 
+import local.androidrelay.companion.protocolv2.V2Bytes
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.util.AtomicFile
@@ -137,5 +138,5 @@ object ImageClipboardStore {
         check((exists() || mkdirs()) && isDirectory) { "clipboard_storage_failed" }
     }
     private fun validID(id: String) = runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
-    private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    private fun hash(bytes: ByteArray) = V2Bytes.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
 }

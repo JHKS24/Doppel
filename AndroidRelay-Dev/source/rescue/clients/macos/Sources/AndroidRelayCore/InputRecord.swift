@@ -1,6 +1,8 @@
 import Foundation
 
-public enum InputRecordPhase: String, Codable, Sendable { case down, move, up, cancel, scroll, key, keyDown, keyUp, text }
+public enum InputRecordPhase: String, Codable, Sendable {
+    case down, move, up, cancel, scroll, key, keyDown, keyUp, text
+}
 
 public enum InputRecordKeyboard {
     public enum SystemKey: String, CaseIterable, Sendable {

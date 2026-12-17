@@ -35,13 +35,17 @@ public struct VideoReceiveInterval: Sendable, Equatable {
     public let bufferMilliseconds: Double?
     public let decodeMilliseconds: Double?
 
-    public init(delay: Double?, emitted: Double?, decodeTime: Double?, decoded: Double?,
-                previousDelay: Double?, previousEmitted: Double?,
-                previousDecodeTime: Double?, previousDecoded: Double?) {
-        func average(_ total: Double?, _ count: Double?, _ previousTotal: Double?, _ previousCount: Double?) -> Double? {
+    public init(
+        delay: Double?, emitted: Double?, decodeTime: Double?, decoded: Double?,
+        previousDelay: Double?, previousEmitted: Double?,
+        previousDecodeTime: Double?, previousDecoded: Double?
+    ) {
+        func average(_ total: Double?, _ count: Double?, _ previousTotal: Double?, _ previousCount: Double?) -> Double?
+        {
             guard let total, let count, let previousTotal, let previousCount,
-                  total.isFinite, count.isFinite, previousTotal.isFinite, previousCount.isFinite,
-                  total >= previousTotal, count > previousCount else { return nil }
+                total.isFinite, count.isFinite, previousTotal.isFinite, previousCount.isFinite,
+                total >= previousTotal, count > previousCount
+            else { return nil }
             return 1_000 * (total - previousTotal) / (count - previousCount)
         }
         bufferMilliseconds = average(delay, emitted, previousDelay, previousEmitted)

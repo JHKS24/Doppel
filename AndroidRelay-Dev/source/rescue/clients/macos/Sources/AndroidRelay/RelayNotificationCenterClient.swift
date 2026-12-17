@@ -21,7 +21,9 @@ extension RelayNotificationCenterClient {
 
 @MainActor final class SystemRelayNotificationCenter: RelayNotificationCenterClient {
     private let center = UNUserNotificationCenter.current()
-    func authorizationStatus() async -> UNAuthorizationStatus { await center.notificationSettings().authorizationStatus }
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        await center.notificationSettings().authorizationStatus
+    }
     func alertsEnabled() async -> Bool { await center.notificationSettings().alertSetting == .enabled }
     func requestAuthorization() async -> Bool {
         (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) == true
@@ -37,6 +39,8 @@ extension RelayNotificationCenterClient {
     }
     func removeAllPendingNotificationRequests() { center.removeAllPendingNotificationRequests() }
     func removeAllDeliveredNotifications() { center.removeAllDeliveredNotifications() }
-    func setNotificationCategories(_ categories: Set<UNNotificationCategory>) { center.setNotificationCategories(categories) }
+    func setNotificationCategories(_ categories: Set<UNNotificationCategory>) {
+        center.setNotificationCategories(categories)
+    }
     func setDelegate(_ delegate: any UNUserNotificationCenterDelegate) { center.delegate = delegate }
 }

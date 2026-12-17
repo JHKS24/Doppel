@@ -12,7 +12,9 @@ public struct BulkFeatureResult: Equatable, Sendable {
     public let title: String
     public let outcome: BulkFeatureOutcome
     public init(featureID: String, title: String, outcome: BulkFeatureOutcome) {
-        self.featureID = featureID; self.title = title; self.outcome = outcome
+        self.featureID = featureID
+        self.title = title
+        self.outcome = outcome
     }
 }
 
@@ -35,11 +37,14 @@ public struct BulkEnableSummary: Equatable, Sendable {
 }
 
 @MainActor public enum BulkFeatureEnabler {
-    public static func run(_ features: [any BulkEnableFeature], authorized: () -> Bool = { true }) async -> BulkEnableSummary {
+    public static func run(_ features: [any BulkEnableFeature], authorized: () -> Bool = { true }) async
+        -> BulkEnableSummary
+    {
         var results: [BulkFeatureResult] = []
         for feature in features {
             guard authorized(), !Task.isCancelled else { break }
-            results.append(BulkFeatureResult(featureID: feature.id, title: feature.title, outcome: await feature.enable()))
+            results.append(
+                BulkFeatureResult(featureID: feature.id, title: feature.title, outcome: await feature.enable()))
         }
         return BulkEnableSummary(results: results)
     }

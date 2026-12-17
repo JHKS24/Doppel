@@ -38,12 +38,12 @@ struct sc_input_manager {
     bool vfinger_invert_y;
 
     uint8_t mouse_buttons_state; // OR of enum sc_mouse_button values
-    uint8_t mouse_buttons_down; // includes rejected presses until their release
+    uint8_t mouse_buttons_down;
     bool device_keys_down[SDL_SCANCODE_COUNT];
     bool command_keys_down[SDL_SCANCODE_COUNT];
-    enum sc_mouse_binding mouse_press_bindings[5]; // binding chosen on DOWN
+    enum sc_mouse_binding mouse_press_bindings[5];
     struct {
-        SDL_TouchFingerEvent event; // type == 0 denotes an empty contact slot
+        SDL_TouchFingerEvent event;
         bool accepted;
     } touch_contacts[16];
 

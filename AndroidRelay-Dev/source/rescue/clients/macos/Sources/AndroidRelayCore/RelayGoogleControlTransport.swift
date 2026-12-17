@@ -11,9 +11,10 @@ public enum RelayGoogleControlContract {
     }
 
     public static func validToken(_ value: String) -> Bool {
-        value.utf8.count == 64 && value.utf8.allSatisfy {
-            (48...57).contains($0) || (97...102).contains($0)
-        }
+        value.utf8.count == 64
+            && value.utf8.allSatisfy {
+                (48...57).contains($0) || (97...102).contains($0)
+            }
     }
 
     public static func permits(_ kind: RelayMessageKind) -> Bool {
@@ -40,8 +41,7 @@ public struct RelayGoogleControlTransport: Sendable {
     }
 
     public var isValid: Bool {
-        RelayGoogleControlContract.validGeneration(generation) &&
-            RelayGoogleControlContract.validToken(token)
+        RelayGoogleControlContract.validGeneration(generation) && RelayGoogleControlContract.validToken(token)
     }
 
     public func send(_ frame: Data) async -> Bool {

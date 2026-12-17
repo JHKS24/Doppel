@@ -9,10 +9,10 @@ public struct ProductTransferProgress: Equatable, Sendable {
     public private(set) var offset: Int64
 
     public init(uploadID: String, totalBytes: Int64, offer: ProductReceipt) throws {
-        guard totalBytes >= 0, totalBytes <= TransferContract.maximumFileBytes else { throw ProductTransferProgressError.invalidFileSize }
+        guard totalBytes >= 0 else { throw ProductTransferProgressError.invalidFileSize }
         guard offer.id == uploadID,
-              Self.isBounded(offer.offset, totalBytes: totalBytes),
-              Self.isProgressState(offer.state, offset: offer.offset, totalBytes: totalBytes)
+            Self.isBounded(offer.offset, totalBytes: totalBytes),
+            Self.isProgressState(offer.state, offset: offer.offset, totalBytes: totalBytes)
         else { throw ProductTransferProgressError.invalidReceipt }
         transferID = uploadID
         self.totalBytes = totalBytes
@@ -20,7 +20,7 @@ public struct ProductTransferProgress: Equatable, Sendable {
     }
 
     public init(downloadID: String, totalBytes: Int64) throws {
-        guard totalBytes >= 0, totalBytes <= TransferContract.maximumFileBytes else { throw ProductTransferProgressError.invalidFileSize }
+        guard totalBytes >= 0 else { throw ProductTransferProgressError.invalidFileSize }
         transferID = downloadID
         self.totalBytes = totalBytes
         offset = 0
@@ -34,7 +34,7 @@ public struct ProductTransferProgress: Equatable, Sendable {
 
     public func validatedFileOffset() throws -> UInt64 {
         guard Self.isBounded(offset, totalBytes: totalBytes),
-              let value = UInt64(exactly: offset)
+            let value = UInt64(exactly: offset)
         else { throw ProductTransferProgressError.invalidReceipt }
         return value
     }
@@ -44,16 +44,16 @@ public struct ProductTransferProgress: Equatable, Sendable {
         sentByteCount: Int
     ) throws {
         guard let sent = Int64(exactly: sentByteCount),
-              sent > 0,
-              sentByteCount <= Self.maximumChunkBytes,
-              sent <= remainingBytes
+            sent > 0,
+            sentByteCount <= Self.maximumChunkBytes,
+            sent <= remainingBytes
         else { throw ProductTransferProgressError.invalidChunk }
         let (expected, overflow) = offset.addingReportingOverflow(sent)
         guard !overflow,
-              receipt.id == transferID,
-              Self.isBounded(receipt.offset, totalBytes: totalBytes),
-              receipt.offset == expected,
-              Self.isProgressState(
+            receipt.id == transferID,
+            Self.isBounded(receipt.offset, totalBytes: totalBytes),
+            receipt.offset == expected,
+            Self.isProgressState(
                 receipt.state, offset: receipt.offset, totalBytes: totalBytes)
         else { throw ProductTransferProgressError.invalidReceipt }
         offset = receipt.offset
@@ -64,11 +64,11 @@ public struct ProductTransferProgress: Equatable, Sendable {
         requestedByteCount: Int
     ) throws {
         guard let requested = Int64(exactly: requestedByteCount),
-              requested > 0,
-              requestedByteCount <= Self.maximumChunkBytes,
-              requested <= remainingBytes,
-              chunk.offset == offset,
-              !chunk.data.isEmpty
+            requested > 0,
+            requestedByteCount <= Self.maximumChunkBytes,
+            requested <= remainingBytes,
+            chunk.offset == offset,
+            !chunk.data.isEmpty
         else { throw ProductTransferProgressError.invalidChunk }
         let actual = Int64(chunk.data.count)
         guard actual <= requested, actual <= remainingBytes else {
@@ -90,15 +90,15 @@ public struct ProductTransferProgress: Equatable, Sendable {
     public func validateFinishedReceipt(_ receipt: ProductReceipt) throws {
         guard isComplete else { throw ProductTransferProgressError.incompleteTransfer }
         guard receipt.id == transferID,
-              receipt.offset == totalBytes,
-              receipt.state == "complete"
+            receipt.offset == totalBytes,
+            receipt.state == "complete"
         else { throw ProductTransferProgressError.invalidReceipt }
     }
 
     public func validateAcknowledgement(_ receipt: ProductReceipt) throws {
         guard receipt.id == transferID,
-              receipt.offset == 0,
-              receipt.state == "complete"
+            receipt.offset == 0,
+            receipt.state == "complete"
         else { throw ProductTransferProgressError.invalidReceipt }
     }
 

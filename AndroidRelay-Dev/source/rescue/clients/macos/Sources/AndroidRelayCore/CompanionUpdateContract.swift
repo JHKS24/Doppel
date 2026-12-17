@@ -79,8 +79,9 @@ public enum CompanionUpdateContract {
         for line in output.split(whereSeparator: \.isNewline) {
             let tokens = line.split(whereSeparator: \.isWhitespace)
             guard tokens.count == 2, tokens[0] == "package:" + packageName,
-                  tokens[1].hasPrefix("versionCode:"),
-                  let value = Int64(tokens[1].dropFirst("versionCode:".count)), value > 0 else { continue }
+                tokens[1].hasPrefix("versionCode:"),
+                let value = Int64(tokens[1].dropFirst("versionCode:".count)), value > 0
+            else { continue }
             if let found, found != value { return nil }
             found = value
         }
@@ -137,10 +138,12 @@ public struct CompanionUpdateManifest: Codable, Equatable, Sendable {
     public let edition: String
     public let apkFileName: String
 
-    public init(format: String = CompanionUpdateContract.manifestFormat,
-                packageName: String = CompanionUpdateContract.packageName,
-                versionCode: Int64, versionName: String, sha256: String, byteCount: Int64,
-                edition: String, apkFileName: String = CompanionUpdateContract.apkFileName) {
+    public init(
+        format: String = CompanionUpdateContract.manifestFormat,
+        packageName: String = CompanionUpdateContract.packageName,
+        versionCode: Int64, versionName: String, sha256: String, byteCount: Int64,
+        edition: String, apkFileName: String = CompanionUpdateContract.apkFileName
+    ) {
         self.format = format
         self.packageName = packageName
         self.versionCode = versionCode
@@ -153,12 +156,12 @@ public struct CompanionUpdateManifest: Codable, Equatable, Sendable {
 
     public func validate(recordedInstall: Bool = false) throws {
         guard format == CompanionUpdateContract.manifestFormat,
-              (1...CompanionUpdateContract.maximumVersionCode).contains(versionCode),
-              Self.isToken(versionName, extra: "._+-", maximum: 64),
-              sha256.count == 64, TransferContract.isValidSHA256(sha256), sha256 == sha256.lowercased(),
-              (1...CompanionUpdateContract.maximumAPKBytes).contains(byteCount),
-              Self.isToken(edition, extra: "-", maximum: 32), edition == edition.lowercased(),
-              (apkFileName == CompanionUpdateContract.apkFileName
+            (1...CompanionUpdateContract.maximumVersionCode).contains(versionCode),
+            Self.isToken(versionName, extra: "._+-", maximum: 64),
+            sha256.count == 64, TransferContract.isValidSHA256(sha256), sha256 == sha256.lowercased(),
+            (1...CompanionUpdateContract.maximumAPKBytes).contains(byteCount),
+            Self.isToken(edition, extra: "-", maximum: 32), edition == edition.lowercased(),
+            (apkFileName == CompanionUpdateContract.apkFileName
                 || (recordedInstall && apkFileName == "AndroidRelayCompanion.apk"))
         else { throw CompanionUpdateError.manifestInvalid }
         guard packageName == CompanionUpdateContract.packageName else {
@@ -185,8 +188,9 @@ public struct CompanionUpdateArtifact: Equatable, Sendable {
             throw CompanionUpdateError.manifestInvalid
         }
         let manifest: CompanionUpdateManifest
-        do { manifest = try JSONDecoder().decode(CompanionUpdateManifest.self, from: Data(contentsOf: url)) }
-        catch { throw CompanionUpdateError.manifestInvalid }
+        do { manifest = try JSONDecoder().decode(CompanionUpdateManifest.self, from: Data(contentsOf: url)) } catch {
+            throw CompanionUpdateError.manifestInvalid
+        }
         try manifest.validate()
         return manifest
     }
@@ -207,8 +211,9 @@ public struct CompanionUpdateArtifact: Equatable, Sendable {
 
     private static func regularFileSize(_ url: URL) throws -> Int64 {
         let values: URLResourceValues
-        do { values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]) }
-        catch { throw CompanionUpdateError.artifactMissing }
+        do { values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]) } catch {
+            throw CompanionUpdateError.artifactMissing
+        }
         guard values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize else {
             throw CompanionUpdateError.artifactMissing
         }
@@ -260,7 +265,7 @@ public enum CompanionUpdateError: LocalizedError, Equatable, Sendable {
         case .installRejected(let code):
             switch code {
             case "INSTALL_FAILED_UPDATE_INCOMPATIBLE", "INSTALL_PARSE_FAILED_INCONSISTENT_CERTIFICATES",
-                 "INSTALL_FAILED_SHARED_USER_INCOMPATIBLE":
+                "INSTALL_FAILED_SHARED_USER_INCOMPATIBLE":
                 L10n.render("설치된 폰 앱과 서명이 달라 업데이트할 수 없어요. 데이터를 지우는 재설치는 하지 않았어요.")
             case "INSTALL_FAILED_VERSION_DOWNGRADE":
                 L10n.render("폰 앱이 더 새로운 버전이라 설치하지 않았어요.")

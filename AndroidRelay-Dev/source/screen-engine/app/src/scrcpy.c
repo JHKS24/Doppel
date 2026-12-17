@@ -123,7 +123,6 @@ event_loop(struct scrcpy *s, bool has_screen, bool keyboard_uhid) {
     bool relay_recovering = false;
     SDL_Event event;
     while (SDL_WaitEvent(&event)) {
-        // Backend input fence runs before toolbar/shortcut handling as well.
         if (has_screen && s->screen.im.controller &&
             ((event.type>=SDL_EVENT_KEY_DOWN && event.type<=SDL_EVENT_TEXT_INPUT)
             || (event.type>=SDL_EVENT_MOUSE_MOTION && event.type<=SDL_EVENT_MOUSE_WHEEL)
@@ -205,9 +204,6 @@ event_loop(struct scrcpy *s, bool has_screen, bool keyboard_uhid) {
                 LOGD("User requested to quit");
                 return SCRCPY_EXIT_SUCCESS;
             default:
-                // A held recovery window keeps its last rendered frame. Discard
-                // phone input and new stream frames, but still process Cocoa
-                // window events and the parent's explicit SHOW/UI commands.
                 if (relay_recovering && !sc_relay_terminal(&event) && ((event.type >= SDL_EVENT_KEY_DOWN && event.type <= SDL_EVENT_DROP_COMPLETE)
                         || event.type == SC_EVENT_NEW_FRAME)) break;
                 if (has_screen) {
@@ -349,8 +345,6 @@ sc_timeout_on_timeout(struct sc_timeout *timeout, void *userdata) {
 // Generate a scrcpy id to differentiate multiple running scrcpy instances
 static uint32_t
 scrcpy_generate_scid(void) {
-    // Android Relay pins the private socket identity before ADB bootstrap so
-    // media/control can use its authenticated raw-stream proxy.
     const char *relay_scid = getenv("ANDROID_RELAY_SCID");
     if (relay_scid && strlen(relay_scid) == 8) {
         char *end;
@@ -411,6 +405,9 @@ scrcpy(struct scrcpy_options *options) {
 #endif
     struct scrcpy *s = &scrcpy;
 
+#ifdef __APPLE__
+    SDL_SetHint(SDL_HINT_MAC_SCROLL_MOMENTUM, "1");
+#endif
     // Minimal SDL initialization
     if (!SDL_Init(SDL_INIT_EVENTS)) {
         LOGE("Could not initialize SDL: %s", SDL_GetError());
@@ -989,8 +986,6 @@ aoa_complete:
     }
 
 #ifdef __APPLE__
-    // Automatic replay refuses any input since window open; toolbar/menu input
-    // never reaches SDL, so the monitor runs for the whole window.
     if (controller_initialized && options->window && !sc_relay_unlock_input_start(&s->controller))
         sc_controller_unlock_unavailable(&s->controller);
 #endif

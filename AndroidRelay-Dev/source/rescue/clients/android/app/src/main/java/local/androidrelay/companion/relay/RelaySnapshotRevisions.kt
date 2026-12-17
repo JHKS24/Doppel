@@ -10,8 +10,8 @@ internal class RelaySnapshotRevisions(private val epoch: String = UUID.randomUUI
     private val attempted = mutableMapOf<String, String>()
     private val failedAt = mutableMapOf<String, Long>()
     private val observed = mutableMapOf<String, String>()
-    fun token(revision: String): String = epoch + ":" + MessageDigest.getInstance("SHA-256")
-        .digest(revision.toByteArray(Charsets.UTF_8)).take(12).joinToString("") { "%02x".format(it) }
+    fun token(revision: String): String = epoch + ":" + V2Bytes.hex(
+        MessageDigest.getInstance("SHA-256").digest(revision.toByteArray(Charsets.UTF_8)).copyOf(12))
     fun requires(kind: String, revision: String, force: Boolean, acknowledged: Map<String, String>?): Boolean {
         val token = token(revision)
         if (observed.put(kind, token)?.let { it != token } == true) forget(kind)

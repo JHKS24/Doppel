@@ -12,14 +12,20 @@ struct ScreenEngineReadiness {
         while let newline = pending.firstIndex(of: 10) {
             let line = String(decoding: pending[..<newline], as: UTF8.self)
             pending.removeSubrange(...newline)
-            if discardingLine { discardingLine = false; continue }
+            if discardingLine {
+                discardingLine = false
+                continue
+            }
             if line == marker {
                 presented = true
                 pending.removeAll()
                 return true
             }
         }
-        if pending.count > 65_536 { pending.removeAll(); discardingLine = true }
+        if pending.count > 65_536 {
+            pending.removeAll()
+            discardingLine = true
+        }
         return false
     }
 }

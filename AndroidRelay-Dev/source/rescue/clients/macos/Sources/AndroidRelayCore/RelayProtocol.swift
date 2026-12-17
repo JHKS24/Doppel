@@ -95,20 +95,17 @@ public struct RelayEnvelope: Codable, Equatable, Sendable {
     }
 
     public var isValid: Bool {
-        version == Self.currentVersion &&
-            Self.validWireID(id) &&
-            sentAtEpochMilliseconds >= 0 &&
-            (replyTo == nil || Self.validWireID(replyTo ?? "")) &&
-            payload.base64EncodedString().count <= Self.maximumPayloadBase64Characters
+        version == Self.currentVersion && Self.validWireID(id) && sentAtEpochMilliseconds >= 0
+            && (replyTo == nil || Self.validWireID(replyTo ?? ""))
+            && payload.base64EncodedString().count <= Self.maximumPayloadBase64Characters
     }
 
     private static func validWireID(_ value: String) -> Bool {
         guard (1...128).contains(value.count) else { return false }
         return value.unicodeScalars.allSatisfy { scalar in
             let isASCIIAlphaNumeric =
-                (65...90).contains(scalar.value) ||
-                (97...122).contains(scalar.value) ||
-                (48...57).contains(scalar.value)
+                (65...90).contains(scalar.value) || (97...122).contains(scalar.value)
+                || (48...57).contains(scalar.value)
             return isASCIIAlphaNumeric || scalar == "." || scalar == "_" || scalar == "-"
         }
     }
@@ -142,7 +139,8 @@ public struct RelayHello: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case deviceID, deviceName, platform, publicKeyFingerprint, capabilities, tunnelFormat, screenStreamFormat, screenMediaFormat, peerTransport, peerHandshakeFormat, macControlSession
+        case deviceID, deviceName, platform, publicKeyFingerprint, capabilities, tunnelFormat, screenStreamFormat,
+            screenMediaFormat, peerTransport, peerHandshakeFormat, macControlSession
     }
 
     public init(from decoder: Decoder) throws {
@@ -326,19 +324,20 @@ public struct GoogleScreenMediaSignal: Codable, Equatable, Sendable {
 
     public var isValid: Bool {
         guard format == Self.formatName,
-              captureProgressVersion == nil || captureProgressVersion == 2,
-              session.range(of: "^[0-9a-f-]{36}$", options: .regularExpression) != nil else { return false }
+            captureProgressVersion == nil || captureProgressVersion == 2,
+            session.range(of: "^[0-9a-f-]{36}$", options: .regularExpression) != nil
+        else { return false }
         switch type {
         case .offer:
-            return token?.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil &&
-                (320...2_560).contains(maxSize ?? 0) && (5...60).contains(fps ?? 0) &&
-                (100_000...30_000_000).contains(bitrate ?? 0) && validCodec && validSDP
+            return token?.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
+                && (320...2_560).contains(maxSize ?? 0) && (5...60).contains(fps ?? 0)
+                && (100_000...30_000_000).contains(bitrate ?? 0) && validCodec && validSDP
         case .answer:
-            return validCodec && validSDP && (stats == nil || validStats) &&
-                (64...8_192).contains(physicalWidth ?? 0) && (64...8_192).contains(physicalHeight ?? 0)
+            return validCodec && validSDP && (stats == nil || validStats) && (64...8_192).contains(physicalWidth ?? 0)
+                && (64...8_192).contains(physicalHeight ?? 0)
         case .candidate:
-            return candidate.map { !$0.isEmpty && $0.utf8.count <= 4_096 } == true &&
-                (mid?.utf8.count ?? 0) <= 64 && (0...8).contains(mline ?? -1)
+            return candidate.map { !$0.isEmpty && $0.utf8.count <= 4_096 } == true && (mid?.utf8.count ?? 0) <= 64
+                && (0...8).contains(mline ?? -1)
         case .stop, .refresh:
             return true
         case .stats:
@@ -353,27 +352,31 @@ public struct GoogleScreenMediaSignal: Codable, Equatable, Sendable {
 
     private var validCodec: Bool {
         guard let codec, codec.utf8.count <= 16 else { return false }
-        return codec.caseInsensitiveCompare("h264") == .orderedSame ||
-            codec.caseInsensitiveCompare("h265") == .orderedSame
+        return codec.caseInsensitiveCompare("h264") == .orderedSame
+            || codec.caseInsensitiveCompare("h265") == .orderedSame
     }
 
     private var validSDP: Bool { sdp.map { !$0.isEmpty && $0.utf8.count <= 65_536 } == true }
 
     private var validStats: Bool {
         guard let stats else { return false }
-        let values = [stats.captureGeneration, stats.generationFrames, stats.realFramesCaptured, stats.lastRealFrameAgeMilliseconds,
-                      stats.framesCaptured, stats.lastCaptureAgeMilliseconds, stats.controlFramesReceived, stats.framesEncoded, stats.framesSent, stats.packetsSent, stats.bytesSent,
-                      stats.targetBitrate, stats.totalEncodeTime, stats.totalPacketSendDelay,
-                      stats.retransmittedPacketsSent, stats.qpSum, stats.frameWidth,
-                      stats.frameHeight, stats.framesPerSecond, stats.requestedMaxSize,
-                      stats.adaptedMaxSize, stats.requestedMaxFPS, stats.adaptedMaxFPS,
-                      stats.intervalSendQueueMilliseconds].compactMap { $0 }
-        return values.allSatisfy { $0.isFinite && $0 >= 0 } &&
-            (stats.displayState == nil || ["on", "off", "doze", "doze_suspend", "unknown"].contains(stats.displayState!)) &&
-            (stats.captureState == nil || ["capturing", "capture_stalled"].contains(stats.captureState!)) &&
-            (stats.pacingProfile?.utf8.count ?? 0) <= 64 &&
-            (stats.encoderImplementation?.utf8.count ?? 0) <= 128 &&
-            (stats.qualityLimitationReason?.utf8.count ?? 0) <= 64
+        let values = [
+            stats.captureGeneration, stats.generationFrames, stats.realFramesCaptured,
+            stats.lastRealFrameAgeMilliseconds,
+            stats.framesCaptured, stats.lastCaptureAgeMilliseconds, stats.controlFramesReceived, stats.framesEncoded,
+            stats.framesSent, stats.packetsSent, stats.bytesSent,
+            stats.targetBitrate, stats.totalEncodeTime, stats.totalPacketSendDelay,
+            stats.retransmittedPacketsSent, stats.qpSum, stats.frameWidth,
+            stats.frameHeight, stats.framesPerSecond, stats.requestedMaxSize,
+            stats.adaptedMaxSize, stats.requestedMaxFPS, stats.adaptedMaxFPS,
+            stats.intervalSendQueueMilliseconds,
+        ].compactMap { $0 }
+        return values.allSatisfy { $0.isFinite && $0 >= 0 }
+            && (stats.displayState == nil
+                || ["on", "off", "doze", "doze_suspend", "unknown"].contains(stats.displayState!))
+            && (stats.captureState == nil || ["capturing", "capture_stalled"].contains(stats.captureState!))
+            && (stats.pacingProfile?.utf8.count ?? 0) <= 64 && (stats.encoderImplementation?.utf8.count ?? 0) <= 128
+            && (stats.qualityLimitationReason?.utf8.count ?? 0) <= 64
     }
 }
 
@@ -440,8 +443,8 @@ public struct RelayTunnelOpenPayload: Codable, Equatable, Sendable {
     private static func validID(_ value: String) -> Bool {
         guard (1...64).contains(value.count) else { return false }
         return value.unicodeScalars.allSatisfy { scalar in
-            (48...57).contains(scalar.value) || (65...90).contains(scalar.value) ||
-                (97...122).contains(scalar.value) || scalar == "-" || scalar == "_"
+            (48...57).contains(scalar.value) || (65...90).contains(scalar.value) || (97...122).contains(scalar.value)
+                || scalar == "-" || scalar == "_"
         }
     }
 }
@@ -459,8 +462,8 @@ public struct RelayTunnelDataPayload: Codable, Equatable, Sendable {
     }
 
     public var isValid: Bool {
-        RelayTunnelOpenPayload(tunnelID: tunnelID, port: 1).isValid &&
-            !data.isEmpty && data.count <= Self.maximumChunkBytes
+        RelayTunnelOpenPayload(tunnelID: tunnelID, port: 1).isValid && !data.isEmpty
+            && data.count <= Self.maximumChunkBytes
     }
 }
 

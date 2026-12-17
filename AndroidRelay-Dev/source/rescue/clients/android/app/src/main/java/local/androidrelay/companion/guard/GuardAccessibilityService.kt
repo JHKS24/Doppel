@@ -34,9 +34,15 @@ class GuardAccessibilityService : AccessibilityService() {
     private val touchGuidance = GuardTouchGuidance()
     private val callState = GuardCallState(
         { checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED },
-        { getSystemService(android.telecom.TelecomManager::class.java).isInCall },
+        ::isInCall,
         { if (GuardRuntime.service === this) GuardRuntime.release(it) }, android.os.SystemClock::elapsedRealtime)
     @Volatile private var filterEnabled = false
+    private fun isInCall(): Boolean {
+        if (checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("READ_PHONE_STATE")
+        }
+        return getSystemService(android.telecom.TelecomManager::class.java).isInCall
+    }
     private var installed = false
     private var watchdogEnabled = false
     private var watchdogEpoch = 0L

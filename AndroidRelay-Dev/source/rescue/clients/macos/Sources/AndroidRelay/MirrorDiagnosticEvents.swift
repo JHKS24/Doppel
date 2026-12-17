@@ -32,16 +32,23 @@ struct MirrorDiagnosticParser {
                 if !discarding {
                     if line == Data("ANDROID_RELAY_FIRST_FRAME_V1".utf8) { events.append(.firstFrame) }
                     if line == Data("ANDROID_RELAY_WINDOW_CLOSED_V1".utf8) { events.append(.windowClosed) }
-                    if line == Data("ANDROID_RELAY_DECODER_V1 videotoolbox".utf8) { events.append(.videoToolboxSelected) }
+                    if line == Data("ANDROID_RELAY_DECODER_V1 videotoolbox".utf8) {
+                        events.append(.videoToolboxSelected)
+                    }
                     if line == Data("ANDROID_RELAY_DECODER_V1 software".utf8) { events.append(.softwareSelected) }
                     if presentationTrace || zeroCopy, let receipt = benchReceipt(line) {
                         benchReceipts.append(receipt + " monotonicSeconds=\(ProcessInfo.processInfo.systemUptime)")
                     }
                 }
-                line.removeAll(keepingCapacity: true); discarding = false
+                line.removeAll(keepingCapacity: true)
+                discarding = false
             } else if !discarding {
-                if line.count < 256 { line.append(byte) }
-                else { line.removeAll(keepingCapacity: true); discarding = true }
+                if line.count < 256 {
+                    line.append(byte)
+                } else {
+                    line.removeAll(keepingCapacity: true)
+                    discarding = true
+                }
             }
         }
         return events
@@ -61,7 +68,8 @@ struct MirrorDiagnosticParser {
         for (field, key) in zip(fields.dropFirst(), ["presentSubmitted", "presentConfirmed", "presentUnconfirmed"]) {
             let parts = field.split(separator: "=", omittingEmptySubsequences: false)
             guard parts.count == 2, parts[0] == key, !parts[1].isEmpty,
-                  parts[1].utf8.allSatisfy({ (48...57).contains($0) }), UInt64(parts[1]) != nil else { return nil }
+                parts[1].utf8.allSatisfy({ (48...57).contains($0) }), UInt64(parts[1]) != nil
+            else { return nil }
         }
         return value
     }

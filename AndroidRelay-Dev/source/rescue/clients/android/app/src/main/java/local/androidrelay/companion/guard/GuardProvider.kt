@@ -111,7 +111,11 @@ class GuardProvider : ContentProvider() {
                     when(action) {
                         "prepare" -> {
                             preparing = true
-                            GuardRuntime.prepare(requireNotNull(context))
+                            val reply = requireNotNull(context).contentResolver.call(
+                                Uri.parse("content://${local.androidrelay.companion.RelayIdentity.bridgeAuthority}"),
+                                "prepare_guard", null, null) ?: error("unavailable")
+                            reply.getString("error")?.let { throw GuardProviderRefusal(it) }
+                            JSONObject(requireNotNull(reply.getString("response")))
                         }
                         "status" -> GuardRuntime.status(requireNotNull(context))
                         "recheck", "rechecked" -> GuardRuntime.continuityProbe(requireNotNull(context),
@@ -120,7 +124,7 @@ class GuardProvider : ContentProvider() {
                         else -> error("unsupported")
                     }.put("ok", true)
                 } catch (error: Exception) {
-                    val reason = safeError(error)
+                    val reason = reason(error) ?: safeError(error)
                     if (preparing && reason == "overlay_unavailable") {
                         val app = requireNotNull(context)
                         app.sendBroadcast(Intent(app, PhysicalGuardCommandReceiver::class.java)
@@ -132,7 +136,7 @@ class GuardProvider : ContentProvider() {
                 }
             try { ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
                 output.write(value.toString().toByteArray(Charsets.UTF_8))
-            } } catch (_: Exception) {  }
+            } } catch (_: Exception) { }
             finally { slots.release() }
         }
         return pipe[0]

@@ -16,12 +16,21 @@ import Foundation
     private var closed = false
     private let renewAfter: TimeInterval = 110
 
-    init(lease: PhoneMediaLease, openedAt: TimeInterval, authorized: @escaping @MainActor () -> Bool,
-         now: @escaping @MainActor () -> TimeInterval, reopen: @escaping @MainActor (String) async throws -> PhoneMediaLease,
-         read: @escaping @MainActor (PhoneMediaLease, Int64, Int) async throws -> Data, release: @escaping @MainActor (String) -> Void) {
-        original = lease; current = lease; lastActivity = openedAt
-        self.authorized = authorized; self.now = now; self.reopen = reopen
-        readRange = read; self.release = release
+    init(
+        lease: PhoneMediaLease, openedAt: TimeInterval, authorized: @escaping @MainActor () -> Bool,
+        now: @escaping @MainActor () -> TimeInterval,
+        reopen: @escaping @MainActor (String) async throws -> PhoneMediaLease,
+        read: @escaping @MainActor (PhoneMediaLease, Int64, Int) async throws -> Data,
+        release: @escaping @MainActor (String) -> Void
+    ) {
+        original = lease
+        current = lease
+        lastActivity = openedAt
+        self.authorized = authorized
+        self.now = now
+        self.reopen = reopen
+        readRange = read
+        self.release = release
     }
 
     private func checkCurrent() throws {
@@ -31,8 +40,7 @@ import Foundation
     }
 
     func read(offset: Int64, count: Int) async throws -> Data {
-        do { return try await readOnce(offset: offset, count: count) }
-        catch {
+        do { return try await readOnce(offset: offset, count: count) } catch {
             guard Self.retryable(error) else { throw error }
             try checkCurrent()
             return try await readOnce(offset: offset, count: count)
@@ -42,7 +50,7 @@ import Foundation
     private static func retryable(_ error: any Error) -> Bool {
         switch error {
         case PhoneMediaError.busy, GatewayError.timedOut, GatewayError.rejected(.busy),
-             ProductError.remote("busy"), ProductError.remote("timeout"), CommandRunnerError.timeout:
+            ProductError.remote("busy"), ProductError.remote("timeout"), CommandRunnerError.timeout:
             return true
         default: return false
         }
@@ -54,8 +62,10 @@ import Foundation
             try checkCurrent()
             lease = try await readyLease()
             try checkCurrent()
+        } catch {
+            if !(error is CancellationError), !Self.retryable(error) { close() }
+            throw error
         }
-        catch { if !(error is CancellationError), !Self.retryable(error) { close() }; throw error }
         let started = now()
         readers[lease.leaseID, default: 0] += 1
         defer {
@@ -89,11 +99,12 @@ import Foundation
                 try checkCurrent()
                 try next.validate()
                 guard next.leaseID == id, next.revision == original.revision,
-                      next.size == original.size, next.mime == original.mime else { throw PhoneMediaError.sourceChanged }
+                    next.size == original.size, next.mime == original.mime
+                else { throw PhoneMediaError.sourceChanged }
                 let old = current
-                current = next; lastActivity = started
-                if readers[old.leaseID] == nil { release(old.leaseID) }
-                else { retired.insert(old.leaseID) }
+                current = next
+                lastActivity = started
+                if readers[old.leaseID] == nil { release(old.leaseID) } else { retired.insert(old.leaseID) }
                 return next
             } catch {
                 release(id)
@@ -106,9 +117,11 @@ import Foundation
     }
 
     func close() {
-        guard !closed else { return }; closed = true
+        guard !closed else { return }
+        closed = true
         renewal?.task.cancel()
-        var ids = retired.union(readers.keys); ids.insert(current.leaseID)
+        var ids = retired.union(readers.keys)
+        ids.insert(current.leaseID)
         if let renewal { ids.insert(renewal.id) }
         retired.removeAll()
         ids.forEach(release)

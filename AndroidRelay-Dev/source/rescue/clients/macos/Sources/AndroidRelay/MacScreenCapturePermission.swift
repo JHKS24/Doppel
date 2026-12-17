@@ -15,11 +15,16 @@ import CoreGraphics
     private let request: () -> Bool
     private var activation: AnyCancellable?
 
-    init(preflight: @escaping () -> Bool = { MacScreenCapturePermission.permitted },
-         request: @escaping () -> Bool = { MacScreenCapturePermission.requestFromLocalUserAction() },
-         accessibilityPreflight: @escaping () -> Bool = { MacPermissionRequestOSAdapter.currentGrant(.macAccessibility) == true },
-         notifications: NotificationCenter = .default) {
-        self.preflight = preflight; self.request = request
+    init(
+        preflight: @escaping () -> Bool = { MacScreenCapturePermission.permitted },
+        request: @escaping () -> Bool = { MacScreenCapturePermission.requestFromLocalUserAction() },
+        accessibilityPreflight: @escaping () -> Bool = {
+            MacPermissionRequestOSAdapter.currentGrant(.macAccessibility) == true
+        },
+        notifications: NotificationCenter = .default
+    ) {
+        self.preflight = preflight
+        self.request = request
         self.accessibilityPreflight = accessibilityPreflight
         permitted = preflight()
         accessibilityPermitted = accessibilityPreflight()
@@ -28,7 +33,10 @@ import CoreGraphics
         }
     }
 
-    func refresh() { permitted = preflight(); accessibilityPermitted = accessibilityPreflight() }
+    func refresh() {
+        permitted = preflight()
+        accessibilityPermitted = accessibilityPreflight()
+    }
     func requestFromLocalUserAction() {
         _ = request()
         refresh()

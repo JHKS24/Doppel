@@ -16,15 +16,18 @@ enum CloneKeychainMigration {
     }
     enum Failure: Error, Equatable { case approvalRequired, verificationFailed }
 
-    static func migrate(scope: Scope, read: (String, Bool) throws -> Data?,
+    static func migrate(
+        scope: Scope, read: (String, Bool) throws -> Data?,
         saveExisting: (String, Data) throws -> Void,
-        pairedAccounts: (Data) throws -> [String] = { _ in [] }) throws {
-        var accounts = scope.accounts, index = 0
+        pairedAccounts: (Data) throws -> [String] = { _ in [] }
+    ) throws {
+        var accounts = scope.accounts
+        var index = 0
         while index < accounts.count {
-            let account = accounts[index]; index += 1
+            let account = accounts[index]
+            index += 1
             let data: Data?
-            do { data = try read(account, false) }
-            catch {
+            do { data = try read(account, false) } catch {
                 guard needsApproval(error) else { throw error }
                 data = try read(account, true)
             }
@@ -55,10 +58,13 @@ enum CloneKeychainMigration {
     @Published private(set) var state: State = .idle
     private let migrate: (CloneKeychainMigration.Scope) async throws -> Void
     private let refreshed: (CloneKeychainMigration.Scope) async throws -> Void
-    init(migrate: @escaping (CloneKeychainMigration.Scope) async throws -> Void = {
-        try await ClonePairingAuthorizationCommand.authorizeFromUserAction(scope: $0)
-    }, refreshed: @escaping (CloneKeychainMigration.Scope) async throws -> Void) {
-        self.migrate = migrate; self.refreshed = refreshed
+    init(
+        migrate: @escaping (CloneKeychainMigration.Scope) async throws -> Void = {
+            try await ClonePairingAuthorizationCommand.authorizeFromUserAction(scope: $0)
+        }, refreshed: @escaping (CloneKeychainMigration.Scope) async throws -> Void
+    ) {
+        self.migrate = migrate
+        self.refreshed = refreshed
     }
     func recoverFromUserAction(_ scope: CloneKeychainMigration.Scope) async {
         if case .running = state { return }
@@ -72,9 +78,13 @@ enum CloneKeychainMigration {
         } catch CloneKeychainMigration.Failure.approvalRequired {
             state = .approvalRequired(scope)
         } catch {
-            if CloneKeychainMigration.needsApproval(error) { state = .approvalRequired(scope) }
-            else if case .operationFailed(let code)? = error as? RelayKeychainError { state = .failed(scope, code) }
-            else { state = .failed(scope, nil) }
+            if CloneKeychainMigration.needsApproval(error) {
+                state = .approvalRequired(scope)
+            } else if case .operationFailed(let code)? = error as? RelayKeychainError {
+                state = .failed(scope, code)
+            } else {
+                state = .failed(scope, nil)
+            }
         }
     }
 }

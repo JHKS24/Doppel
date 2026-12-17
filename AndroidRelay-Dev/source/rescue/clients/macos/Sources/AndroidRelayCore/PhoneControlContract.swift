@@ -5,7 +5,9 @@ public struct PhoneMediaOutputDevice: Codable, Equatable, Identifiable, Sendable
     public let name: String
     public let kind: String
     public init(id: String, name: String, kind: String) {
-        self.id = id; self.name = name; self.kind = kind
+        self.id = id
+        self.name = name
+        self.kind = kind
     }
 }
 
@@ -21,7 +23,10 @@ public struct PhoneMediaVolumeState: Equatable, Sendable {
         guard let volume, let maximum, let muted else { return nil }
         let minimum = minimum ?? 0
         guard minimum >= 0, maximum > minimum, (minimum...maximum).contains(volume) else { return nil }
-        self.volume = volume; self.minimum = minimum; self.maximum = maximum; self.muted = muted
+        self.volume = volume
+        self.minimum = minimum
+        self.maximum = maximum
+        self.muted = muted
     }
     public func confirms(_ command: RelayControlCommand, after previous: Self) -> Bool {
         guard minimum == previous.minimum, maximum == previous.maximum else { return false }

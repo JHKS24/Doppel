@@ -51,7 +51,7 @@ internal object RemoteResumeBridge {
                         observation.start()
                     }
                 }
-            } catch (_: Exception) {  }
+            } catch (_: Exception) { }
             finally {
                 timeout.cancel(false); observation.close()
                 synchronized(monitors) { if (monitors[config.pairingID]?.first === identity) monitors.remove(config.pairingID) }

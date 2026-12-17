@@ -28,11 +28,19 @@ enum HandsFreeChannelEvent: Equatable, Sendable {
     init?(address: String) {
         super.init()
         guard let phone = IOBluetoothDevice(addressString: address),
-              let channel = IOBluetoothHandsFreeDevice(device: phone, delegate: self) else { return nil }
+            let channel = IOBluetoothHandsFreeDevice(device: phone, delegate: self)
+        else { return nil }
         device = channel
     }
-    func connect() { connecting = true; retirementRequested = false; device.connect() }
-    func disconnect() { retirementRequested = true; device.disconnect() }
+    func connect() {
+        connecting = true
+        retirementRequested = false
+        device.connect()
+    }
+    func disconnect() {
+        retirementRequested = true
+        device.disconnect()
+    }
     func audioToMac() { device.transferAudioToComputer() }
     func audioToPhone() { device.transferAudioToPhone() }
     func disconnectAudio() { device.disconnectSCO() }

@@ -227,7 +227,6 @@ class ReverseScreenViewerActivity : local.androidrelay.companion.LocalizedActivi
             maxOf(insets.systemWindowInsetBottom, cut?.safeInsetBottom ?: 0)), 0)
     }
 
-
     private fun label(size: Float, color: Int) = TextView(this).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, size); setTextColor(color); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
     }
@@ -353,7 +352,6 @@ class ReverseScreenViewerActivity : local.androidrelay.companion.LocalizedActivi
         refreshText()
     }
 
-
     private fun selectMode(next: ReverseScreenPointerMode) {
         if (next == mode) return
         mode = next
@@ -434,7 +432,6 @@ class ReverseScreenViewerActivity : local.androidrelay.companion.LocalizedActivi
             current?.send(text) { disposition -> runOnUiThread { done(disposition) } } ?: ReverseScreenTextResult.UNAVAILABLE
         }, cleared = { if (field.text?.toString() == value) field.clearSent() }, feedback = { showFeedback(it) })
     }
-
 
     override fun onStart() {
         super.onStart(); resumed = true

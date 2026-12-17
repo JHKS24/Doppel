@@ -12,14 +12,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLParameters;
 
-/**
- * Owns the raw socket BEFORE connect/TLS; cancellation never waits for a worker-held monitor.
- * This adapter is exclusively for on-device ADB, not arbitrary TLS endpoints.
- */
 public final class CancellableSocket implements Closeable {
     private final Socket raw;
     private final AtomicBoolean cancelled = new AtomicBoolean();
-    // Only the worker touches TLS state. The cancelling thread closes the raw transport only.
     private SSLSocket handshakingTls;
     private SSLSocket tls;
 
@@ -29,7 +24,6 @@ public final class CancellableSocket implements Closeable {
     public void connect(String host, int port, Deadline deadline) throws IOException {
         checkOpen();
         if (port < 1 || port > 65535) throw new IOException("Invalid local ADB port");
-        // Reject names before resolution: no DNS, rebinding or network-interface-change race.
         InetAddress address = loopbackAddress(host);
         raw.connect(new InetSocketAddress(address, port), deadline.remainingMillis());
         checkOpen();
@@ -41,8 +35,6 @@ public final class CancellableSocket implements Closeable {
             throws IOException {
         checkOpen();
         requireConnectedEndpoint(host, port);
-        // TLS is provisional until PAKE or the Binder shell-identity proof completes.
-        // This policy is deliberately distinct from HTTPS endpoint identification.
         SSLSocket socket = (SSLSocket) context.context().getSocketFactory()
                 .createSocket(raw, host, port, true);
         handshakingTls = socket;
@@ -55,8 +47,6 @@ public final class CancellableSocket implements Closeable {
         checkOpen();
         socket.startHandshake();
         checkOpen();
-        // Publish only the socket that completed the explicit endpoint-identification policy.
-        // Keeping an earlier alias in tls lets static and human review miss that invariant.
         tls = socket;
         handshakingTls = null;
         return socket;
@@ -92,7 +82,6 @@ public final class CancellableSocket implements Closeable {
         if (tls != null) tls.setSoTimeout(remaining);
     }
 
-    /** The paired relay owns cancellation after its bounded TLS/Binder handshake. */
     public void prepareStreaming() throws IOException {
         checkOpen();
         raw.setSoTimeout(0);
@@ -107,13 +96,11 @@ public final class CancellableSocket implements Closeable {
 
     public boolean isClosed() { return cancelled.get() || raw.isClosed(); }
 
-    /** Safe from any thread, including before connect, during TLS, and during a blocking read/write. */
     @Override public void close() {
         cancelled.set(true);
         try { raw.close(); } catch (IOException ignored) { }
     }
 
-    /** Worker-only TLS cleanup, after raw close has unblocked I/O. Never destroys shared credentials. */
     public void dispose() {
         close();
         if (handshakingTls != null) {

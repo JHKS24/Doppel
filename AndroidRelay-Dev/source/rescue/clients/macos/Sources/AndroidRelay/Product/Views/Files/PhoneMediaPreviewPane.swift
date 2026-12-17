@@ -1,5 +1,5 @@
-import AndroidRelayCore
 import AVKit
+import AndroidRelayCore
 import SwiftUI
 
 struct PhoneMediaPreviewPane: View {
@@ -9,8 +9,12 @@ struct PhoneMediaPreviewPane: View {
     @StateObject private var playback = PhoneMediaPlaybackController()
     var body: some View {
         VStack {
-            if let player = playback.player { PhoneMediaPlayerView(player: player).frame(maxWidth: .infinity, maxHeight: .infinity) }
-            else { Image(systemName: item.mime.hasPrefix("video/") ? "video" : "music.note").font(.largeTitle).foregroundStyle(.secondary) }
+            if let player = playback.player {
+                PhoneMediaPlayerView(player: player).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Image(systemName: item.mime.hasPrefix("video/") ? "video" : "music.note").font(.largeTitle)
+                    .foregroundStyle(.secondary)
+            }
             if playback.loading { ProgressView().controlSize(.small) }
             Text(playback.message).font(.caption).foregroundStyle(.secondary)
             if !playback.loading && playback.player == nil {
@@ -24,7 +28,11 @@ struct PhoneMediaPreviewPane: View {
 private struct PhoneMediaPlayerView: NSViewRepresentable {
     let player: AVPlayer
     func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView(); view.controlsStyle = .floating; view.videoGravity = .resizeAspect; view.player = player; return view
+        let view = AVPlayerView()
+        view.controlsStyle = .floating
+        view.videoGravity = .resizeAspect
+        view.player = player
+        return view
     }
     func updateNSView(_ view: AVPlayerView, context: Context) { if view.player !== player { view.player = player } }
     static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) { view.player = nil }

@@ -27,7 +27,8 @@ enum MirrorScreenPower {
         try await read(adbURL: adbURL, serial: serial, runner: LiveCommandRunner(timeout: 1, outputLimit: 65_536))
     }
     static func read(adbURL: URL, serial: String, runner: any CommandRunning) async throws -> MirrorDisplayState? {
-        let result = try await runner.run(executableURL: adbURL,
+        let result = try await runner.run(
+            executableURL: adbURL,
             arguments: ["-s", serial, "shell", "cmd", "display", "get-displays"])
         guard result.exitCode == 0 else { return nil }
         return parse(result.standardOutput)
@@ -35,7 +36,8 @@ enum MirrorScreenPower {
     static func parse(_ text: String) -> MirrorDisplayState? {
         let lines = text.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("Display id 0:") }
         guard lines.count == 1, let line = lines.first,
-              let match = line.range(of: #"\bstate (OFF|ON|DOZE|DOZE_SUSPEND)\b"#, options: .regularExpression) else { return nil }
+            let match = line.range(of: #"\bstate (OFF|ON|DOZE|DOZE_SUSPEND)\b"#, options: .regularExpression)
+        else { return nil }
         return MirrorDisplayState(rawValue: String(line[match].dropFirst(6)))
     }
 }

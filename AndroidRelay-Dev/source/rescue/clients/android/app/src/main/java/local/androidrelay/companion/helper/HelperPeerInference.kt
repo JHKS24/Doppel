@@ -195,6 +195,6 @@ internal class HelperPeerInferenceClient(private val rules:HelperRules,private v
         }
     }
     suspend fun cancel(questionID:String,fullAuthority:Boolean=false) = withContext(NonCancellable) {
-        try {sync.request("inferenceCancel",obj("questionID" to questionID),fullAuthority)} catch (_:Exception) {  }
+        try {sync.request("inferenceCancel",obj("questionID" to questionID),fullAuthority)} catch (_:Exception) { }
     }
 }

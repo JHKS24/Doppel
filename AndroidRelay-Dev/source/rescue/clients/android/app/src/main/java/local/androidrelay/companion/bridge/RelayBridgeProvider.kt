@@ -121,6 +121,13 @@ class RelayBridgeProvider : ContentProvider() {
             return result.apply { putBoolean("success", false); putString("reason", "disabled") }
         }
         when (method) {
+            "prepare_guard" -> return local.androidrelay.companion.guard.GuardClient
+                .callAsync(currentContext, "prepareRemote").handle { reply, error ->
+                    Bundle().apply {
+                        if (error == null) putString("response", reply.toString())
+                        else putString("error", local.androidrelay.companion.guard.GuardProvider.reason(error) ?: "unavailable")
+                    }
+                }.join()
             "accessibility_bound" -> local.androidrelay.companion.product.AccessibilityUpdateRecovery
                 .serviceBound(currentContext, requireNotNull(arg))
             "accessibility_after_disable" -> local.androidrelay.companion.product.AccessibilityUpdateRecovery

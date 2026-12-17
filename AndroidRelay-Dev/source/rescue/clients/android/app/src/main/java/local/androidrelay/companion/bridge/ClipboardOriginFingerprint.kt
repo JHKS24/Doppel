@@ -1,5 +1,6 @@
 package local.androidrelay.companion.bridge
 
+import local.androidrelay.companion.protocolv2.V2Bytes
 import java.security.MessageDigest
 
 internal object ClipboardOriginFingerprint {
@@ -21,9 +22,8 @@ internal object ClipboardOriginFingerprint {
         return readFallback()
     }
 
-    fun digest(text: String): String = MessageDigest.getInstance("SHA-256")
-        .digest(text.toByteArray(Charsets.UTF_8))
-        .joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+    fun digest(text: String): String = V2Bytes.hex(MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray(Charsets.UTF_8)))
 
     fun matches(
         savedTimestamp: Long,

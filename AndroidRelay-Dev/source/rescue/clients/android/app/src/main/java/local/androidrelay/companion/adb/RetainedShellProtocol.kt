@@ -52,6 +52,15 @@ internal object RetainedShellProtocol {
             require((n as Number).toLong() in range.first.toLong()..range.last.toLong()) { "invalid" }
         }
         if (operation == CAPTURE) {
+            boolean("audioOnly")
+            require(value.getString("scid").matches(Regex("[0-7][0-9a-f]{7}"))) { "invalid" }
+            hex("sha256", 64); hex("gatewayToken", 64)
+            if (value.getBoolean("audioOnly")) {
+                keys("captureMode", "sampleRate", "channels", "scid", "audioOnly", "sha256", "gatewayToken")
+                require(value.getString("captureMode") in setOf("device", "systemOutput", "microphone")) { "invalid" }
+                number("sampleRate", 48000..48000); number("channels", 1..2)
+                return
+            }
             val base = setOf("maxSize", "maxFps", "bitRate", "codec", "audio", "guard", "scid", "audioOnly", "sha256", "gatewayToken")
             require(value.optString("media") != "relay-video-core-v1") { "unsupported_operation" }
             val realtime = value.optString("media") == "google-video-v1"
@@ -61,11 +70,9 @@ internal object RetainedShellProtocol {
             require(value.keys().asSequence().toSet() == allowed) { "invalid" }
             number("maxSize", 320..2560); number("maxFps", 1..60); number("bitRate", 64000..20000000)
             if (value.has("initialBitRate")) number("initialBitRate", 64000..value.getInt("bitRate"))
-            boolean("audioOnly"); boolean("audio"); boolean("guard")
-            require(!value.getBoolean("audioOnly") && !value.getBoolean("guard")) { "permission" }
+            boolean("audio"); boolean("guard")
+            require(!value.getBoolean("guard")) { "permission" }
             require(value.getString("codec") in setOf("h264", "h265")) { "invalid" }
-            require(value.getString("scid").matches(Regex("[0-7][0-9a-f]{7}"))) { "invalid" }
-            hex("sha256", 64); hex("gatewayToken", 64)
             if (realtime) {
                 require(!value.getBoolean("audio") && value.getInt("maxFps") >= 5 && value.getInt("bitRate") >= 100000) { "invalid" }
                 hex("captureToken", 64)

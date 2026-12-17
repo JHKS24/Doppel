@@ -478,10 +478,12 @@ class MainActivity : local.androidrelay.companion.LocalizedActivity() {
         }
         if (code == PICK_FILE_TREE) {
             val uri = data.data ?: return
-            runCatching { RecentShareCatalog.saveFileTree(this, uri) }
+            runCatching { RecentShareCatalog.saveFileTree(this, uri, data.flags) }
                 .onSuccess {
                     settings.set("files", true)
-                    notice(UiText.text("선택한 폴더와 하위 폴더만 Mac에서 볼 수 있어요."))
+                    val writable = contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
+                    notice(if (writable) UiText.text("선택한 폴더와 하위 폴더에 Mac에서 파일을 저장하고 폴더를 만들 수 있어요.")
+                        else UiText.text("선택한 폴더는 Mac에서 읽기만 할 수 있어요."))
                 }
                 .onFailure { notice(UiText.text("이 폴더의 읽기 권한을 유지하지 못했어요. 다른 폴더를 선택해 주세요.")) }
             fileAccessRequestedForEnable = false
@@ -529,7 +531,7 @@ class MainActivity : local.androidrelay.companion.LocalizedActivity() {
                 val failure = problem
                 if (!isDestroyed) notice(
                     if (failure != null) local.androidrelay.companion.sharing.ShareFileProblems.message(failure)
-                    else UiText.text("공유 준비됐어요. Mac의 파일이나 사진에서 새로고침한 뒤 받기를 눌러 주세요."))
+                    else UiText.text("Mac 저장 폴더로 보내요."))
             }
         }
     }

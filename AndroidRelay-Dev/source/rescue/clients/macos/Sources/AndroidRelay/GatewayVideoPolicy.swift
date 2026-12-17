@@ -13,15 +13,27 @@ struct RawVideoSizePolicy {
         steps = [ceiling] + [1600, 1280, 1024, 768, 640].filter { $0 < ceiling && $0 >= minimumSize }
         size = ceiling
     }
-    mutating func propose(_ pressure: RawVideoPressure?, phonePressure: Double, networkCongested: Bool? = nil, at now: TimeInterval) -> Int {
-        guard pressure != nil || networkCongested != nil else { high = 0; healthySince = nil; return size }
-        if let lastSample, now - lastSample > 2 || now < lastSample { high = 0; healthySince = nil }
+    mutating func propose(
+        _ pressure: RawVideoPressure?, phonePressure: Double, networkCongested: Bool? = nil, at now: TimeInterval
+    ) -> Int {
+        guard pressure != nil || networkCongested != nil else {
+            high = 0
+            healthySince = nil
+            return size
+        }
+        if let lastSample, now - lastSample > 2 || now < lastSample {
+            high = 0
+            healthySince = nil
+        }
         lastSample = now
-        let congested = (pressure?.congestionEvents ?? previousCongestion) != previousCongestion ||
-            (pressure?.oldestMilliseconds ?? 0) >= 150 || phonePressure >= 100 || networkCongested == true
+        let congested =
+            (pressure?.congestionEvents ?? previousCongestion) != previousCongestion
+            || (pressure?.oldestMilliseconds ?? 0) >= 150 || phonePressure >= 100 || networkCongested == true
         previousCongestion = pressure?.congestionEvents ?? previousCongestion
         high = congested ? high + 1 : 0
-        let healthy = !congested && (pressure?.oldestMilliseconds ?? 0) <= 30 && !(pressure?.waitingForKeyFrame ?? false) && phonePressure < 30
+        let healthy =
+            !congested && (pressure?.oldestMilliseconds ?? 0) <= 30 && !(pressure?.waitingForKeyFrame ?? false)
+            && phonePressure < 30
         if healthy { healthySince = healthySince ?? now } else { healthySince = nil }
         if high >= 2, now - lastChange >= 1 { return steps[min(level + 1, steps.count - 1)] }
         if let healthySince, now - healthySince >= 12 { return steps[max(0, level - 1)] }
@@ -29,7 +41,11 @@ struct RawVideoSizePolicy {
     }
     mutating func acknowledge(_ value: Int, at now: TimeInterval) {
         guard let next = steps.firstIndex(of: value), next != level else { return }
-        level = next; size = value; lastChange = now; high = 0; healthySince = nil
+        level = next
+        size = value
+        lastChange = now
+        high = 0
+        healthySince = nil
     }
 }
 
@@ -89,27 +105,38 @@ struct RawVideoSizePolicy {
     private(set) var requestStartedMonotonicTime: TimeInterval?
     private(set) var requestCompletedMonotonicTime: TimeInterval?
     private(set) var callerResumedMonotonicTime: TimeInterval?
-    init(connection: GatewayConnection, resource: String, ceiling: Int, initialBitrate: Int? = nil, minimumBitrate: Int? = nil,
-         maxSize: Int = 1920, fixed: Bool = false, bitrateOnly: Bool = false, adaptResolution: Bool = false,
-         pressure: @escaping @MainActor () -> RawVideoPressure? = { nil },
-         receiverRecoveries: @escaping @MainActor () -> UInt64 = { 0 },
-         receivedBytes: @escaping @MainActor () -> UInt64 = { 0 },
-         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         followsPhysicalPath: Bool = false, initialPath: GatewayPhysicalPath? = nil,
-         localCeiling: Int? = nil, internetCeiling: Int? = nil) {
-        self.connection = connection; self.resource = resource; self.now = now
+    init(
+        connection: GatewayConnection, resource: String, ceiling: Int, initialBitrate: Int? = nil,
+        minimumBitrate: Int? = nil,
+        maxSize: Int = 1920, fixed: Bool = false, bitrateOnly: Bool = false, adaptResolution: Bool = false,
+        pressure: @escaping @MainActor () -> RawVideoPressure? = { nil },
+        receiverRecoveries: @escaping @MainActor () -> UInt64 = { 0 },
+        receivedBytes: @escaping @MainActor () -> UInt64 = { 0 },
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        followsPhysicalPath: Bool = false, initialPath: GatewayPhysicalPath? = nil,
+        localCeiling: Int? = nil, internetCeiling: Int? = nil
+    ) {
+        self.connection = connection
+        self.resource = resource
+        self.now = now
         self.followsPhysicalPath = followsPhysicalPath && !fixed
         self.localCeiling = min(ceiling, localCeiling ?? ceiling)
         self.internetCeiling = min(ceiling, internetCeiling ?? 8_000_000)
-        self.pressure = pressure; self.bitrateOnly = bitrateOnly; self.adaptResolution = adaptResolution
-        self.receiverRecoveries = receiverRecoveries; self.receivedBytes = receivedBytes
-        sizePolicy = !fixed && (!bitrateOnly || adaptResolution) && connection.capabilities.contains("screenResolutionV1")
+        self.pressure = pressure
+        self.bitrateOnly = bitrateOnly
+        self.adaptResolution = adaptResolution
+        self.receiverRecoveries = receiverRecoveries
+        self.receivedBytes = receivedBytes
+        sizePolicy =
+            !fixed && (!bitrateOnly || adaptResolution) && connection.capabilities.contains("screenResolutionV1")
             ? RawVideoSizePolicy(ceiling: maxSize, minimumSize: adaptResolution ? 640 : 1024) : nil
         let minimum = min(ceiling, max(64_000, minimumBitrate ?? (bitrateOnly ? 1_500_000 : 64_000)))
         self.minimumBitrate = minimum
-        if fixed { ladder = [ceiling] }
-        else if bitrateOnly {
-            var levels = [ceiling], target = Double(ceiling)
+        if fixed {
+            ladder = [ceiling]
+        } else if bitrateOnly {
+            var levels = [ceiling]
+            var target = Double(ceiling)
             while let last = levels.last, last > minimum {
                 target *= 0.75
                 levels.append(max(minimum, Int((target / 100_000).rounded()) * 100_000))
@@ -122,7 +149,8 @@ struct RawVideoSizePolicy {
         if let initialBitrate, !fixed {
             level = ladder.firstIndex { $0 <= initialBitrate } ?? ladder.count - 1
         }
-        bitrate = ladder[level]; lastChange = now()
+        bitrate = ladder[level]
+        lastChange = now()
         updatePath(initialPath)
     }
     @discardableResult func updatePath(_ path: GatewayPhysicalPath?) -> Bool {
@@ -132,11 +160,14 @@ struct RawVideoSizePolicy {
         guard localPath != local || usbPath != usb else { return false }
         pendingCap = nil
         handoffPending = localPath != nil
-        localPath = local; usbPath = usb; pathEpoch += 1
+        localPath = local
+        usbPath = usb
+        pathEpoch += 1
         bitrateOnly = true
         let ceiling = local ? localCeiling : internetCeiling
         let minimum = min(ceiling, minimumBitrate)
-        var levels = [ceiling], target = Double(ceiling)
+        var levels = [ceiling]
+        var target = Double(ceiling)
         while let last = levels.last, last > minimum {
             target *= 0.75
             levels.append(max(minimum, Int((target / 100_000).rounded()) * 100_000))
@@ -145,14 +176,29 @@ struct RawVideoSizePolicy {
         ladder = levels
         level = local ? 0 : (levels.firstIndex { $0 <= min(ceiling, 4_500_000) } ?? levels.count - 1)
         bitrate = ladder[level]
-        high = 0; low = 0; healthySince = nil; lastSuccessfulSample = nil
-        waitingSamples = 0; baselineRTT = nil; rttWindow.removeAll()
-        congestedRTTSamples = 0; timeoutLevel = nil; measuredPressure = 0; measuredRTT = 0
-        criticalRTTSamples = 0; pressuredResponses = 0; controlHealthy = false; videoHeadroom = false
-        congestionReason = "carrierChanged"; step = "1"; receivedBps = nil
+        high = 0
+        low = 0
+        healthySince = nil
+        lastSuccessfulSample = nil
+        waitingSamples = 0
+        baselineRTT = nil
+        rttWindow.removeAll()
+        congestedRTTSamples = 0
+        timeoutLevel = nil
+        measuredPressure = 0
+        measuredRTT = 0
+        criticalRTTSamples = 0
+        pressuredResponses = 0
+        controlHealthy = false
+        videoHeadroom = false
+        congestionReason = "carrierChanged"
+        step = "1"
+        receivedBps = nil
         previousCongestion = pressure()?.congestionEvents ?? 0
         previousDrops = pressure()?.droppedFrames ?? 0
-        receivedRate.reset(at: now()); lastChange = now(); receivedRateEligibleAt = lastChange + 2
+        receivedRate.reset(at: now())
+        lastChange = now()
+        receivedRateEligibleAt = lastChange + 2
         return true
     }
     func videoReceived() {
@@ -170,16 +216,22 @@ struct RawVideoSizePolicy {
         guard self.carrier == carrier else { return true }
         let targetBitrate = raising ? ceiling : min(pendingCap?.target ?? bitrate, ceiling)
         let minimum = min(ceiling, minimumBitrate)
-        var levels = [ceiling], target = Double(ceiling)
+        var levels = [ceiling]
+        var target = Double(ceiling)
         while let last = levels.last, last > minimum {
             target *= 0.75
             levels.append(max(minimum, Int((target / 100_000).rounded()) * 100_000))
         }
         if carrier == .internet { levels.append(min(ceiling, 4_500_000)) }
         pendingCap = (Array(Set(levels + [targetBitrate])).sorted(by: >), targetBitrate)
-        receivedRate.reset(at: now()); receivedBps = nil; videoHeadroom = false
+        receivedRate.reset(at: now())
+        receivedBps = nil
+        videoHeadroom = false
         receivedRateEligibleAt = now() + 2
-        high = 0; low = 0; healthySince = nil; lastSuccessfulSample = nil
+        high = 0
+        low = 0
+        healthySince = nil
+        lastSuccessfulSample = nil
         if raising { lastChange = now() }
         pathEpoch += 1
         return true
@@ -188,7 +240,10 @@ struct RawVideoSizePolicy {
         handoffPending = false
         guard bitrateOnly else { return }
         receivedRate.reset(at: now())
-        receivedBps = nil; videoHeadroom = false; low = 0; healthySince = nil
+        receivedBps = nil
+        videoHeadroom = false
+        low = 0
+        healthySince = nil
     }
     private func refreshRTTBaseline(at time: TimeInterval, milliseconds: Double? = nil) {
         rttWindow.removeAll { time - $0.time > 30 || time < $0.time }
@@ -208,14 +263,21 @@ struct RawVideoSizePolicy {
         var succeeded = false
         defer {
             if !succeeded && epoch == pathEpoch {
-                low = 0; healthySince = nil; lastSuccessfulSample = nil
-                criticalRTTSamples = 0; congestedRTTSamples = 0; pressuredResponses = 0
-                controlHealthy = false; videoHeadroom = false
+                low = 0
+                healthySince = nil
+                lastSuccessfulSample = nil
+                criticalRTTSamples = 0
+                congestedRTTSamples = 0
+                pressuredResponses = 0
+                controlHealthy = false
+                videoHeadroom = false
             }
         }
-        let sampledAt = now(), raw = pressure()
+        let sampledAt = now()
+        let raw = pressure()
         if let lastSuccessfulSample, sampledAt < lastSuccessfulSample || sampledAt - lastSuccessfulSample > 5 {
-            healthySince = nil; low = 0
+            healthySince = nil
+            low = 0
         }
         if bitrateOnly { refreshRTTBaseline(at: sampledAt) }
         let recoveries = bitrateOnly ? receiverRecoveries() : 0
@@ -235,38 +297,55 @@ struct RawVideoSizePolicy {
         if bitrateOnly {
             if let raw {
                 var receiveReasons: [String] = []
-                receiverLoss = receiverLoss || raw.congestionEvents > previousCongestion || raw.droppedFrames > previousDrops
+                receiverLoss =
+                    receiverLoss || raw.congestionEvents > previousCongestion || raw.droppedFrames > previousDrops
                 if raw.congestionEvents > previousCongestion { receiveReasons.append("congestionEvents") }
                 if raw.oldestMilliseconds >= 150 { receiveReasons.append("oldestMilliseconds") }
                 if raw.waitingForKeyFrame { receiveReasons.append("waitingForKeyFrame") }
                 if raw.droppedFrames > previousDrops { receiveReasons.append("droppedFrames") }
-                previousCongestion = raw.congestionEvents; previousDrops = raw.droppedFrames
+                previousCongestion = raw.congestionEvents
+                previousDrops = raw.droppedFrames
                 waitingSamples = raw.waitingForKeyFrame ? waitingSamples + 1 : 0
                 receiveCongested = !receiveReasons.isEmpty
                 reasons += receiveReasons
-            } else { waitingSamples = 0 }
+            } else {
+                waitingSamples = 0
+            }
         }
         if recoveries > 0 {
             reasons.append("receiverRecovery")
             receiveCongested = true
         }
-        let rawHealthy = !receiveCongested && (raw?.oldestMilliseconds ?? 0) <= 30 && !(raw?.waitingForKeyFrame ?? false)
+        let rawHealthy =
+            !receiveCongested && (raw?.oldestMilliseconds ?? 0) <= 30 && !(raw?.waitingForKeyFrame ?? false)
         let congested = !reasons.isEmpty
-        let clear = !congested && measuredPressure < 30 &&
-            measuredRTT < max(180, (baselineRTT ?? measuredRTT) * 1.35) && (!bitrateOnly || rawHealthy)
+        let clear =
+            !congested && measuredPressure < 30 && measuredRTT < max(180, (baselineRTT ?? measuredRTT) * 1.35)
+            && (!bitrateOnly || rawHealthy)
         high = congested ? high + 1 : 0
-        if !clear { low = 0; healthySince = nil }
+        if !clear {
+            low = 0
+            healthySince = nil
+        }
         let pressureCorroborated = pressuredResponses >= 2 || receiverLoss
         let pressureReady = measuredPressure >= 100 && (measuredPressure < 500 || pressureCorroborated)
-        let severe = bitrateOnly && ((measuredPressure >= 300 && pressureReady) || measuredRTT >= 1000 || waitingSamples > 1 || recoveries >= 3)
-        let critical = bitrateOnly && ((measuredPressure >= 500 && pressureCorroborated) || criticalRTTSamples >= 2 || recoveries >= 5)
-        let overshooting = bitrateOnly && congested && sampledAt >= receivedRateEligibleAt &&
-            receivedBps.map { $0 > Double(bitrate) * 1.25 } == true
+        let severe =
+            bitrateOnly
+            && ((measuredPressure >= 300 && pressureReady) || measuredRTT >= 1000 || waitingSamples > 1
+                || recoveries >= 3)
+        let critical =
+            bitrateOnly
+            && ((measuredPressure >= 500 && pressureCorroborated) || criticalRTTSamples >= 2 || recoveries >= 5)
+        let overshooting =
+            bitrateOnly && congested && sampledAt >= receivedRateEligibleAt
+            && receivedBps.map { $0 > Double(bitrate) * 1.25 } == true
         if overshooting { reasons.append("receivedBps") }
-        let recoveryReady = healthySince.map { sampledAt - $0 >= (bitrateOnly ? 10 : 12) } == true
+        let recoveryReady =
+            healthySince.map { sampledAt - $0 >= (bitrateOnly ? 10 : 12) } == true
             && sampledAt - lastChange >= (bitrateOnly ? 8 : 12)
         var next = level
-        let reductionReady = bitrateOnly
+        let reductionReady =
+            bitrateOnly
             ? pressureReady || receiveCongested || critical || congestedRTTSamples >= 2
             : high >= 2
         let timeoutReady = timeoutLevel != nil && sampledAt - lastChange >= 1
@@ -274,27 +353,38 @@ struct RawVideoSizePolicy {
             next = max(level, timeoutLevel)
             reasons = ["screenQualityTimeout"]
         } else if congested && reductionReady && sampledAt - lastChange >= 1 {
-            next = critical ? ladder.count - 1 : min(level + (severe ? 2 : 1) + (overshooting ? 1 : 0), ladder.count - 1)
-        } else if timeoutLevel == nil && recoveryReady { next = max(0, level - 1) }
-        let proposedSize = usbPath == true && handoffPending ? sizePolicy?.steps.first : sizePolicy?.propose(raw, phonePressure: measuredPressure,
-            networkCongested: adaptResolution ? congested : nil, at: sampledAt)
+            next =
+                critical ? ladder.count - 1 : min(level + (severe ? 2 : 1) + (overshooting ? 1 : 0), ladder.count - 1)
+        } else if timeoutLevel == nil && recoveryReady {
+            next = max(0, level - 1)
+        }
+        let proposedSize =
+            usbPath == true && handoffPending
+            ? sizePolicy?.steps.first
+            : sizePolicy?.propose(
+                raw, phonePressure: measuredPressure,
+                networkCongested: adaptResolution ? congested : nil, at: sampledAt)
         let capChange = pendingCap
         if let capChange {
-            let target = timeoutReady && timeoutLevel != nil
+            let target =
+                timeoutReady && timeoutLevel != nil
                 ? min(capChange.target, ladder[timeoutLevel!]) : capChange.target
             next = capChange.ladder.firstIndex { $0 <= target } ?? capChange.ladder.count - 1
         }
         let requestedBitrate = (capChange?.ladder ?? ladder)[next]
         let recoverySample = handoffPending
         var parameters: [String: V2JSONValue] = ["bitRate": .integer(Int64(requestedBitrate))]
-        if handoffPending && connection.capabilities.contains("screenResolutionV1") { parameters["requestKeyFrame"] = .bool(true) }
+        if handoffPending && connection.capabilities.contains("screenResolutionV1") {
+            parameters["requestKeyFrame"] = .bool(true)
+        }
         if let proposedSize { parameters["maxSize"] = .integer(Int64(proposedSize)) }
         let policyStarted = now()
         let started = ProcessInfo.processInfo.systemUptime
         let timing = GatewayResponseTiming()
         let reply: V2GatewayResult
         do {
-            reply = try await connection.request(.screenQuality, resourceID: resource,
+            reply = try await connection.request(
+                .screenQuality, resourceID: resource,
                 parameters: parameters, timeout: .seconds(3), timing: timing)
         } catch {
             if epoch != pathEpoch && !Task.isCancelled { return false }
@@ -306,7 +396,9 @@ struct RawVideoSizePolicy {
         let resumed = ProcessInfo.processInfo.systemUptime
         try Task.checkCancellation()
         guard epoch == pathEpoch else { return false }
-        guard reply.bitRate == Int64(requestedBitrate), let pressure = reply.backpressureMs else { throw V2Error.invalid }
+        guard reply.bitRate == Int64(requestedBitrate), let pressure = reply.backpressureMs else {
+            throw V2Error.invalid
+        }
         if let proposedSize {
             guard reply.admittedMaxSize == Int64(proposedSize) else { throw V2Error.invalid }
             sizePolicy?.acknowledge(proposedSize, at: now())
@@ -317,33 +409,46 @@ struct RawVideoSizePolicy {
         if bitrateOnly {
             refreshRTTBaseline(at: now(), milliseconds: rtt)
             congestedRTTSamples = rttCongestionReason(rtt) == nil ? 0 : min(2, congestedRTTSamples + 1)
-        } else { baselineRTT = min(baselineRTT ?? rtt, rtt) }
-        measuredRTT = rtt; measuredPressure = recoverySample ? 0 : Double(pressure)
+        } else {
+            baselineRTT = min(baselineRTT ?? rtt, rtt)
+        }
+        measuredRTT = rtt
+        measuredPressure = recoverySample ? 0 : Double(pressure)
         pressuredResponses = !recoverySample && pressure >= 100 ? min(2, pressuredResponses + 1) : 0
         criticalRTTSamples = (response ?? rtt) >= 1500 ? min(2, criticalRTTSamples + 1) : 0
-        roundTripMilliseconds = rtt; backpressureMilliseconds = pressure
+        roundTripMilliseconds = rtt
+        backpressureMilliseconds = pressure
         responseCompletionMilliseconds = response
         mainActorResumeMilliseconds = completed.map { max(0, (resumed - $0) * 1000) }
         requestStartedMonotonicTime = started
         requestCompletedMonotonicTime = completed
         callerResumedMonotonicTime = resumed
         let previousBitrate = bitrate
-        if let capChange { ladder = capChange.ladder; pendingCap = nil }
+        if let capChange {
+            ladder = capChange.ladder
+            pendingCap = nil
+        }
         bitrate = requestedBitrate
         handoffPending = false
         timeoutLevel = nil
         if next != level || capChange != nil || previousBitrate != requestedBitrate {
             if capChange == nil, next > level {
                 congestionReason = reasons.joined(separator: ",")
-                step = next == ladder.count - 1 ? "floor" : timeoutReady ? "1" :
-                    (severe ? "2" : "1") + (overshooting ? "+overshoot" : "")
+                step =
+                    next == ladder.count - 1
+                    ? "floor" : timeoutReady ? "1" : (severe ? "2" : "1") + (overshooting ? "+overshoot" : "")
             }
-            lastChange = now(); high = 0; low = 0; healthySince = nil; level = next
+            lastChange = now()
+            high = 0
+            low = 0
+            healthySince = nil
+            level = next
             receivedRateEligibleAt = lastChange + 2
         }
         if bitrateOnly {
-            controlHealthy = measuredPressure < 30 && measuredRTT < 500 &&
-                measuredRTT < max(180, (baselineRTT ?? measuredRTT) * 1.35) && rawHealthy
+            controlHealthy =
+                measuredPressure < 30 && measuredRTT < 500
+                && measuredRTT < max(180, (baselineRTT ?? measuredRTT) * 1.35) && rawHealthy
             let responseClear = controlHealthy
             low = responseClear ? low + 1 : 0
             healthySince = responseClear ? (healthySince ?? now()) : nil
@@ -371,29 +476,45 @@ struct GatewayVideoObservation {
         func integer(_ data: Data, _ at: Int) -> Int { data[at..<(at + 4)].reduce(0) { ($0 << 8) | Int($1) } }
         if initial.count < 69 {
             let count = min(bytes.count, 69 - initial.count)
-            initial.append(bytes.prefix(count)); offset += count
+            initial.append(bytes.prefix(count))
+            offset += count
             guard initial.count == 69 else { return }
             switch integer(initial, 65) {
-            case 0x68323634: codec = .h264
-            case 0x68323635: codec = .h265
-            default: invalid = true; return
+            case 0x6832_3634: codec = .h264
+            case 0x6832_3635: codec = .h265
+            default:
+                invalid = true
+                return
             }
         }
         while offset < bytes.count {
             if remaining > 0 {
-                let count = min(remaining, bytes.count - offset); remaining -= count; offset += count
+                let count = min(remaining, bytes.count - offset)
+                remaining -= count
+                offset += count
                 continue
             }
             let count = min(12 - header.count, bytes.count - offset)
-            header.append(bytes[offset..<(offset + count)]); offset += count
+            header.append(bytes[offset..<(offset + count)])
+            offset += count
             guard header.count == 12 else { return }
             if header[0] & 0x80 != 0 {
-                let w = integer(header, 4), h = integer(header, 8)
-                guard (1...16384).contains(w), (1...16384).contains(h) else { invalid = true; width = nil; height = nil; return }
-                width = w; height = h
+                let w = integer(header, 4)
+                let h = integer(header, 8)
+                guard (1...16384).contains(w), (1...16384).contains(h) else {
+                    invalid = true
+                    width = nil
+                    height = nil
+                    return
+                }
+                width = w
+                height = h
             } else {
                 remaining = integer(header, 8)
-                guard remaining <= 16 * 1024 * 1024 else { invalid = true; return }
+                guard remaining <= 16 * 1024 * 1024 else {
+                    invalid = true
+                    return
+                }
             }
             header.removeAll(keepingCapacity: true)
         }

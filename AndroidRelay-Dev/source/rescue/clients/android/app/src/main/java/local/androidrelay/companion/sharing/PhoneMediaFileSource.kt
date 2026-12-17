@@ -1,5 +1,6 @@
 package local.androidrelay.companion.sharing
 
+import local.androidrelay.companion.protocolv2.V2Bytes
 import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.net.Uri
@@ -14,7 +15,7 @@ import java.security.MessageDigest
 internal class PhoneMediaFileSource private constructor(private val asset: AssetFileDescriptor,
     override val size: Long, override val mime: String, private val stamp: String,
     private val authorized: () -> Boolean, private val path: String?, private val verifyProvider: () -> Boolean) : PhoneMediaSource {
-    override val revision = MessageDigest.getInstance("SHA-256").digest(stamp.toByteArray()).joinToString("") { "%02x".format(it) }
+    override val revision = V2Bytes.hex(MessageDigest.getInstance("SHA-256").digest(stamp.toByteArray()))
     @Volatile private var closed = false
     override fun current(): Boolean = !closed && runCatching {
         authorized() && fingerprint(Os.fstat(asset.fileDescriptor), asset.startOffset, size) == stamp &&

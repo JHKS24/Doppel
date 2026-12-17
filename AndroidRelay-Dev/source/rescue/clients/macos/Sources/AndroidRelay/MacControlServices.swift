@@ -6,10 +6,12 @@ struct MacControlServices: Sendable {
     let media: MacPlaybackController
     let notifications: MacNotificationServices
 
-    init(inputArbiter: MacPhysicalInputArbiter = MacPhysicalInputArbiter(),
-         trackpad: MacTrackpadExecutor? = nil,
-         media: MacPlaybackController = MacPlaybackController(),
-         notifications: MacNotificationServices = MacNotificationServices()) {
+    init(
+        inputArbiter: MacPhysicalInputArbiter = MacPhysicalInputArbiter(),
+        trackpad: MacTrackpadExecutor? = nil,
+        media: MacPlaybackController = MacPlaybackController(),
+        notifications: MacNotificationServices = MacNotificationServices()
+    ) {
         self.trackpad = trackpad ?? MacTrackpadExecutor(arbiter: inputArbiter)
         self.media = media
         self.notifications = notifications

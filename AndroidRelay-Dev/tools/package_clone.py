@@ -50,7 +50,7 @@ def copy(source, dest):
         shutil.copy2(source, dest)
 
 
-def package(binaries: Path, apk: Path, engine_source: Path):
+def package(binaries: Path, apk: Path, engine_source: Path, relay_source: Path):
     if IDENTITY != "-" and not TEAM:
         raise ValueError("Set ANDROID_RELAY_SIGN_TEAM for the signing identity.")
     entitlements = signing_entitlements(plistlib.loads((MAC / "Resources/Entitlements/AudioInput.plist").read_bytes()))
@@ -101,6 +101,9 @@ def package(binaries: Path, apk: Path, engine_source: Path):
         "RTC-SOURCE-AND-BUILD.md": ROOT / "packages/rtc/README.md"}
     for name, source in notices.items():
         copy(source, app / "Contents/Resources/RTC-Notices" / name)
+    for name in ("android-relay-service", "cloudflared"):
+        copy(relay_source / name, app / "Contents/Resources/HostServices" / name)
+    copy(MAC / "Resources/cloudflared-LICENSE.txt", app / "Contents/Resources/HostServices-Notices/cloudflared-Apache-2.0.txt")
     for bundle in (app, phone):
         for language in ("ko", "en"):
             copy(MAC / "Sources/AndroidRelayCore/Resources" / (language + ".lproj"), bundle / "Contents/Resources" / (language + ".lproj"))
@@ -134,7 +137,10 @@ def package(binaries: Path, apk: Path, engine_source: Path):
     for path in paths:
         if path.is_symlink():
             continue
-        macho = path.is_file() and path.open("rb").read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
+        macho = False
+        if path.is_file():
+            with path.open("rb") as stream:
+                macho = stream.read(4) in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
         if macho or (path.is_dir() and path.suffix in (".app", ".framework", ".bundle")):
             sign_code(path, ent)
     sign_code(app, ent)
@@ -155,5 +161,6 @@ if __name__ == "__main__":
     parser.add_argument("--binaries", required=True, type=Path)
     parser.add_argument("--apk", required=True, type=Path)
     parser.add_argument("--engine", required=True, type=Path)
+    parser.add_argument("--relay", required=True, type=Path)
     args = parser.parse_args()
-    package(args.binaries, args.apk, args.engine)
+    package(args.binaries, args.apk, args.engine, args.relay)

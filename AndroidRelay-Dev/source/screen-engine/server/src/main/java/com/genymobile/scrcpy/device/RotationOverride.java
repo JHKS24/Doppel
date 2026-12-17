@@ -1,6 +1,5 @@
 package com.genymobile.scrcpy.device;
 
-/** One cleanup owner holds the display lock for this policy's entire lifetime. */
 public final class RotationOverride {
     public interface Display {
         int currentUserId();
@@ -38,8 +37,6 @@ public final class RotationOverride {
         boolean frozen = display.frozen();
         int userRotation = display.userRotation();
         int current = owned && frozen && userRotation == requestedRotation ? requestedRotation : display.renderedRotation();
-        // A Settings/user intervention becomes the new baseline only after
-        // another explicit button press; close must not overwrite it.
         if (!owned || !frozen || userRotation != requestedRotation) {
             originalFrozen = frozen;
             originalRotation = userRotation;

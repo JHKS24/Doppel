@@ -63,8 +63,6 @@ sc_decoder_close(struct sc_decoder *decoder) {
 #endif
 }
 
-// Drain before retrying an input rejected with EAGAIN. The packet remains owned
-// by the caller until send_packet accepts it; receiving frames does not consume it.
 static bool
 sc_decoder_drain(struct sc_decoder *decoder, bool *received) {
     for (;;) {
@@ -115,17 +113,12 @@ sc_decoder_drain(struct sc_decoder *decoder, bool *received) {
                  decoder->name);
             decoder->reported_hardware_frame = true;
         }
-        // With zero-copy drawing on, the hardware frame goes to the window
-        // as it is; the window downloads it itself if it cannot draw it.
         if (output->format == AV_PIX_FMT_VIDEOTOOLBOX
                 && !sc_relay_zero_copy_enabled()) {
             ret = sc_relay_videotoolbox_download(decoder->software_frame, output);
             if (ret < 0) {
                 av_frame_unref(decoder->frame);
                 av_frame_unref(decoder->software_frame);
-                // The encoded packet was decoded successfully. A temporary
-                // local copy failure loses only this display frame; later
-                // packets still carry the decoder's valid reference chain.
                 if (ret == AVERROR(ENOMEM) || ret == AVERROR(EAGAIN)
                         || ret == AVERROR(EIO) || ret == AVERROR_EXTERNAL) continue;
                 LOGE("Decoder '%s': could not map VideoToolbox frame: %d",
@@ -136,8 +129,6 @@ sc_decoder_drain(struct sc_decoder *decoder, bool *received) {
         }
 #endif
         bool ok = sc_frame_source_sinks_push(&decoder->frame_source, output);
-        // Keep software storage for the next hardware download. The converter
-        // checks writability and allocates separately while a sink retains it.
         av_frame_unref(decoder->frame);
         if (!ok) {
             // Error already logged
@@ -151,7 +142,7 @@ sc_decoder_drain(struct sc_decoder *decoder, bool *received) {
 static bool
 sc_decoder_push(struct sc_decoder *decoder, const AVPacket *packet) {
     if (packet->pts == AV_NOPTS_VALUE) {
-        return true; // codec configuration is handled by the demuxer
+        return true;
     }
 
     for (;;) {
@@ -162,12 +153,10 @@ sc_decoder_push(struct sc_decoder *decoder, const AVPacket *packet) {
                 return false;
             }
             if (!received) {
-                // FFmpeg forbids EAGAIN on both ends without progress. Do not
-                // spin forever or silently skip a reference-dependent packet.
                 LOGE("Decoder '%s': send/receive made no progress", decoder->name);
                 return false;
             }
-            continue; // resubmit the SAME packet, not the next packet
+            continue;
         }
         if (ret < 0) {
             LOGE("Decoder '%s': could not send packet: %d", decoder->name, ret);

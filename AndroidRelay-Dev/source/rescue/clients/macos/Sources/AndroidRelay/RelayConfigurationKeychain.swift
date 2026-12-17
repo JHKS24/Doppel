@@ -11,16 +11,24 @@ struct RelayConfigurationKeychain: Sendable {
     private let forbidInteraction: @Sendable () -> OSStatus
     private let addMigratedItem: @Sendable ([String: Any]) -> OSStatus
     private let readItem: @Sendable ([String: Any]) -> (OSStatus, Data?)
-    init(backend: Backend = .fileBased, identity: RelayIdentity = .current,
-         readItem: @escaping @Sendable ([String: Any]) -> (OSStatus, Data?) = { query in
-             let (status, value) = SystemKeychain.copyMatching(query)
-             return (status, value as? Data)
-         }, addMigratedItem: @escaping @Sendable ([String: Any]) -> OSStatus = { SystemKeychain.add($0) },
-         forbidInteraction: @escaping @Sendable () -> OSStatus = { SystemKeychain.setUserInteractionAllowed(false) }) {
-        self.backend = backend; self.identity = identity; self.readItem = readItem; self.addMigratedItem = addMigratedItem
+    init(
+        backend: Backend = .fileBased, identity: RelayIdentity = .current,
+        readItem: @escaping @Sendable ([String: Any]) -> (OSStatus, Data?) = { query in
+            let (status, value) = SystemKeychain.copyMatching(query)
+            return (status, value as? Data)
+        }, addMigratedItem: @escaping @Sendable ([String: Any]) -> OSStatus = { SystemKeychain.add($0) },
+        forbidInteraction: @escaping @Sendable () -> OSStatus = { SystemKeychain.setUserInteractionAllowed(false) }
+    ) {
+        self.backend = backend
+        self.identity = identity
+        self.readItem = readItem
+        self.addMigratedItem = addMigratedItem
         self.forbidInteraction = forbidInteraction
     }
-    private var usesDataProtection: Bool { if case .dataProtection = backend { return true }; return false }
+    private var usesDataProtection: Bool {
+        if case .dataProtection = backend { return true }
+        return false
+    }
     private var service: String { identity.pairingKeychainService }
     private let account = "primary-device"
 
@@ -45,7 +53,9 @@ struct RelayConfigurationKeychain: Sendable {
     }
 
     func load(allowAuthenticationUI: Bool = false) throws -> RelayConnectionConfiguration? {
-        guard let data = try loadData(account: account, allowAuthenticationUI: allowAuthenticationUI) else { return nil }
+        guard let data = try loadData(account: account, allowAuthenticationUI: allowAuthenticationUI) else {
+            return nil
+        }
         return try JSONDecoder().decode(RelayConnectionConfiguration.self, from: data)
     }
 
@@ -56,7 +66,9 @@ struct RelayConfigurationKeychain: Sendable {
     }
 
     func loadDevices(allowAuthenticationUI: Bool = false) throws -> PairedDevices? {
-        guard let data = try loadData(account: "paired-devices-v1", allowAuthenticationUI: allowAuthenticationUI) else { return nil }
+        guard let data = try loadData(account: "paired-devices-v1", allowAuthenticationUI: allowAuthenticationUI) else {
+            return nil
+        }
         return try JSONDecoder().decode(PairedDevices.self, from: data)
     }
 
@@ -66,16 +78,20 @@ struct RelayConfigurationKeychain: Sendable {
 
     func migrateAccessFromUserAction(scope: CloneKeychainMigration.Scope) throws {
         guard identity.isClone, !usesDataProtection else { throw RelayKeychainError.operationFailed(errSecParam) }
-        try CloneKeychainMigration.migrate(scope: scope, read: { account, interactive in
-            try migrationRead(account: account, interactive: interactive)
-        }, saveExisting: { account, _ in
-            var query = query(for: account)
-            query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
-            let status = SystemKeychain.update(query, [kSecAttrService as String: service])
-            guard status == errSecSuccess else { throw RelayKeychainError.operationFailed(status) }
-        }, pairedAccounts: { data in
-            try JSONDecoder().decode(PairedDevices.self, from: data).devices.map { floorAccount($0) }
-        })
+        try CloneKeychainMigration.migrate(
+            scope: scope,
+            read: { account, interactive in
+                try migrationRead(account: account, interactive: interactive)
+            },
+            saveExisting: { account, _ in
+                var query = query(for: account)
+                query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+                let status = SystemKeychain.update(query, [kSecAttrService as String: service])
+                guard status == errSecSuccess else { throw RelayKeychainError.operationFailed(status) }
+            },
+            pairedAccounts: { data in
+                try JSONDecoder().decode(PairedDevices.self, from: data).devices.map { floorAccount($0) }
+            })
     }
 
     func verifyMigratedAccess(scope: CloneKeychainMigration.Scope) throws {
@@ -146,14 +162,17 @@ struct RelayConfigurationKeychain: Sendable {
         }
         if let data = try read(query) { return data.isEmpty ? nil : data }
         for oldService in identity.previousPairingKeychainServices {
-            var old = query; old[kSecAttrService as String] = oldService
+            var old = query
+            old[kSecAttrService as String] = oldService
             guard let data = try read(old) else { continue }
             let disabled = forbidInteraction()
             guard disabled == errSecSuccess else { throw RelayKeychainError.operationFailed(disabled) }
             var item = self.query(for: account)
             item[kSecValueData as String] = data
             item[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
-            if usesDataProtection { item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
+            if usesDataProtection {
+                item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            }
             let status = addMigratedItem(item)
             guard status == errSecSuccess || status == errSecDuplicateItem else {
                 throw RelayKeychainError.operationFailed(status)

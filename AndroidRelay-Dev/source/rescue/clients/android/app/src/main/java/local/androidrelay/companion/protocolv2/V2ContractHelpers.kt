@@ -22,7 +22,7 @@ class V2BulkHeader(val transferID: String,val offset: ULong,val length: Int,sha2
     val sha256: ByteArray=sha256.copyOf()
     init {
         require(transferID.length==36 && UUID.fromString(transferID).toString()==transferID)
-        require(offset<=2147483648uL && length in 1..32768 && length.toULong()<=2147483648uL-offset && sha256.size==32)
+        require(length in 1..32768 && offset<=Long.MAX_VALUE.toULong()-length.toULong() && sha256.size==32)
     }
     fun encodeHeader(): ByteArray = byteArrayOf(65,82,66,50)+V2Bytes.unhex(transferID.replace("-",""))+V2Bytes.be(offset,8)+V2Bytes.be(length.toULong(),4)+sha256
     fun encodeRecord(payload: ByteArray): ByteArray {

@@ -33,7 +33,7 @@ import SwiftUI
             root.mobileData.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             root.service.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             DistributedNotificationCenter.default().publisher(for: AppLanguagePreference.changedNotification)
-                .map { _ in () }.eraseToAnyPublisher()
+                .map { _ in () }.eraseToAnyPublisher(),
         ]
         Publishers.MergeMany(changes).receive(on: DispatchQueue.main).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshHost() }
@@ -63,8 +63,14 @@ import SwiftUI
     }
 
     func retry() {
-        if host.retry == .tryPathAgain, let root { root.retryScreenPath(); return }
-        if host.retry == .repairConnection, let root { root.repairScreenRequest(); return }
+        if host.retry == .tryPathAgain, let root {
+            root.retryScreenPath()
+            return
+        }
+        if host.retry == .repairConnection, let root {
+            root.repairScreenRequest()
+            return
+        }
         action?(.retry)
     }
 
@@ -74,7 +80,10 @@ import SwiftUI
     }
 
     func wake() {
-        guard let root else { action?(.wake); return }
+        guard let root else {
+            action?(.wake)
+            return
+        }
         wakeOutcome = nil
         refreshHost()
         let showing = showing
@@ -94,7 +103,9 @@ import SwiftUI
         guard host.ownsWindow != heldForCommandFailure else { return }
         heldForCommandFailure = host.ownsWindow
         if heldForCommandFailure {
-            present(title: lastTitle ?? MirrorWindowTitle.make(name: root?.pairings.main?.name, model: nil, covering: false),
+            present(
+                title: lastTitle
+                    ?? MirrorWindowTitle.make(name: root?.pairings.main?.name, model: nil, covering: false),
                 activate: false)
         } else if !requestedByController {
             window?.orderOut(nil)
@@ -104,13 +115,18 @@ import SwiftUI
     private func present(title: String, activate: Bool) {
         guard NSApp != nil else { return }
         if window == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0,
-                                  width: RelayMetrics.Size.mirrorStartupWidth, height: RelayMetrics.Size.mirrorStartupHeight),
-                                  styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false; window.delegate = self
+            let window = NSWindow(
+                contentRect: NSRect(
+                    x: 0, y: 0,
+                    width: RelayMetrics.Size.mirrorStartupWidth, height: RelayMetrics.Size.mirrorStartupHeight),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.delegate = self
             window.contentView = content()
-            window.minSize = NSSize(width: RelayMetrics.Size.mirrorStartupMinWidth, height: RelayMetrics.Size.mirrorStartupMinHeight)
-            window.center(); self.window = window
+            window.minSize = NSSize(
+                width: RelayMetrics.Size.mirrorStartupMinWidth, height: RelayMetrics.Size.mirrorStartupMinHeight)
+            window.center()
+            self.window = window
         }
         lastTitle = title
         window?.title = title
@@ -141,7 +157,8 @@ private struct MirrorStartupView: View {
             if host.showsProgress {
                 ProgressView().accessibilityLabel(host.title)
             } else if host.blocked {
-                Image(systemName: "exclamationmark.circle").font(.title).foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName: "exclamationmark.circle").font(.title).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
             Text(host.title).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)

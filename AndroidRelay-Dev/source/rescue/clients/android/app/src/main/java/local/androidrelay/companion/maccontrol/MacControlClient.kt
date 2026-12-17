@@ -45,6 +45,15 @@ data class MacControlUiState(
 )
 
 object MacControlClient {
+    private var doppSupported = false
+    internal fun doppUnavailable(): String? = when {
+        !state.connected -> UiText.text("Mac에 연결한 뒤 새로고침하세요.")
+        !doppSupported -> UiText.text("Doppel을 업데이트하고 Mac에 다시 연결하세요.")
+        else -> null
+    }
+    internal fun doppRequest(query: DoppChatQuery, reply: (MacControlReply?) -> Unit) {
+        typed(MacControlCommand(MacControlAction.DOPP_CHAT, dopp = query), reply)
+    }
     private var helperSupported = false
     private var helperMinorValue=0
     private var helperPairingID: String? = null
@@ -137,6 +146,7 @@ object MacControlClient {
 
         sender = if (supported) { id, payload -> transportSend(id, payload, null) } else null
         featureEnableLease = PhoneFeatureEnableGate.capture(pairingID, token, capabilities, supported && authority != null)
+        doppSupported = supported && pairingID != null && authority != null && "doppChatV1" in capabilities
         helperSupported = supported && "helperSyncV1" in capabilities
         helperMinorValue=if (helperSupported && "helperSyncV1Minor3" in capabilities) 3 else if (helperSupported && "helperSyncV1Minor2" in capabilities) 2 else if (helperSupported && "helperSyncV1Minor1" in capabilities) 1 else 0
         helperPairingID = pairingID
@@ -418,6 +428,7 @@ object MacControlClient {
             (command.action in setOf(MacControlAction.MEDIA_STATE, MacControlAction.MEDIA_COMMAND) && !state.mediaSupported) ||
             (command.action == MacControlAction.NOTIFICATIONS && !state.notificationsSupported) ||
             (command.action in MacControlPolicy.QUICK_CONTROLS && !state.quickControlsSupported) ||
+            (command.action == MacControlAction.DOPP_CHAT && !doppSupported) ||
             (command.action in MacControlPolicy.HELPERS && !helperSupported) ||
             (command.action == MacControlAction.PERMISSION_REQUEST && !permissionRequestsSupported) ||
             (command.action == MacControlAction.ENABLE_ALL_FEATURES && featureEnableLease == null) ||
@@ -532,6 +543,7 @@ object MacControlClient {
     )
 
     private fun successMessage(action: MacControlAction): String = when (action) {
+        MacControlAction.DOPP_CHAT -> state.message
         MacControlAction.HELPER_SYNC, MacControlAction.HELPER_CONTEXT, MacControlAction.HELPER_APPLY,MacControlAction.HELPER_INFERENCE,MacControlAction.HELPER_INFERENCE_RESULT,MacControlAction.HELPER_INFERENCE_CANCEL -> ""
         MacControlAction.GET_STATE -> when {
             confirmedBrightnessError != null && confirmedVolumeError != null -> UiText.text("밝기, 소리 제어 사용 불가")
@@ -663,6 +675,12 @@ internal object MacControlJson {
                 put("playerID", media.playerID); put("revision", media.revision); put("operation", media.operation); media.position?.let { put("position", it) }
             }) }
             command.notifications?.let { put("notifications", MacNotificationJson.request(it)) }
+            command.dopp?.let { q ->
+                put("dopp", JSONObject().apply {
+                    q.cursor?.let { put("cursor", it) }
+                    q.question?.let { put("question", it) }
+                })
+            }
             command.helper?.let { put("helper", it.value) }
             command.permission?.let { put("permission", JSONObject(it.toMap())) }
             put("expiresAtEpochMilliseconds", expiresAtEpochMilliseconds ?:
@@ -672,6 +690,7 @@ internal object MacControlJson {
 
     fun decode(payload: JSONObject, acknowledgement: Boolean = false): MacControlReply {
         val reply = payload.getJSONObject("reply")
+        if (reply.has("dopp")) require(reply.keys().asSequence().toSet() == setOf("ok", "dopp"))
         if (reply.has("helper")) require(reply.keys().asSequence().toSet() == setOf("ok", "helper")) { "invalid_helper_reply" }
         val state = if (reply.has("state") && !reply.isNull("state")) {
             val value = reply.getJSONObject("state")
@@ -712,6 +731,15 @@ internal object MacControlJson {
             ok = reply.getBoolean("ok"),
             error = if (reply.has("error") && !reply.isNull("error")) reply.getString("error") else null,
             state = state,
+            dopp = reply.optJSONObject("dopp")?.let { page ->
+                val lines = page.optJSONArray("lines")?.let { rows ->
+                    List(rows.length()) { idx ->
+                        val line = rows.getJSONObject(idx)
+                        DoppChatLine(line.getString("speaker"), line.getString("text"))
+                    }
+                }
+                DoppChatPage(page.getString("cursor"), page.getString("provider"), page.getBoolean("working"), lines)
+            },
             helper = reply.optJSONObject("helper")?.let { local.androidrelay.companion.helper.HelperWireReply(it) },
             featureEnable = if (reply.has("featureEnable") && !reply.isNull("featureEnable"))
                 PhoneFeatureEnableResult.decode(reply.getJSONObject("featureEnable")) else null,

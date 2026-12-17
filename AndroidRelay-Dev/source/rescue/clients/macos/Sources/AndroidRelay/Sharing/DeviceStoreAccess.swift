@@ -20,11 +20,13 @@ struct DeviceStoreAccess: Sendable {
         Self.registry.lock.withLock {
             let key = root.standardizedFileURL.path
             if let value = Self.registry.gates[key] { return value }
-            let value = Gate(); Self.registry.gates[key] = value; return value
+            let value = Gate()
+            Self.registry.gates[key] = value
+            return value
         }
     }
     private func marker(_ device: String) -> URL {
-        let hash = SHA256.hash(data: Data(device.utf8)).map { String(format: "%02x", $0) }.joined()
+        let hash = V2Bytes.hex(Data(SHA256.hash(data: Data(device.utf8))))
         return root.appendingPathComponent(".removed-" + hash)
     }
     private func identity(_ device: String) -> String { marker(device).standardizedFileURL.path }
@@ -39,16 +41,23 @@ struct DeviceStoreAccess: Sendable {
         if FileManager.default.fileExists(atPath: marker(device).path) { throw DeviceStoreAccessError.removed }
     }
     func write<T>(_ device: String, _ body: () throws -> T) throws -> T {
-        try locked { try check(device); return try body() }
+        try locked {
+            try check(device)
+            return try body()
+        }
     }
     func begin(_ device: String) throws -> UUID {
         try write(device) {
-            let token = UUID(); gate.writers[identity(device), default: [:]][token] = {}; return token
+            let token = UUID()
+            gate.writers[identity(device), default: [:]][token] = {}
+            return token
         }
     }
     func bind(_ device: String, token: UUID, stop: @escaping @Sendable () -> Void) throws {
-        do { try write(device) { gate.writers[identity(device)]?[token] = stop } }
-        catch { stop(); throw error }
+        do { try write(device) { gate.writers[identity(device)]?[token] = stop } } catch {
+            stop()
+            throw error
+        }
     }
     func end(_ device: String, token: UUID) {
         let callbacks = locked { () -> [CheckedContinuation<Void, Never>] in
@@ -62,7 +71,8 @@ struct DeviceStoreAccess: Sendable {
     }
     func fence(_ device: String) throws {
         let stops = try locked { () -> [@Sendable () -> Void] in
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try FileManager.default.createDirectory(
+                at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try FileTransferJournal.atomic(Data(), to: marker(device))
             return Array(gate.writers[identity(device), default: [:]].values)
         }
@@ -73,8 +83,11 @@ struct DeviceStoreAccess: Sendable {
         await withCheckedContinuation { continuation in
             locked {
                 let key = identity(device)
-                if gate.writers[key]?.isEmpty != false { continuation.resume() }
-                else { gate.waiters[key, default: []].append(continuation) }
+                if gate.writers[key]?.isEmpty != false {
+                    continuation.resume()
+                } else {
+                    gate.waiters[key, default: []].append(continuation)
+                }
             }
         }
     }

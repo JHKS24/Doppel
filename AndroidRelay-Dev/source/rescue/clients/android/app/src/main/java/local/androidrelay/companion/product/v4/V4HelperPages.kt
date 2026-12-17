@@ -55,7 +55,7 @@ internal class V4HelperPages(
         const val GRANTS = "helper-grants"
         private const val JUST_CHECKED_MS = 2 * 60_000L
 
-        val titles = mapOf(MAIN to "도우미", KEY to "OpenAI API 키", MODELS to "모델과 추론", USAGE to "사용 내역", JOURNAL to "바꾼 기록",
+        val titles = mapOf(MAIN to "Dopp", KEY to "OpenAI API 키", MODELS to "모델과 추론", USAGE to "사용 내역", JOURNAL to "바꾼 기록",
             ALLOW to "허용 목록", GRANTS to "다시 묻지 않는 명령")
 
         fun owns(id: String) = id in titles
@@ -116,7 +116,6 @@ internal class V4HelperPages(
 
     private val actions get() = HelperScreenModel.actions
 
-
     private fun main(page: LinearLayout, state: HelperScreenState) {
         val settings = state.settings
         val both = settings.plan.signedIn && settings.keySaved
@@ -140,7 +139,7 @@ internal class V4HelperPages(
             page.addView(resetNotice(), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
         page.addView(group(listOf(
-            row(UiText.text("도우미가 바꿀 때"), value = HelperWords.applyMode(settings.applyMode)) { chooseMode(settings.applyMode) },
+            row(UiText.text("Dopp이 바꿀 때"), value = HelperWords.applyMode(settings.applyMode)) { chooseMode(settings.applyMode) },
             row(UiText.text("허용 목록"), UiText.text("페어링, 키, 보안 설정은 빠져 있어요")) { open(ALLOW) },
             row(UiText.text("바꾼 기록")) { open(JOURNAL) },
         )))
@@ -249,7 +248,6 @@ internal class V4HelperPages(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
-
     private fun note(text: String) = words(text, 13f, theme.secondary).apply { setPadding(dp(4), dp(8), dp(4), 0) }
 
     private fun resetNotice() = LinearLayout(activity).apply {
@@ -291,7 +289,7 @@ internal class V4HelperPages(
             })
         }
         body.addView(note(HelperAuthorityWords.scopeNote()))
-        sheet = V4Sheet.show(activity, ui, UiText.text("도우미가 바꿀 때"), body)
+        sheet = V4Sheet.show(activity, ui, UiText.text("Dopp이 바꿀 때"), body)
     }
 
     private fun shell(page: LinearLayout, state: HelperScreenState) {
@@ -374,7 +372,6 @@ internal class V4HelperPages(
         sheet = V4Sheet.show(activity, ui, UiText.text("판정 강도"), body)
     }
 
-
     private fun grants(page: LinearLayout, state: HelperScreenState) {
         if (state.grants.isEmpty()) {
             page.addView(note(UiText.text("다시 묻지 않는 명령이 없어요")))
@@ -435,7 +432,6 @@ internal class V4HelperPages(
         ))
     }
 
-
     private fun models(page: LinearLayout, state: HelperScreenState) {
         if (state.priceChanges.isNotEmpty()) {
             page.addView(label(UiText.text("가격이 바뀌었어요")))
@@ -489,7 +485,6 @@ internal class V4HelperPages(
         if (id == MODELS) models(page, HelperScreenModel.state)
         if (id == USAGE) usage(page, HelperScreenModel.state)
     }
-
 
     private fun usage(page: LinearLayout, state: HelperScreenState) {
         val settings = state.settings
@@ -593,11 +588,10 @@ internal class V4HelperPages(
 
     private fun count(value: Int) = String.format(if (UiText.language == "en") java.util.Locale.ENGLISH else java.util.Locale.KOREAN, "%,d", value)
 
-
     private fun journal(page: LinearLayout, state: HelperScreenState) {
         page.addView(words(UiText.text("90일 동안 남겨요"), 13f, theme.secondary).apply { setPadding(dp(4), 0, dp(4), dp(10)) })
         if (state.journal.isEmpty()) {
-            page.addView(words(UiText.text("도우미가 바꾼 설정이 없어요"), 15f, theme.secondary).apply { setPadding(dp(4), dp(4), dp(4), dp(4)) })
+            page.addView(words(UiText.text("Dopp이 바꾼 설정이 없어요"), 15f, theme.secondary).apply { setPadding(dp(4), dp(4), dp(4), dp(4)) })
             return
         }
         val now = System.currentTimeMillis()
@@ -626,7 +620,6 @@ internal class V4HelperPages(
         }))
     }
 
-
     private fun allowlist(page: LinearLayout, state: HelperScreenState) {
         HelperDevice.values().forEach { device ->
             val rows = state.allowlist.filter { it.device == device }
@@ -638,7 +631,6 @@ internal class V4HelperPages(
             setPadding(dp(4), dp(12), dp(4), 0)
         })
     }
-
 
     private inner class KeyPage(page: LinearLayout) {
         private val field: EditText = ui.field(UiText.text("sk-로 시작하는 키")).apply {
@@ -683,7 +675,7 @@ internal class V4HelperPages(
             page.addView(LinearLayout(activity).apply {
                 setPadding(dp(16), dp(16), dp(16), dp(16))
                 background = theme.rounded(palette.surface, 16, stroke = palette.line)
-                addView(words(UiText.text("Mac의 도우미 설정에서 폰으로 보내기를 누르면, 이 폰에서 받을지 물어요.")))
+                addView(words(UiText.text("Mac의 Dopp 설정에서 폰으로 보내기를 누르면, 이 폰에서 받을지 물어요.")))
             })
             page.addView(View(activity), LinearLayout.LayoutParams(1, dp(16)))
             page.addView(group(listOf(row(UiText.text("OpenAI 키 관리 열기"), UiText.text("폰을 잃어버리면 여기서 이 키를 지워요"),
@@ -790,8 +782,8 @@ internal class V4HelperPages(
         val facts = mutableListOf(
             UiText.text("등급") to HelperAuthorityWords.kind(card.kind),
             UiText.text("어디서") to UiText.text("이 폰, 셸 권한"),
-            UiText.text("도우미가 말한 목적") to card.reason,
-            UiText.text("도우미의 예상") to card.expected,
+            UiText.text("Dopp이 말한 목적") to card.reason,
+            UiText.text("Dopp의 예상") to card.expected,
         )
         card.connectionTarget?.let { facts += UiText.text("연결 대상") to it }
         facts += UiText.text("시간 상한") to UiText.format("최대 {0}초", card.timeoutSeconds)
@@ -804,7 +796,7 @@ internal class V4HelperPages(
                 addView(section(name, words(value, 15f, theme.label)), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             }
             judgeOpinion(card)?.let { addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) }) }
-            addView(words(UiText.text("정한 명령만 돌릴 수 있어요. 키와 문자, 알림 내용, 도우미 권한에 닿는 명령은 목록에 없어요."), 13f, theme.secondary),
+            addView(words(UiText.text("정한 명령만 돌릴 수 있어요. 키와 문자, 알림 내용, Dopp 권한에 닿는 명령은 목록에 없어요."), 13f, theme.secondary),
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
             addView(words(UiText.text("출력에서 개인정보를 가리지만, 모두 찾아내지는 못할 수 있어요."), 13f, theme.secondary),
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
@@ -888,10 +880,9 @@ internal class V4HelperPages(
     fun planNotice(closed: () -> Unit): Dialog {
         fun read() { actions?.acknowledgePlanNotice(); closed() }
         return ui.message(UiText.text("ChatGPT 플랜을 쓰고 있어요"),
-            UiText.text("도우미 질문은 ChatGPT 플랜의 사용량으로 처리해요. 사용량은 ChatGPT 설정에서 관리해요."),
+            UiText.text("Dopp 질문은 ChatGPT 플랜의 사용량으로 처리해요. 사용량은 ChatGPT 설정에서 관리해요."),
             listOf(ProductDialogAction(UiText.text("확인"), ProductDialogAction.Role.PRIMARY) { read() }), onCancel = { read() })
     }
-
 
     private fun dp(value: Int) = theme.dp(value)
 
@@ -1027,10 +1018,10 @@ internal object V4HelperNotice {
     @Volatile var undo: ((Context, String, () -> Unit) -> Unit)? = null
 
     fun title(change: HelperDebugChange): String = UiText.format(when {
-        change.byMac && change.turnedOn -> "Mac 도우미가 {0}을 켰어요"
-        change.byMac -> "Mac 도우미가 {0}을 껐어요"
-        change.turnedOn -> "도우미가 {0}을 켰어요"
-        else -> "도우미가 {0}을 껐어요"
+        change.byMac && change.turnedOn -> "Mac Dopp이 {0}을 켰어요"
+        change.byMac -> "Mac Dopp이 {0}을 껐어요"
+        change.turnedOn -> "Dopp이 {0}을 켰어요"
+        else -> "Dopp이 {0}을 껐어요"
     }, change.setting)
 
     fun text(change: HelperDebugChange): String {
@@ -1040,7 +1031,7 @@ internal object V4HelperNotice {
 
     fun post(context: Context, change: HelperDebugChange) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, UiText.text("도우미가 바꾼 설정"), NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, UiText.text("Dopp이 바꾼 설정"), NotificationManager.IMPORTANCE_HIGH))
         fun action(name: String, label: String, code: Int) = Notification.Action.Builder(null, label,
             PendingIntent.getBroadcast(context, change.operationId.hashCode() * 4 + code,
                 Intent(name).setClass(context, HelperNoticeReceiver::class.java).putExtra(EXTRA_OPERATION, change.operationId),
@@ -1072,10 +1063,10 @@ internal object V4HelperNotice {
 
     fun postCard(context: Context, cardId: String, command: Boolean) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.createNotificationChannel(NotificationChannel(CARD_CHANNEL, UiText.text("도우미가 묻는 것"), NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(CARD_CHANNEL, UiText.text("Dopp이 묻는 것"), NotificationManager.IMPORTANCE_HIGH))
         val icon = local.androidrelay.companion.R.drawable.product_notification
-        val hidden = Notification.Builder(context, CARD_CHANNEL).setSmallIcon(icon).setContentTitle(UiText.text("도우미")).build()
-        val title = UiText.text(if (command) "도우미가 명령을 실행해도 되는지 물어요" else "도우미가 잠시 멈췄어요")
+        val hidden = Notification.Builder(context, CARD_CHANNEL).setSmallIcon(icon).setContentTitle(UiText.text("Dopp")).build()
+        val title = UiText.text(if (command) "Dopp이 명령을 실행해도 되는지 물어요" else "Dopp이 잠시 멈췄어요")
         val text = UiText.text(if (command) "열어서 명령을 보고 실행할지 정해 주세요." else "열어서 한 일을 보고 계속할지 정해 주세요.")
         val builder = Notification.Builder(context, CARD_CHANNEL)
             .setSmallIcon(icon)
@@ -1110,7 +1101,7 @@ internal object V4HelperNotice {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(NotificationChannel(KEY_CHANNEL, UiText.text("OpenAI 키 받기"), NotificationManager.IMPORTANCE_HIGH))
         val icon = local.androidrelay.companion.R.drawable.product_notification
-        val hidden = Notification.Builder(context, KEY_CHANNEL).setSmallIcon(icon).setContentTitle(UiText.text("도우미")).build()
+        val hidden = Notification.Builder(context, KEY_CHANNEL).setSmallIcon(icon).setContentTitle(UiText.text("Dopp")).build()
         val builder = Notification.Builder(context, KEY_CHANNEL)
             .setSmallIcon(icon)
             .setContentTitle(UiText.text("Mac에서 OpenAI 키를 보냈어요"))

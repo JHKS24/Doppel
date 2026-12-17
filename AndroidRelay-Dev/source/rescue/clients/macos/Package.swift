@@ -1,8 +1,10 @@
+import Foundation
 // swift-tools-version: 6.2
 import PackageDescription
-import Foundation
 
-let rtcLibraryPath = ProcessInfo.processInfo.environment["ANDROID_RELAY_RTC_LIBRARY_PATH"] ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+let rtcLibraryPath =
+    ProcessInfo.processInfo.environment["ANDROID_RELAY_RTC_LIBRARY_PATH"]
+    ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent("../../.deps/build/rtc-macos/combined").standardizedFileURL.path
 let webRTCPath: String
 if let input = ProcessInfo.processInfo.environment["ANDROID_RELAY_WEBRTC_INPUTS"] {
@@ -10,7 +12,8 @@ if let input = ProcessInfo.processInfo.environment["ANDROID_RELAY_WEBRTC_INPUTS"
     let packageParts = URL(fileURLWithPath: #filePath).deletingLastPathComponent().standardizedFileURL.pathComponents
     let inputParts = URL(fileURLWithPath: input + "/framework/WebRTC.xcframework").standardizedFileURL.pathComponents
     let common = zip(packageParts, inputParts).prefix(while: { $0 == $1 }).count
-    webRTCPath = (Array(repeating: "..", count: packageParts.count - common) + inputParts.dropFirst(common)).joined(separator: "/")
+    webRTCPath = (Array(repeating: "..", count: packageParts.count - common) + inputParts.dropFirst(common)).joined(
+        separator: "/")
 } else {
     webRTCPath = "../../.deps/google-webrtc-145.17.0/WebRTC.xcframework"
 }
@@ -25,7 +28,7 @@ let package = Package(
         .library(name: "AndroidRelayCore", targets: ["AndroidRelayCore"]),
         .executable(name: "AndroidRelay", targets: ["AndroidRelay"]),
         .executable(name: "AndroidRelayPhone", targets: ["AndroidRelayPhone"]),
-        .executable(name: "AndroidRelayLoginItem", targets: ["AndroidRelayLoginItem"])
+        .executable(name: "AndroidRelayLoginItem", targets: ["AndroidRelayLoginItem"]),
     ],
     dependencies: [.package(path: "../../packages/interaction-core")],
     targets: [
@@ -45,7 +48,7 @@ let package = Package(
                 "AndroidRelayCore",
                 "WebRTC",
                 "RelayVideoCore",
-                .product(name: "RelayInteractionCore", package: "interaction-core")
+                .product(name: "RelayInteractionCore", package: "interaction-core"),
             ],
             path: "Sources/AndroidRelay",
             linkerSettings: [
@@ -59,7 +62,7 @@ let package = Package(
                 .linkedFramework("UserNotifications"),
                 .linkedFramework("CoreMediaIO"),
                 .linkedFramework("SystemExtensions"),
-                .linkedFramework("CoreImage")
+                .linkedFramework("CoreImage"),
             ]
         ),
         .executableTarget(

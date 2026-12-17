@@ -17,7 +17,6 @@ class BulkTransferService(
     private val read: (String, Long, Int) -> ByteArray,
     private val publish: (V2TransferOffer, File) -> Unit,
     private val retireSource: (String) -> Unit,
-    private val externalReserved: ((File) -> Long)? = null,
     private val publishScoped: ((String, V2TransferOffer, File) -> Unit)? = null,
     private val companionPairingAllowed: (String) -> Boolean = { true },
     private val companionUpdateChanged: () -> Unit = {},
@@ -31,7 +30,7 @@ class BulkTransferService(
     @Synchronized fun companionUpdateStatus(pairingID: String): V2TransferStatus? =
         stores[pairingID]?.companionUpdateStatus()
     private fun permitted(pairingID: String, offer: V2TransferOffer, outgoing: Boolean, session: Any, route: String): Boolean =
-        allowed(offer, outgoing) && (!outgoing || outgoingPairingAllowed(pairingID)) && (offer.purpose != V2TransferPurpose.COMPANIONUPDATE ||
+        allowed(offer, outgoing) && ((!outgoing && offer.folderToken == null) || outgoingPairingAllowed(pairingID)) && (offer.purpose != V2TransferPurpose.COMPANIONUPDATE ||
             (companionPairingAllowed(pairingID) && companionRouteAllowed(session, route)))
     private fun <T> outgoingAuthority(pairing: String, outgoing: Boolean, action: () -> T): T {
         if (!outgoing) return action()
@@ -77,7 +76,7 @@ class BulkTransferService(
     }
     private fun store(pairing: String): BulkTransferStore {
         SafeTransferStore.validID(pairing)
-        return stores.getOrPut(pairing) { File(root, pairing).let { directory -> BulkTransferStore(directory, externalReserved = externalReserved?.let { reserved -> { reserved(directory) } }) } }
+        return stores.getOrPut(pairing) { BulkTransferStore(File(root, pairing)) }
     }
     override fun control(pairingID: String, session: Any, route: String, message: V2Wire, send: (V2Wire) -> Boolean) =
         controlWithBytes(pairingID, session, route, message, { false }, send)
@@ -308,7 +307,7 @@ class BulkTransferService(
                     it.allows("files") || (outgoing && it.allows("photos") && offer.mime?.let(PhotosMimePolicy::supports) == true)
                 } }, outbox::manifest, outbox::read,
                 { offer, file -> DownloadPublisher(app).publish(FileManifest(offer.transferID, offer.name ?: offer.transferID,
-                    offer.size, offer.sha256, offer.mime ?: "application/octet-stream"), file) }, outbox::acknowledge, { directory -> TransferStagingBudget.reserved(app.filesDir, directory) },
+                    offer.size, offer.sha256, offer.mime ?: "application/octet-stream", offer.folderToken), file) }, outbox::acknowledge,
                 { pairing, offer, file -> local.androidrelay.companion.relay.GatewayUpdates.stage(app, pairing, offer, file) },
                 companionPairingAllowed = { owner -> local.androidrelay.companion.relay.RelayConfigurationStore.load(app)?.pairingID == owner },
                 companionUpdateChanged = { signals.post { ProductSignals.changed() }; Unit },

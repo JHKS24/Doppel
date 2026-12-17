@@ -1,9 +1,10 @@
-# Doppel 1.0.0 빌드
+# Doppel 1.0.1 빌드
 
 [English](BUILDING.md)
 
 Apple Silicon Mac, macOS 14 이상, Xcode와 Swift tools 6.2 이상, Python 3,
-Git, curl, wget, autoconf, automake, GNU libtool, nasm이 필요합니다.
+Git, curl, wget, autoconf, automake, GNU libtool, nasm과 릴레이 서비스용
+Rust(cargo)가 필요합니다.
 JDK 17과 Android SDK의 `platforms;android-35`, `build-tools;35.0.0`,
 `ndk;28.1.13356709`, `cmake;3.22.1`, `platform-tools` 37.0.1을 설치합니다.
 동봉된 화면 서버를 다시 빌드할 때는 Android 36을 씁니다.
@@ -52,8 +53,9 @@ bash "$KIT/tools/fetch_native_inputs.sh"
 dav1d 1.5.3과 libusb 1.0.30을 빌드하고 SDL 3.4.12와 FFmpeg 8.1.2를
 `AndroidRelay-Dev/work/native-cache`에 받습니다. 다운로드 해시를 확인합니다.
 준비된 캐시가 있으면 `ANDROID_RELAY_CLONE_NATIVE_CACHE`에 경로를 지정하고
-이 명령을 건너뜁니다. 캐시에는 `venv/bin`, 같은 소스 아카이브와
-`engine/app/deps/work/install/macos-native-static`이 있어야 합니다.
+이 명령을 건너뜁니다. 캐시에는 `venv/bin`, `engine/app/deps/work/install/macos-native-static`,
+그리고 `engine/app/deps/work/sources`에 SDL과 FFmpeg 아카이브, 풀어 둔
+`dav1d-1.5.3`과 `libusb-1.0.30` 폴더가 있어야 합니다.
 앱 빌드는 캐시를 읽고, 패치된 SDL과 FFmpeg를 이 체크아웃에서 빌드합니다.
 
 ## 앱 빌드
@@ -63,9 +65,15 @@ bash "$KIT/tools/clone_android.sh" :app:assembleCloneDebug -PrelayCloneUseDebugK
 bash "$KIT/tools/clone_mac.sh" "$RES/clients/android/app/build/outputs/apk/clone/debug/app-clone-debug.apk"
 ```
 
+`clone_mac.sh`는 cargo로 릴레이 서비스도 빌드하고 고정된 `cloudflared`
+2026.12.0 실행 파일을 넣습니다. cloudflared 압축 파일은
+`AndroidRelay-Dev/work/cache`에 한 번 내려받고 SHA-256을 확인합니다. cargo는
+처음 한 번 `Cargo.lock`에 고정된 crate를 받으려고 네트워크를 씁니다.
+
 APK는 `clients/android/app/build/outputs/apk/clone/debug`, Mac 앱은
 `AndroidRelay-Dev/work/build/clone-package/Doppel.app`에 생깁니다.
-Mac 앱은 기본적으로 임시 서명하며 APK, 화면 엔진과 제품 리소스를 담습니다.
+Mac 앱은 기본적으로 임시 서명하며 APK, 화면 엔진, 릴레이 서비스, cloudflared와
+제품 리소스를 담습니다.
 이 명령은 앱을 설치하지 않습니다.
 
 ## 출시 서명
@@ -92,5 +100,5 @@ codesign --verify --deep --strict "$KIT/work/build/clone-package/Doppel.app"
 ```
 
 서명된 APK는 `clients/android/app/build/outputs/apk/clone/release`에 생깁니다.
-표시 버전은 1.0.0이며 Mac 빌드 316과 Android versionCode 256을 유지합니다.
+버전은 1.0.1, Mac 빌드는 335, Android versionCode는 267입니다.
 업데이트를 배포하기 전에는 사용하지 않은 더 높은 빌드 번호를 지정합니다.

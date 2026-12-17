@@ -23,26 +23,41 @@ actor PhoneMediaReadBroker {
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
-                guard !closed else { continuation.resume(throwing: PhoneMediaError.closed); return }
+                guard !closed else {
+                    continuation.resume(throwing: PhoneMediaError.closed)
+                    return
+                }
                 guard queue.count + active.values.reduce(0, { $0 + $1.consumers.count }) < 20 else {
-                    continuation.resume(throwing: PhoneMediaError.busy); return
+                    continuation.resume(throwing: PhoneMediaError.busy)
+                    return
                 }
                 if active[page]?.consumers.isEmpty == false {
                     active[page]?.consumers[consumer] = continuation
                 } else if active.count < 4, active[page] == nil {
                     start(.init(id: consumer, page: page, count: count, continuation: continuation))
                 } else {
-                    guard queue.count < 16 else { continuation.resume(throwing: PhoneMediaError.busy); return }
+                    guard queue.count < 16 else {
+                        continuation.resume(throwing: PhoneMediaError.busy)
+                        return
+                    }
                     queue.append(.init(id: consumer, page: page, count: count, continuation: continuation))
                 }
             }
-        } onCancel: { Task { await self.cancel(consumer) } }
+        } onCancel: {
+            Task { await self.cancel(consumer) }
+        }
     }
     private func start(_ waiting: Waiting) {
-        let id = UUID(), page = waiting.page, count = waiting.count, source = source
+        let id = UUID()
+        let page = waiting.page
+        let count = waiting.count
+        let source = source
         let task = Task {
             let result: Result<Data, Error>
-            do { try Task.checkCancellation(); result = .success(try await source(page, count)) } catch { result = .failure(error) }
+            do {
+                try Task.checkCancellation()
+                result = .success(try await source(page, count))
+            } catch { result = .failure(error) }
             complete(page: page, id: id, result: result)
         }
         active[page] = .init(id: id, task: task, consumers: [waiting.id: waiting.continuation])
@@ -52,11 +67,13 @@ actor PhoneMediaReadBroker {
     }
     private func complete(page: Int64, id: UUID, result: Result<Data, Error>) {
         guard active[page]?.id == id, let old = active.removeValue(forKey: page) else { return }
-        old.consumers.values.forEach { $0.resume(with: result) }; drain()
+        old.consumers.values.forEach { $0.resume(with: result) }
+        drain()
     }
     private func cancel(_ consumer: UUID) {
         if let index = queue.firstIndex(where: { $0.id == consumer }) {
-            queue.remove(at: index).continuation.resume(throwing: CancellationError()); return
+            queue.remove(at: index).continuation.resume(throwing: CancellationError())
+            return
         }
         for page in Array(active.keys) {
             if let continuation = active[page]?.consumers.removeValue(forKey: consumer) {
@@ -68,14 +85,19 @@ actor PhoneMediaReadBroker {
     }
     private func drain() {
         guard !closed else { return }
-        while active.count < 4, let index = queue.firstIndex(where: { active[$0.page] == nil }) { start(queue.remove(at: index)) }
+        while active.count < 4, let index = queue.firstIndex(where: { active[$0.page] == nil }) {
+            start(queue.remove(at: index))
+        }
     }
     func close() {
-        guard !closed else { return }; closed = true
+        guard !closed else { return }
+        closed = true
         active.values.forEach { work in
-            work.task.cancel(); work.consumers.values.forEach { $0.resume(throwing: PhoneMediaError.closed) }
+            work.task.cancel()
+            work.consumers.values.forEach { $0.resume(throwing: PhoneMediaError.closed) }
         }
         active.removeAll()
-        queue.forEach { $0.continuation.resume(throwing: PhoneMediaError.closed) }; queue.removeAll()
+        queue.forEach { $0.continuation.resume(throwing: PhoneMediaError.closed) }
+        queue.removeAll()
     }
 }

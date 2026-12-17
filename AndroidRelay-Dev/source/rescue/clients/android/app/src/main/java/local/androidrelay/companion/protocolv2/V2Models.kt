@@ -82,7 +82,8 @@ enum class V2ErrorCode(val wire: String) {
     FOLDER_PERMISSION_LOST("folder_permission_lost"),
     FOLDER_MISSING("folder_missing"),
     FOLDER_PROVIDER_ERROR("folder_provider_error"),
-    SHELL_BOOTSTRAP_REQUIRED("shell_bootstrap_required");
+    SHELL_BOOTSTRAP_REQUIRED("shell_bootstrap_required"),
+    NAME_TAKEN("name_taken");
     companion object { fun fromWire(value: String): V2ErrorCode = entries.firstOrNull { it.wire == value } ?: error("invalid") }
 }
 
@@ -538,7 +539,7 @@ data class V2Failure(
         require(`type` == "error")
         if (`requestID` != null) { require(`requestID`.toByteArray(Charsets.UTF_8).size in 36..36); require(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").matches(`requestID`)) }
         if (`limitBytes` != null) { require(`limitBytes` in 1L..737280L) }
-        if (`actualBytes` != null) { require(`actualBytes` in 0L..2147483648L) }
+        if (`actualBytes` != null) { require(`actualBytes` >= 0L) }
     }
     override fun toMap(): Map<String, Any?> = linkedMapOf<String, Any?>(
         "type" to `type`,
@@ -821,20 +822,22 @@ data class V2TransferOffer(
     val `windowBytes`: Long,
     val `transport`: V2Transport,
     val `name`: String? = null,
-    val `mime`: String? = null
+    val `mime`: String? = null,
+    val `folderToken`: String? = null
 ) : V2Wire {
     init { validate() }
     override fun validate() {
         require(`type` == "transferOffer")
         require(`transferID`.toByteArray(Charsets.UTF_8).size in 36..36)
         require(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").matches(`transferID`))
-        require(`size` in 0L..2147483648L)
+        require(`size` >= 0L)
         require(`sha256`.toByteArray(Charsets.UTF_8).size in 64..64)
         require(Regex("^[0-9a-f]{64}$").matches(`sha256`))
         require(`chunkBytes` in 32768L..32768L)
         require(`windowBytes` in 32768L..262144L)
         if (`name` != null) { require(`name`.toByteArray(Charsets.UTF_8).size in 1..240) }
         if (`mime` != null) { require(`mime`.toByteArray(Charsets.UTF_8).size in 1..127) }
+        if (`folderToken` != null) { require(`folderToken`.toByteArray(Charsets.UTF_8).size in 1..6000) }
     }
     override fun toMap(): Map<String, Any?> = linkedMapOf<String, Any?>(
         "type" to `type`,
@@ -846,7 +849,8 @@ data class V2TransferOffer(
         "windowBytes" to `windowBytes`,
         "transport" to `transport`.wire,
         "name" to `name`?.let { it },
-        "mime" to `mime`?.let { it }
+        "mime" to `mime`?.let { it },
+        "folderToken" to `folderToken`?.let { it }
     ).filterValues { it != null }
     companion object {
         fun fromMap(m: Map<String, Any?>): V2TransferOffer = V2TransferOffer(
@@ -859,7 +863,8 @@ data class V2TransferOffer(
             `windowBytes` = v2Long(m["windowBytes"]),
             `transport` = V2Transport.fromWire(v2String(m["transport"])),
             `name` = m["name"]?.let { v2String(it) },
-            `mime` = m["mime"]?.let { v2String(it) }
+            `mime` = m["mime"]?.let { v2String(it) },
+            `folderToken` = m["folderToken"]?.let { v2String(it) }
         )
     }
 }
@@ -895,20 +900,20 @@ data class V2TransferStatus(
     val `sha256`: String,
     val `windowBytes`: Long,
     val `bindingID`: String? = null,
-    val `retentionSeconds`: Long
+    val `retentionSeconds`: Long? = null
 ) : V2Wire {
     init { validate() }
     override fun validate() {
         require(`type` == "transferStatus")
         require(`transferID`.toByteArray(Charsets.UTF_8).size in 36..36)
         require(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").matches(`transferID`))
-        require(`durableOffset` in 0L..2147483648L)
-        require(`size` in 0L..2147483648L)
+        require(`durableOffset` >= 0L)
+        require(`size` >= 0L)
         require(`sha256`.toByteArray(Charsets.UTF_8).size in 64..64)
         require(Regex("^[0-9a-f]{64}$").matches(`sha256`))
         require(`windowBytes` in 32768L..262144L)
         if (`bindingID` != null) { require(`bindingID`.toByteArray(Charsets.UTF_8).size in 32..32); require(Regex("^[0-9a-f]{32}$").matches(`bindingID`)) }
-        require(`retentionSeconds` in 0L..86400L)
+        if (`retentionSeconds` != null) { require(`retentionSeconds` in 0L..86400L) }
         require(durableOffset <= size)
     }
     override fun toMap(): Map<String, Any?> = linkedMapOf<String, Any?>(
@@ -920,7 +925,7 @@ data class V2TransferStatus(
         "sha256" to `sha256`,
         "windowBytes" to `windowBytes`,
         "bindingID" to `bindingID`?.let { it },
-        "retentionSeconds" to `retentionSeconds`
+        "retentionSeconds" to `retentionSeconds`?.let { it }
     ).filterValues { it != null }
     companion object {
         fun fromMap(m: Map<String, Any?>): V2TransferStatus = V2TransferStatus(
@@ -932,7 +937,7 @@ data class V2TransferStatus(
             `sha256` = v2String(m["sha256"]),
             `windowBytes` = v2Long(m["windowBytes"]),
             `bindingID` = m["bindingID"]?.let { v2String(it) },
-            `retentionSeconds` = v2Long(m["retentionSeconds"])
+            `retentionSeconds` = m["retentionSeconds"]?.let { v2Long(it) }
         )
     }
 }
@@ -951,7 +956,7 @@ data class V2TransferAck(
         require(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").matches(`transferID`))
         require(`bindingID`.toByteArray(Charsets.UTF_8).size in 32..32)
         require(Regex("^[0-9a-f]{32}$").matches(`bindingID`))
-        require(`durableOffset` in 0L..2147483648L)
+        require(`durableOffset` >= 0L)
         require(`windowBytes` in 32768L..262144L)
     }
     override fun toMap(): Map<String, Any?> = linkedMapOf<String, Any?>(
@@ -984,7 +989,7 @@ data class V2TransferResume(
         require(`type` == "transferResume")
         require(`transferID`.toByteArray(Charsets.UTF_8).size in 36..36)
         require(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").matches(`transferID`))
-        require(`size` in 0L..2147483648L)
+        require(`size` >= 0L)
         require(`sha256`.toByteArray(Charsets.UTF_8).size in 64..64)
         require(Regex("^[0-9a-f]{64}$").matches(`sha256`))
     }
@@ -1317,7 +1322,8 @@ data class V2Provisioning(
     val `psk`: String,
     val `macID`: String? = null,
     val `macName`: String? = null,
-    val `localOnly`: Boolean? = null
+    val `localOnly`: Boolean? = null,
+    val `fallbackRelayURL`: String? = null
 ) : V2Wire {
     init { validate() }
     override fun validate() {
@@ -1335,6 +1341,7 @@ data class V2Provisioning(
         require(Regex("^[0-9a-f]{64}$").matches(`psk`))
         if (`macID` != null) { require(`macID`.toByteArray(Charsets.UTF_8).size in 36..36); require(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").matches(`macID`)) }
         if (`macName` != null) { require(`macName`.toByteArray(Charsets.UTF_8).size in 1..256) }
+        if (`fallbackRelayURL` != null) { require(`fallbackRelayURL`.toByteArray(Charsets.UTF_8).size in 1..2048) }
     }
     override fun toString(): String = "V2Provisioning([redacted])"
     override fun toMap(): Map<String, Any?> = linkedMapOf<String, Any?>(
@@ -1348,7 +1355,8 @@ data class V2Provisioning(
         "psk" to `psk`,
         "macID" to `macID`?.let { it },
         "macName" to `macName`?.let { it },
-        "localOnly" to `localOnly`?.let { it }
+        "localOnly" to `localOnly`?.let { it },
+        "fallbackRelayURL" to `fallbackRelayURL`?.let { it }
     ).filterValues { it != null }
     companion object {
         fun fromMap(m: Map<String, Any?>): V2Provisioning = V2Provisioning(
@@ -1362,7 +1370,8 @@ data class V2Provisioning(
             `psk` = v2String(m["psk"]),
             `macID` = m["macID"]?.let { v2String(it) },
             `macName` = m["macName"]?.let { v2String(it) },
-            `localOnly` = m["localOnly"]?.let { v2Boolean(it) }
+            `localOnly` = m["localOnly"]?.let { v2Boolean(it) },
+            `fallbackRelayURL` = m["fallbackRelayURL"]?.let { v2String(it) }
         )
     }
 }

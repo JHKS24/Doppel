@@ -234,7 +234,6 @@ class ProductNotificationPrivacyActivity : local.androidrelay.companion.Localize
         bindAccess(real)
     }
 
-
     private fun bindHidden(value: Boolean?, busy: Boolean, saveFailed: Boolean) {
         val usable = value != null && !busy
         applying = true
@@ -258,7 +257,6 @@ class ProductNotificationPrivacyActivity : local.androidrelay.companion.Localize
     }
 
     private fun clearError() { errorLine.visibility = View.GONE; errorLine.tag = null }
-
 
     private fun readState(): NotificationSensitiveAccess.State? =
         if (Build.VERSION.SDK_INT < 33) NotificationSensitiveAccess.State.UNSUPPORTED

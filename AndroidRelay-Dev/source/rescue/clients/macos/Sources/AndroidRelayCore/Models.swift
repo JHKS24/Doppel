@@ -164,7 +164,9 @@ public struct ScrcpyOptions: Equatable, Sendable {
     public var maxSize: Int
     public var videoBitRateMbps: Int
     public var gatewayLocalBitRateMbps: Int? = nil
-    public var gatewayBitRateCeilingMbps: Int { min(20, max(videoBitRateMbps, gatewayLocalBitRateMbps ?? videoBitRateMbps)) }
+    public var gatewayBitRateCeilingMbps: Int {
+        min(20, max(videoBitRateMbps, gatewayLocalBitRateMbps ?? videoBitRateMbps))
+    }
     public var maxFPS: Int
     public var videoCodec: ScrcpyVideoCodec
     public var keepDeviceAwake: Bool
@@ -220,7 +222,8 @@ public struct ScrcpyOptions: Equatable, Sendable {
             "--max-fps", String(maxFPS),
             "--video-codec", videoCodec.rawValue,
             "--video-codec-options", "max-bframes=0",
-            "--window-title", MirrorWindowTitle.make(name: windowDeviceName, model: windowModel, covering: windowCovered)
+            "--window-title",
+            MirrorWindowTitle.make(name: windowDeviceName, model: windowModel, covering: windowCovered),
         ]
         if !viewOnlyProjection { result += ["--keyboard", keyboardMode.rawValue, "--mouse", mouseMode.rawValue] }
         if keepDeviceAwake && !turnDeviceScreenOff && !viewOnlyProjection { result.append("--keep-active") }
@@ -254,8 +257,8 @@ public struct ScrcpyOptions: Equatable, Sendable {
     }
 }
 
-public extension ScrcpyOptions {
-    var safePhysicalScreen: ScrcpyOptions {
+extension ScrcpyOptions {
+    public var safePhysicalScreen: ScrcpyOptions {
         var value = self
         value.turnDeviceScreenOff = false
         value.keepDeviceAwake = false
@@ -270,7 +273,8 @@ public enum MirrorWindowTitle {
             let text = value.components(separatedBy: .controlCharacters).joined(separator: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, !text.contains("127.0.0.1:"), !text.contains("localhost:"),
-                  !text.contains("[::1]:") else { return nil }
+                !text.contains("[::1]:")
+            else { return nil }
             return String(text.prefix(100))
         }
         let device = clean(name) ?? clean(model)?.replacingOccurrences(of: "_", with: " ") ?? L10n.render("폰")

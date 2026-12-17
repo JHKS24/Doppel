@@ -24,7 +24,7 @@ class ShareTextActivity : local.androidrelay.companion.LocalizedActivity() {
         if (fileInput) {
             local.androidrelay.companion.sharing.ShareIntentAdmission.sanitizeFilesResult(intent)
                 .onSuccess { bounded -> startActivity(bounded.setClass(this, ShareFilesActivity::class.java)); finish() }
-                .onFailure { ShareFilesActivity.showRejected(this, it) }
+                .onFailure { ShareFilesActivity.showRejected(this) }
             return
         }
         if (intent.action != Intent.ACTION_SEND || !intent.hasExtra(Intent.EXTRA_TEXT)) { finish(); return }

@@ -49,10 +49,12 @@ class RelayWebSocketClient internal constructor(
         fun onRecord(client: RelayWebSocketClient, record: V2OpenedRecord, cost: ContentReadCost) = onRecord(client, record)
         fun onConnected(client: RelayWebSocketClient)
         fun onDisconnected(client: RelayWebSocketClient, reason: String)
-        fun onDialFailed(client: RelayWebSocketClient, network: Long?) {}
+        fun onDialFailed(client: RelayWebSocketClient, network: Long?, beforeOpen: Boolean) {}
     }
 
     internal val routeID = RelayPhoneSessions.ownerID()
+    @Volatile internal var serverURL = configuration.serverURL
+        private set
     @Volatile internal var session: RelayPhoneSession? = null
         private set
     @Volatile private var ownedSession: RelayPhoneSession? = null
@@ -82,6 +84,8 @@ class RelayWebSocketClient internal constructor(
     private var defaultNetworkLocal = false
     private var pendingSocket: WebSocket? = null
     private var pendingNetworkID: Long? = null
+    private var pendingServerURL = configuration.serverURL
+    private var socketServerURL = configuration.serverURL
     private var primaryHttpClient = httpClient
     private var pendingHttpClient = httpClient
     private var dialed = false
@@ -164,7 +168,7 @@ class RelayWebSocketClient internal constructor(
             val future = peerScheduler.schedule(work, delay, TimeUnit.MILLISECONDS)
             val cancel: () -> Unit = { future.cancel(false); Unit }; cancel
         }) { control.egress.drain(); control.egress.pending }
-        val request = Request.Builder().url(configuration.androidWebSocketURL() + "-control")
+        val request = Request.Builder().url(configuration.androidWebSocketURL(socketServerURL) + "-control")
             .header("Authorization", "Bearer ${configuration.authorizationToken}").build()
         control.socket = webSocketFactory(primaryHttpClient, request,
             object : WebSocketListener() {
@@ -316,7 +320,7 @@ class RelayWebSocketClient internal constructor(
         val paths = authority.paths ?: PathManager(elapsedRealtime).also { authority.paths = it }
         paths.add("$routeID/relay", PathManager.Kind.RELAY_WSS,
             send = { isOpen && !closed.get() && sendRelay(it) }, close = { signalingFailed("heartbeat_timeout") },
-            wakeSenders = { egress.wakeSenders() })
+            wakeSenders = { egress.wakeSenders() }, heartbeatMs = if (configuration.fallbackServerURL != null) 2_000 else null)
     }
     private fun refreshPeerNegotiation(authority: RelayPhoneSession) {
         peerNegotiated = authority.ready && ("helperGatewayV2" in authority.channel.negotiatedCapabilities || peerTransportAvailable)
@@ -548,9 +552,9 @@ class RelayWebSocketClient internal constructor(
         get() = nativeAvailable()
     private val peerReady: Boolean get() = peer != null && peer !== failedNativePeer && peerOpened == 15 && remotePeerReady
 
-    fun connect(network: android.net.Network? = null) {
+    fun connect(network: android.net.Network? = null, serverURL: String = this.serverURL) {
         val request = Request.Builder()
-            .url(configuration.androidWebSocketURL())
+            .url(configuration.androidWebSocketURL(serverURL))
             .header("Authorization", "Bearer ${configuration.authorizationToken}")
             .build()
         val routeClient = if (network == null) httpClient else httpClient.newBuilder()
@@ -558,21 +562,35 @@ class RelayWebSocketClient internal constructor(
             .dns(object : okhttp3.Dns {
                 override fun lookup(hostname: String) = network.getAllByName(hostname).toList()
             }).build()
-        connectOnNetwork(network?.networkHandle, routeClient) {
+        connectOnNetwork(network?.networkHandle, routeClient, serverURL) {
+            val capabilities = network?.let { context.getSystemService(android.net.ConnectivityManager::class.java)?.getNetworkCapabilities(it) }
+            val kind = when {
+                network == null -> "default"
+                capabilities?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true -> "vpn"
+                capabilities?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true -> "wifi"
+                capabilities?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "cellular"
+                capabilities?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "ethernet"
+                else -> "unknown"
+            }
+            Log.i("RelayRecovery", "socket.dial host=${request.url.host} network=$kind")
             webSocketFactory(routeClient, request, this) { exact ->
                 if (socket === exact && egress.pending) scheduleDrain()
             }
         }
     }
 
-    @Synchronized internal fun connectOnNetwork(network: Long?, routeClient: OkHttpClient = httpClient, open: () -> WebSocket) {
+    @Synchronized internal fun connectOnNetwork(network: Long?, routeClient: OkHttpClient = httpClient,
+        serverURL: String = this.serverURL, open: () -> WebSocket) {
         check(!closed.get()) { "A retired relay client cannot reconnect" }
-        if (isOpen && networkID == network || pendingSocket != null && pendingNetworkID == network) return
+        if (isOpen && networkID == network && socketServerURL == serverURL ||
+            pendingSocket != null && pendingNetworkID == network && pendingServerURL == serverURL) return
         val oldPending = pendingSocket
         pendingSocket = null
         if (oldPending != null) retireSocket(oldPending)
         dialed = true
         pendingNetworkID = network
+        pendingServerURL = serverURL
+        this.serverURL = serverURL
         pendingHttpClient = routeClient
         pendingSocket = open()
     }
@@ -678,8 +696,10 @@ class RelayWebSocketClient internal constructor(
         if (webSocket === pendingSocket) {
             networkID = pendingNetworkID
             primaryHttpClient = pendingHttpClient
+            serverURL = pendingServerURL
             pendingSocket = null
         }
+        socketServerURL = serverURL
         socket = webSocket
         session?.paths?.remove("$routeID/relay")
         egress.close()
@@ -1181,6 +1201,7 @@ class RelayWebSocketClient internal constructor(
 
     private fun failConnection(reason: String) {
         if (closed.get() || !failureReported.compareAndSet(false, true)) return
+        if (isOpen) serverURL = socketServerURL
         isOpen = false
         listener.onDisconnected(this, reason)
         close()
@@ -1194,6 +1215,7 @@ class RelayWebSocketClient internal constructor(
         if (keepSocket) { controlSocketAttempted = false; return peerReady }
         val previous = socket
         socket = null; isOpen = false
+        if (previous != null) serverURL = socketServerURL
         presenceTask?.cancel(false); egress.close()
         bootstrapRetry?.cancel(false); bootstrapCandidate?.let(::discardCandidate)
         if (previous != null) retireSocket(previous)
@@ -1294,19 +1316,25 @@ class RelayWebSocketClient internal constructor(
         val candidate = pendingSocket === webSocket
         if (!candidate && socket !== webSocket) return
         val failedNetwork = if (candidate) pendingNetworkID else networkID
+        serverURL = if (candidate && !isOpen) pendingServerURL else socketServerURL
         if (candidate) pendingSocket = null
         retryAfterSeconds = response?.header("Retry-After")?.toLongOrNull()?.coerceIn(0, 1800) ?: 0
         if (candidate && (isOpen || peerReady)) {
             retireSocket(webSocket)
-            listener.onDialFailed(this, failedNetwork)
+            listener.onDialFailed(this, failedNetwork, beforeOpen = true)
+            if (!isOpen && configuration.fallbackServerURL != null) listener.onDisconnected(this, "network_failure")
             return
+        }
+        if (candidate && configuration.fallbackServerURL != null &&
+            (throwable is RelayWebSocketSizeException || response?.code in listOf(401, 403, 404))) {
+            listener.onDialFailed(this, failedNetwork, beforeOpen = true)
         }
         when {
             throwable is RelayWebSocketSizeException -> failConnection("frame_overflow")
             response?.code in listOf(401, 403) -> failConnection("relay_http_authentication")
             response?.code == 404 -> failConnection("relay_not_found")
             else -> {
-                listener.onDialFailed(this, failedNetwork)
+                listener.onDialFailed(this, failedNetwork, beforeOpen = candidate)
                 if (!candidate || !isOpen) signalingFailed("network_failure")
             }
         }

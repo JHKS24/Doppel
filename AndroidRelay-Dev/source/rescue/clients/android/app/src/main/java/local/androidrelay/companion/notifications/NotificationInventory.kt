@@ -4,7 +4,10 @@ import local.androidrelay.companion.NotificationPreview
 
 internal class NotificationInventory {
     data class Entry(val preview: NotificationPreview, val dismissal: NotificationDismissals.Item,
-                     val actions: String)
+                     val actions: String) {
+        val estimatedBytes = actions.toByteArray().size + (preview.title.length + preview.body.length) * 3L + 1024
+    }
+    private var totalBytes = 0L
     private val entries = linkedMapOf<String, Entry>()
 
     @Synchronized fun contains(key: String): Boolean = key in entries
@@ -19,7 +22,7 @@ internal class NotificationInventory {
     }
 
     @Synchronized fun replace(values: List<Entry>) {
-        entries.clear()
+        clear()
         values.forEach { put(it) }
     }
     @Synchronized fun put(value: Entry): Boolean {
@@ -29,13 +32,18 @@ internal class NotificationInventory {
                 value.preview.appPackage, value.preview.isOngoing, value.preview.canDismiss) &&
             previous == value.copy(preview = value.preview.copy(
                 postedAtEpochMilliseconds = previous.preview.postedAtEpochMilliseconds))) return false
-        entries.remove(value.preview.key)
+        if (previous != null) remove(value.preview.key)
         entries[value.preview.key] = value
-        while (entries.size > MAX_ENTRIES || entries.values.sumOf { it.actions.toByteArray().size + (it.preview.title.length + it.preview.body.length) * 3L + 1024 } > 4 * 1024 * 1024) entries.remove(entries.keys.first())
+        totalBytes += value.estimatedBytes
+        while (entries.size > MAX_ENTRIES || totalBytes > 4 * 1024 * 1024) remove(entries.keys.first())
         return true
     }
-    @Synchronized fun remove(key: String): Boolean = entries.remove(key) != null
-    @Synchronized fun clear() { entries.clear() }
+    @Synchronized fun remove(key: String): Boolean {
+        val removed = entries.remove(key) ?: return false
+        totalBytes -= removed.estimatedBytes
+        return true
+    }
+    @Synchronized fun clear() { entries.clear(); totalBytes = 0 }
     @Synchronized fun snapshot(): List<Entry> {
         val values = entries.values.toList()
         val bulk = NotificationDismissals.keysForAll(values.map { it.dismissal }).toSet()

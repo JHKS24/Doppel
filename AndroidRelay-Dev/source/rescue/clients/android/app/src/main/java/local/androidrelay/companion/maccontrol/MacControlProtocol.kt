@@ -4,6 +4,7 @@ import local.androidrelay.companion.permissions.*
 
 enum class MacControlAction(val wireValue: String) {
     HELPER_SYNC("helperSync"), HELPER_CONTEXT("helperContext"), HELPER_APPLY("helperApply"), HELPER_INFERENCE("helperInference"), HELPER_INFERENCE_RESULT("helperInferenceResult"), HELPER_INFERENCE_CANCEL("helperInferenceCancel"),
+    DOPP_CHAT("doppChat"),
     GET_STATE("getState"),
     LOCK("lock"),
     SET_BRIGHTNESS("setBrightness"),
@@ -42,6 +43,7 @@ data class MacControlCommand(
     val notifications: MacNotificationInput? = null,
     val permission: PermissionRequestInput? = null,
     val helper: local.androidrelay.companion.helper.HelperWireRequest? = null,
+    val dopp: DoppChatQuery? = null,
 )
 
 object MacControlPolicy {
@@ -73,6 +75,7 @@ object MacControlPolicy {
     }
 
     fun normalize(command: MacControlCommand): MacControlCommand? {
+        if (command.action != MacControlAction.DOPP_CHAT && command.dopp != null) return null
         if (command.action !in HELPERS && command.helper != null) return null
         if (command.action != MacControlAction.TRACKPAD && command.input != null) return null
         if (command.action != MacControlAction.MEDIA_COMMAND && command.media != null) return null
@@ -81,6 +84,7 @@ object MacControlPolicy {
         if (command.action != MacControlAction.SET_AUDIO_OUTPUT && (command.outputID != null || command.outputRevision != null)) return null
         if (command.action !in setOf(MacControlAction.FIND_MAC, MacControlAction.STOP_FIND_MAC) && command.findToken != null) return null
         return when (command.action) {
+            MacControlAction.DOPP_CHAT -> command.takeIf { it.value == null && it.muted == null && it.dopp?.valid() == true }
             MacControlAction.HELPER_SYNC, MacControlAction.HELPER_CONTEXT, MacControlAction.HELPER_APPLY,MacControlAction.HELPER_INFERENCE,MacControlAction.HELPER_INFERENCE_RESULT,MacControlAction.HELPER_INFERENCE_CANCEL -> command.takeIf { it.value == null && it.muted == null && it.helper != null && it.action.wireValue == "helper" + it.helper.value.getString("kind").replaceFirstChar(Char::uppercaseChar) }
             MacControlAction.PERMISSION_REQUEST -> command.takeIf {
                 it.value == null && it.muted == null && it.permission?.valid() == true && !it.permission.category.phone }
@@ -147,6 +151,7 @@ data class MacControlReply(
     val permission: PermissionRequestSnapshot? = null,
     val featureEnable: PhoneFeatureEnableResult? = null,
     val helper: local.androidrelay.companion.helper.HelperWireReply? = null,
+    val dopp: DoppChatPage? = null,
 )
 
 data class MacControlReplyFields(
@@ -157,6 +162,7 @@ data class MacControlReplyFields(
     val permission: PermissionRequestSnapshot? = null,
     val featureEnable: PhoneFeatureEnableResult? = null,
     val helper: local.androidrelay.companion.helper.HelperWireReply? = null,
+    val dopp: DoppChatPage? = null,
 )
 
 object MacControlReplyParser {
@@ -164,6 +170,8 @@ object MacControlReplyParser {
         if (fields.format != MacControlPolicy.FORMAT) return null
         val error = fields.error?.let(MacControlRemoteError::fromWire) ?: if (fields.error == null) null else return null
         if (fields.ok == (error != null)) return null
+        if (fields.dopp != null) return if (fields.ok && fields.state == null && fields.permission == null &&
+            fields.featureEnable == null && fields.helper == null) MacControlReply(true, null, null, dopp = fields.dopp) else null
         if (fields.helper != null) return if (fields.ok && fields.state == null && fields.permission == null && fields.featureEnable == null) MacControlReply(true, null, null, helper = fields.helper) else null
         if (acknowledgement) return if ((fields.state == null || !reports(fields.state)) && fields.permission == null && fields.featureEnable == null)
             MacControlReply(fields.ok, error, null) else null

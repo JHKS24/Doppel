@@ -4,7 +4,9 @@ public struct GatewayControlFrames: Sendable {
     private var buffer = Data()
     public init() {}
     public mutating func append(_ bytes: Data) throws -> [Data] {
-        guard bytes.count <= 2048, buffer.count + bytes.count <= ProtocolLimits.maxClipboardBytes + 2048 else { throw V2Error.size }
+        guard bytes.count <= 2048, buffer.count + bytes.count <= ProtocolLimits.maxClipboardBytes + 2048 else {
+            throw V2Error.size
+        }
         buffer.append(bytes)
         var frames: [Data] = []
         while let first = buffer.first {
@@ -26,15 +28,19 @@ public struct GatewayControlFrames: Sendable {
             case 5, 6, 7, 11, 15, 17: size = 1
             case 9: size = try length(10, 4, 14, maximum: ProtocolLimits.maxClipboardBytes)
             case 12:
-                if buffer.count < 8 { size = nil }
-                else { size = try length(8 + Int(buffer[7]), 2, 10 + Int(buffer[7])) }
+                if buffer.count < 8 {
+                    size = nil
+                } else {
+                    size = try length(8 + Int(buffer[7]), 2, 10 + Int(buffer[7]))
+                }
             case 13: size = try length(3, 2, 5)
             case 14: size = 3
             case 16: size = try length(1, 1, 2)
             default: throw GatewayError.unsupportedProfile
             }
             guard let size, buffer.count >= size else { break }
-            frames.append(Data(buffer.prefix(size))); buffer.removeFirst(size)
+            frames.append(Data(buffer.prefix(size)))
+            buffer.removeFirst(size)
             buffer = Data(buffer)
         }
         return frames

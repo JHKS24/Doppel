@@ -1,7 +1,8 @@
 import AndroidRelayCore
 
 enum LocalPairingStep: Equatable, Sendable {
-    case checkingDevice, savingPending, enrollingRelay, provisioningPhone, savingPairing, openingCompanion, startingRelay
+    case checkingDevice, savingPending, enrollingRelay, provisioningPhone, savingPairing, openingCompanion,
+        startingRelay
 }
 
 enum LocalPairingFailureReason: Equatable, Sendable {

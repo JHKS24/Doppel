@@ -83,7 +83,7 @@ object ProductRuntime {
         if (changed) ProductSignals.localChanged()
     }
     @Synchronized fun store(context: Context): SafeTransferStore = store ?: SafeTransferStore(
-        File(context.filesDir, "product-transfers.v1"), externalReserved = { TransferStagingBudget.reserved(context.filesDir) }).also { store = it }
+        File(context.filesDir, "product-transfers.v1")).also { store = it }
     fun import(context: Context, uri: Uri): FileManifest {
         val settings = ProductSettings(context)
         val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"

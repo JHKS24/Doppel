@@ -7,15 +7,18 @@ import Foundation
 final class AndroidAppWindowLauncher: ObservableObject {
     var keyboardLanguageWindow: KeyboardLanguageSync.Window? {
         guard mirroring.options.keyboardLanguageSync, !mirroring.options.viewOnlyProjection,
-              let focused = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-              let (package, handle) = handles.first(where: { $0.value.processID == focused }),
-              packageStates[package] == .live, launcher.isRunning(handle),
-              let device = requested[package]?.deviceID, device == connection.currentMainDeviceID,
-              streams[package]?.viewOnlyProjection != true else { return nil }
-        return .init(id: handle.id, device: device, toggle: { [weak self] in
-            guard let self, self.keyboardLanguageWindow?.id == handle.id else { throw MirrorCommandFailure.closed }
-            try self.launcher.switchKeyboardLanguage(handle)
-        })
+            let focused = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            let (package, handle) = handles.first(where: { $0.value.processID == focused }),
+            packageStates[package] == .live, launcher.isRunning(handle),
+            let device = requested[package]?.deviceID, device == connection.currentMainDeviceID,
+            streams[package]?.viewOnlyProjection != true
+        else { return nil }
+        return .init(
+            id: handle.id, device: device,
+            toggle: { [weak self] in
+                guard let self, self.keyboardLanguageWindow?.id == handle.id else { throw MirrorCommandFailure.closed }
+                try self.launcher.switchKeyboardLanguage(handle)
+            })
     }
     func updateKeyboardLanguageSync(_ enabled: Bool) {
         for handle in handles.values { try? launcher.setKeyboardLanguageSync(enabled, to: handle) }
@@ -40,11 +43,11 @@ final class AndroidAppWindowLauncher: ObservableObject {
     private var firstFrameRemaining: [String: Duration] = [:]
     private var firstFrameStarted: [String: ContinuousClock.Instant] = [:]
     private var directVideoPaused: Set<String> = []
-    private var handles:[String:ExternalProcessHandle]=[:]
+    private var handles: [String: ExternalProcessHandle] = [:]
     private var streams: [String: ScreenStreamSession] = [:]
     private var pendingStarts: [String: UUID] = [:]
     private var launchIDs: [String: UUID] = [:]
-    private var generation=UUID()
+    private var generation = UUID()
     private var requested: [String: (name: String, deviceID: String, activate: Bool, wake: Bool)] = [:]
     var onRestorationIntentChanged: (() -> Void)?
     var restorationApplications: [ScreenRestorationIntentStore.Application] {
@@ -96,16 +99,22 @@ final class AndroidAppWindowLauncher: ObservableObject {
     }
     func hasRequests(for deviceID: String) -> Bool { requested.values.contains { $0.deviceID == deviceID } }
     @discardableResult func retainLiveResources(for deviceID: String) -> Bool {
-        let keep = Set(requested.keys.filter { package in
-            guard requested[package]?.deviceID == deviceID, let handle = handles[package], launcher.isRunning(handle) else { return false }
-            return streams[package] == nil || streams[package]?.ownsLiveGatewayResource == true
-        })
+        let keep = Set(
+            requested.keys.filter { package in
+                guard requested[package]?.deviceID == deviceID, let handle = handles[package],
+                    launcher.isRunning(handle)
+                else { return false }
+                return streams[package] == nil || streams[package]?.ownsLiveGatewayResource == true
+            })
         guard !keep.isEmpty else { return false }
         for package in requested.keys.filter({ !keep.contains($0) }) {
             let previous = packageStates[package]
             fail(.terminated, package: package)
-            if case .failed = previous { showPresentationState(previous, for: package) }
-            else { showPresentationState(.preparing, for: package) }
+            if case .failed = previous {
+                showPresentationState(previous, for: package)
+            } else {
+                showPresentationState(.preparing, for: package)
+            }
         }
         return true
     }
@@ -114,33 +123,43 @@ final class AndroidAppWindowLauncher: ObservableObject {
             fail(.classify(error), package: package)
         }
     }
-    func stopAll(preservingIntent: Bool = false, preservingProtection: Bool = false,
-                 reason: MirrorCloseReason = .transportFailure) {
+    func stopAll(
+        preservingIntent: Bool = false, preservingProtection: Bool = false,
+        reason: MirrorCloseReason = .transportFailure
+    ) {
         let previousStates = packageStates
         if !preservingIntent {
             requested.removeAll()
             if reason != .applicationQuit { onRestorationIntentChanged?() }
         }
-        firstFrameTimeouts.values.forEach { $0.cancel() }; firstFrameTimeouts.removeAll()
-        firstFrameRemaining.removeAll(); firstFrameStarted.removeAll()
+        firstFrameTimeouts.values.forEach { $0.cancel() }
+        firstFrameTimeouts.removeAll()
+        firstFrameRemaining.removeAll()
+        firstFrameStarted.removeAll()
         directVideoPaused.removeAll()
-        packageStates.removeAll(); states.removeAll()
+        packageStates.removeAll()
+        states.removeAll()
         generation = UUID()
         pendingStarts.removeAll()
         launchIDs.removeAll()
         for handle in handles.values {
-            mirroring.protection.detach(owner: handle.id, preservingForHandoff: preservingProtection,
+            mirroring.protection.detach(
+                owner: handle.id, preservingForHandoff: preservingProtection,
                 reason: preservingIntent ? .recovery : reason)
             launcher.terminate(handle)
         }
         handles.removeAll()
-        streams.values.forEach { $0.stop() }; streams.removeAll()
+        streams.values.forEach { $0.stop() }
+        streams.removeAll()
         commandFailures.removeAll()
         gatewayFailures.removeAll()
         if preservingIntent {
             for package in requested.keys {
-                if case .failed = previousStates[package] { showPresentationState(previousStates[package], for: package) }
-                else { showPresentationState(.preparing, for: package) }
+                if case .failed = previousStates[package] {
+                    showPresentationState(previousStates[package], for: package)
+                } else {
+                    showPresentationState(.preparing, for: package)
+                }
             }
         }
         if !preservingIntent { mirroring.protection.cancelUnownedHandoff(reason: reason) }
@@ -179,7 +198,9 @@ final class AndroidAppWindowLauncher: ObservableObject {
         pendingStarts.removeValue(forKey: package)
         clearFirstFrameTimeout(for: package)
         if let handle = handles.removeValue(forKey: package) {
-            mirroring.protection.detach(owner: handle.id, failed: true, reason: .transportFailure)
+            mirroring.protection.detach(
+                owner: handle.id, failed: true,
+                preservingForHandoff: requested[package] != nil, reason: .transportFailure)
             launcher.terminate(handle)
         }
         streams.removeValue(forKey: package)?.stop()
@@ -194,10 +215,13 @@ final class AndroidAppWindowLauncher: ObservableObject {
     }
     private func reconcileFirstFrameTimeout(for package: String, handle: ExternalProcessHandle) {
         guard packageStates[package] == .waitingForFrame, handles[package] == handle else {
-            clearFirstFrameTimeout(for: package); return
+            clearFirstFrameTimeout(for: package)
+            return
         }
         if streams[package]?.videoIsPaused ?? directVideoPaused.contains(package) {
-            if let started = firstFrameStarted.removeValue(forKey: package), let remaining = firstFrameRemaining[package] {
+            if let started = firstFrameStarted.removeValue(forKey: package),
+                let remaining = firstFrameRemaining[package]
+            {
                 firstFrameRemaining[package] = max(.zero, remaining - started.duration(to: .now))
             }
             firstFrameTimeouts.removeValue(forKey: package)?.cancel()
@@ -209,8 +233,9 @@ final class AndroidAppWindowLauncher: ObservableObject {
         firstFrameTimeouts[package] = Task { @MainActor [weak self, waitForFirstFrameTimeout] in
             do { try await waitForFirstFrameTimeout(remaining) } catch { return }
             guard let self, !Task.isCancelled, generation == token, handles[package] == handle,
-                  !(streams[package]?.videoIsPaused ?? directVideoPaused.contains(package)),
-                  packageStates[package] == .waitingForFrame else { return }
+                !(streams[package]?.videoIsPaused ?? directVideoPaused.contains(package)),
+                packageStates[package] == .waitingForFrame
+            else { return }
             fail(.firstFrameTimeout, package: package)
             activity.report(AndroidAppWindowError.firstFrameTimeout)
         }
@@ -226,12 +251,15 @@ final class AndroidAppWindowLauncher: ObservableObject {
     }
 
     private func reportActionFailure(_ error: Error, package: String, handle: ExternalProcessHandle) {
-        let streamHealthy = streams[package].map { $0.ownsLiveGatewayResource && $0.failureReason == nil }
+        let streamHealthy =
+            streams[package].map { $0.ownsLiveGatewayResource && $0.failureReason == nil }
             ?? (connection.selectedDevice?.isReady == true)
         if packageStates[package] == .live, launcher.isRunning(handle), streamHealthy {
             gatewayFailures[package] = error as? GatewayError
             commandFailures[package] = error as? MirrorCommandFailure
-        } else { fail(.classify(error), package: package) }
+        } else {
+            fail(.classify(error), package: package)
+        }
         activity.report(error)
     }
 
@@ -244,8 +272,11 @@ final class AndroidAppWindowLauncher: ObservableObject {
             let token = generation
             Task { [weak self] in
                 do {
-                    if activateApplication { try await stream.startGatewayApplication(packageName) }
-                    else { try await stream.wakeGatewayDisplay() }
+                    if activateApplication {
+                        try await stream.startGatewayApplication(packageName)
+                    } else {
+                        try await stream.wakeGatewayDisplay()
+                    }
                     guard let self, generation == token, handles[packageName] == handle else { return }
                     launcher.activate(handle)
                 } catch {
@@ -256,7 +287,8 @@ final class AndroidAppWindowLauncher: ObservableObject {
             return
         }
         if let handle = handles[packageName], let serial = connection.selectedDevice?.serial,
-           let adb = connection.tool(.adb).executableURL {
+            let adb = connection.tool(.adb).executableURL
+        {
             let token = generation
             Task { [weak self] in
                 guard let self, generation == token, handles[packageName] == handle else { return }
@@ -283,15 +315,21 @@ final class AndroidAppWindowLauncher: ObservableObject {
     func resumeRequested(deviceID: String) async {
         for (package, request) in requested where request.deviceID == deviceID {
             if case .failed = packageStates[package] { continue }
-            await launch(packageName: package, displayName: request.name, activateApplication: request.activate, wakeDevice: request.wake)
+            await launch(
+                packageName: package, displayName: request.name, activateApplication: request.activate,
+                wakeDevice: request.wake)
         }
     }
 
-    func launch(packageName: String, displayName: String, activateApplication: Bool = true, wakeDevice: Bool? = nil) async {
+    func launch(packageName: String, displayName: String, activateApplication: Bool = true, wakeDevice: Bool? = nil)
+        async
+    {
         guard handles[packageName] == nil, pendingStarts[packageName] == nil else { return }
         commandFailures[packageName] = nil
         gatewayFailures[packageName] = nil
-        let pending = UUID(); pendingStarts[packageName] = pending; launchIDs[packageName] = pending
+        let pending = UUID()
+        pendingStarts[packageName] = pending
+        launchIDs[packageName] = pending
         showPresentationState(.preparing, for: packageName)
         defer {
             if pendingStarts[packageName] == pending { pendingStarts.removeValue(forKey: packageName) }
@@ -309,7 +347,8 @@ final class AndroidAppWindowLauncher: ObservableObject {
         let gatewayDevice = mirroring.preparedGatewayDeviceID
         let device = connection.selectedDevice
         guard gatewayDevice != nil || device?.isReady == true,
-              let serial = gatewayDevice.map({ "gateway:" + $0 }) ?? device?.serial else {
+            let serial = gatewayDevice.map({ "gateway:" + $0 }) ?? device?.serial
+        else {
             fail(.preparation(.notConnected), package: packageName)
             activity.report(ProductError.notConnected)
             return
@@ -323,9 +362,15 @@ final class AndroidAppWindowLauncher: ObservableObject {
         let token = generation
         do {
             let stream: (ScreenStreamSession, ScreenStreamSession.Launch)?
-            if gatewayDevice != nil { stream = try await mirroring.prepareAdditionalStream?(mirroring.options.safePhysicalScreen) }
-            else { stream = try await mirroring.prepareRelayStream?(serial) }
-            guard generation == token, pendingStarts[packageName] == pending else { stream?.0.stop(); return }
+            if gatewayDevice != nil {
+                stream = try await mirroring.prepareAdditionalStream?(mirroring.options.safePhysicalScreen)
+            } else {
+                stream = try await mirroring.prepareRelayStream?(serial)
+            }
+            guard generation == token, pendingStarts[packageName] == pending else {
+                stream?.0.stop()
+                return
+            }
             if gatewayDevice != nil && stream == nil { throw GatewayError.closed }
             if let stream {
                 streams[packageName] = stream.0
@@ -335,7 +380,10 @@ final class AndroidAppWindowLauncher: ObservableObject {
                 }
                 if wakeDevice ?? activateApplication, stream.0.isGateway { try await stream.0.wakeGatewayDisplay() }
             }
-            guard generation == token, pendingStarts[packageName] == pending else { stream?.0.stop(); return }
+            guard generation == token, pendingStarts[packageName] == pending else {
+                stream?.0.stop()
+                return
+            }
             var firstFrameArrived = false
             let handle = try await launcher.launchScrcpyApp(
                 executableURL: scrcpyURL,
@@ -344,7 +392,7 @@ final class AndroidAppWindowLauncher: ObservableObject {
                 options: mirroring.options.safePhysicalScreen,
                 stream: stream?.1,
                 activateApplication: activateApplication,
-        wakeDevice: wakeDevice,
+                wakeDevice: wakeDevice,
                 onWindowClosed: { [weak self] in
                     guard let self, generation == token, launchIDs[packageName] == pending else { return }
                     launchIDs.removeValue(forKey: packageName)
@@ -369,7 +417,8 @@ final class AndroidAppWindowLauncher: ObservableObject {
                     streams.removeValue(forKey: packageName)?.stop()
                     clearFirstFrameTimeout(for: packageName)
                     if let current = handles.removeValue(forKey: packageName) {
-                        mirroring.protection.detach(owner: current.id, failed: status != 0, preservingForHandoff: status != 0)
+                        mirroring.protection.detach(
+                            owner: current.id, failed: status != 0, preservingForHandoff: status != 0)
                     }
                     if status == 0 {
                         requested.removeValue(forKey: packageName)
@@ -379,16 +428,25 @@ final class AndroidAppWindowLauncher: ObservableObject {
                 }
             )
             guard generation == token, pendingStarts[packageName] == pending, launchIDs[packageName] == pending,
-                  gatewayDevice == mirroring.preparedGatewayDeviceID,
-                  gatewayDevice != nil || connection.selectedDevice?.serial == serial else { launcher.terminate(handle); stream?.0.stop(); return }
-            handles[packageName]=handle
+                gatewayDevice == mirroring.preparedGatewayDeviceID,
+                gatewayDevice != nil || connection.selectedDevice?.serial == serial
+            else {
+                launcher.terminate(handle)
+                stream?.0.stop()
+                return
+            }
+            handles[packageName] = handle
             try launcher.setKeyboardLanguageSync(mirroring.options.keyboardLanguageSync, to: handle)
-            if stream?.0.isGateway != true, wakeDevice ?? activateApplication, let adbURL = connection.tool(.adb).executableURL {
+            if stream?.0.isGateway != true, wakeDevice ?? activateApplication,
+                let adbURL = connection.tool(.adb).executableURL
+            {
                 Task { [weak self] in
                     guard let self, generation == token, handles[packageName] == handle,
-                          connection.selectedDevice?.serial == serial else { return }
+                        connection.selectedDevice?.serial == serial
+                    else { return }
                     do {
-                        try await ADBClient(executableURL: adbURL, runner: LiveCommandRunner()).wakeDisplay(serial: serial)
+                        try await ADBClient(executableURL: adbURL, runner: LiveCommandRunner()).wakeDisplay(
+                            serial: serial)
                     } catch {
                         guard generation == token, handles[packageName] == handle else { return }
                         reportActionFailure(error, package: packageName, handle: handle)
@@ -411,10 +469,13 @@ final class AndroidAppWindowLauncher: ObservableObject {
             reconcileFirstFrameTimeout(for: packageName, handle: handle)
             if firstFrameArrived { receivedFirstFrame(for: packageName, handle: handle) }
             Task { [weak self] in
-                if gatewayDevice != nil, let self, let streamSession = stream?.0, let gateway = streamSession.guardConnection,
-                   generation == token, handles[packageName] == handle, launcher.isRunning(handle) {
+                if gatewayDevice != nil, let self, let streamSession = stream?.0,
+                    let gateway = streamSession.guardConnection,
+                    generation == token, handles[packageName] == handle, launcher.isRunning(handle)
+                {
                     let activityDeviceID = connection.currentMainDeviceID
-                    mirroring.protection.attach(owner: handle.id, gateway: gateway, serial: serial, processID: handle.processID,
+                    mirroring.protection.attach(
+                        owner: handle.id, gateway: gateway, serial: serial, processID: handle.processID,
                         wakeRemote: { [weak streamSession] in
                             guard let streamSession else { throw GatewayError.closed }
                             try await streamSession.wakeGatewayDisplay()
@@ -422,37 +483,47 @@ final class AndroidAppWindowLauncher: ObservableObject {
                         sleepRemote: { [weak streamSession] in
                             guard let streamSession else { throw GatewayError.closed }
                             for action: UInt8 in [0, 1] {
-                                try await streamSession.control(Data([0, action, 0, 0, 0, 223]) + Data(repeating: 0, count: 8))
+                                try await streamSession.control(
+                                    Data([0, action, 0, 0, 0, 223]) + Data(repeating: 0, count: 8))
                             }
                         },
                         phoneAwake: { [weak self, weak streamSession] in
-                            MirroringController.phoneAwake(displayAwake: streamSession?.displayAwake,
+                            MirroringController.phoneAwake(
+                                displayAwake: streamSession?.displayAwake,
                                 interactive: self?.mirroring.phoneInteractive?())
                         },
                         phoneActivity: { [weak self] in
                             guard let self, generation == token, handles[packageName] == handle,
-                                  activityDeviceID != nil, connection.currentMainDeviceID == activityDeviceID,
-                                  let utility = mirroring.gatewayUtility else { return nil }
+                                activityDeviceID != nil, connection.currentMainDeviceID == activityDeviceID,
+                                let utility = mirroring.gatewayUtility
+                            else { return nil }
                             let report = try? await utility(.phoneActivity, serial)
                             guard generation == token, handles[packageName] == handle,
-                                  connection.currentMainDeviceID == activityDeviceID else { return nil }
+                                connection.currentMainDeviceID == activityDeviceID
+                            else { return nil }
                             return report?.phoneActivity.flatMap(ScreenGuardActivity.parse)
                         },
                         deviceID: connection.currentMainDeviceID,
                         ready: { [weak self] in self?.packageStates[packageName] == .live },
                         refreshCapture: { [launcher] in try launcher.refreshCapture(handle) },
-                        verification: launcher.guardVerification(handle)) { [weak self] in
+                        verification: launcher.guardVerification(handle)
+                    ) { [weak self] in
                         guard let self else { return false }
                         return launcher.isRunning(handle) && handles[packageName] == handle
                     }
                     return
                 }
-                guard gatewayDevice == nil, let self, let route = await connection.protectionSnapshot(fallbackSerial: serial),
-                      generation == token, handles[packageName] == handle, launcher.isRunning(handle) else { return }
-                mirroring.protection.attach(owner: handle.id, adbURL: route.executableURL, serial: route.device.serial, processID: handle.processID, deviceID: connection.currentMainDeviceID,
+                guard gatewayDevice == nil, let self,
+                    let route = await connection.protectionSnapshot(fallbackSerial: serial),
+                    generation == token, handles[packageName] == handle, launcher.isRunning(handle)
+                else { return }
+                mirroring.protection.attach(
+                    owner: handle.id, adbURL: route.executableURL, serial: route.device.serial,
+                    processID: handle.processID, deviceID: connection.currentMainDeviceID,
                     ready: { [weak self] in self?.packageStates[packageName] == .live },
                     refreshCapture: { [launcher] in try launcher.refreshCapture(handle) },
-                    verification: launcher.guardVerification(handle)) { [weak self] in
+                    verification: launcher.guardVerification(handle)
+                ) { [weak self] in
                     guard let self else { return false }
                     return launcher.isRunning(handle) && handles[packageName] == handle
                 }

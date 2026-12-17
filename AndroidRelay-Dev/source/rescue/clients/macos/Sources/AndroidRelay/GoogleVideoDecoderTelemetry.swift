@@ -1,6 +1,6 @@
-@preconcurrency import WebRTC
 import CoreVideo
 import Foundation
+@preconcurrency import WebRTC
 
 final class GoogleVideoDecoderTelemetry: @unchecked Sendable {
     struct Snapshot: Codable, Sendable {
@@ -33,7 +33,8 @@ final class GoogleVideoDecoderTelemetry: @unchecked Sendable {
         let wall = Date().timeIntervalSince1970 * 1_000
         let raw = Double(image.ntpTimeMs)
         let capture = raw > 3_000_000_000_000 ? raw - 2_208_988_800_000 : raw
-        let validCapture = capture > 1_000_000_000_000 && abs(wall - capture) < 60_000
+        let validCapture =
+            capture > 1_000_000_000_000 && abs(wall - capture) < 60_000
             ? capture : nil
         lock.withLock {
             value.submitted &+= 1
@@ -68,7 +69,10 @@ final class GoogleVideoDecoderTelemetry: @unchecked Sendable {
                 }
             }
             if let previous = value.lastRtpTimestamp,
-               Int32(bitPattern: timestamp &- previous) < 0 { value.timestampRegressions &+= 1 }
+                Int32(bitPattern: timestamp &- previous) < 0
+            {
+                value.timestampRegressions &+= 1
+            }
             value.lastRtpTimestamp = timestamp
             if let entry = pending.removeValue(forKey: timestamp), now >= entry.submittedAt {
                 let duration = Double(now - entry.submittedAt) / 1_000_000
@@ -101,7 +105,8 @@ private final class GoogleMeasuredVideoDecoder: NSObject, RTCVideoDecoder {
     private let decoder: any RTCVideoDecoder
     private let telemetry: GoogleVideoDecoderTelemetry
     init(decoder: any RTCVideoDecoder, telemetry: GoogleVideoDecoderTelemetry) {
-        self.decoder = decoder; self.telemetry = telemetry
+        self.decoder = decoder
+        self.telemetry = telemetry
     }
     func setCallback(_ callback: @escaping RTCVideoDecoderCallback) {
         decoder.setCallback { [telemetry] frame in
@@ -113,11 +118,14 @@ private final class GoogleMeasuredVideoDecoder: NSObject, RTCVideoDecoder {
         decoder.startDecode(withNumberOfCores: numberOfCores)
     }
     func release() -> Int { decoder.release() }
-    func decode(_ encodedImage: RTCEncodedImage, missingFrames: Bool,
-                codecSpecificInfo: (any RTCCodecSpecificInfo)?, renderTimeMs: Int64) -> Int {
+    func decode(
+        _ encodedImage: RTCEncodedImage, missingFrames: Bool,
+        codecSpecificInfo: (any RTCCodecSpecificInfo)?, renderTimeMs: Int64
+    ) -> Int {
         telemetry.submitted(encodedImage)
-        return decoder.decode(encodedImage, missingFrames: missingFrames,
-                              codecSpecificInfo: codecSpecificInfo, renderTimeMs: renderTimeMs)
+        return decoder.decode(
+            encodedImage, missingFrames: missingFrames,
+            codecSpecificInfo: codecSpecificInfo, renderTimeMs: renderTimeMs)
     }
     func implementationName() -> String { decoder.implementationName() }
 }

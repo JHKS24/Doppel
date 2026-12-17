@@ -16,6 +16,7 @@ data class RelayConfiguration private constructor(
     val relayProtocolVersion: Int,
     val macID: String? = null,
     val localOnly: Boolean = false,
+    val fallbackServerURL: String? = null,
 ) {
     internal val shellApprovalIdentity: String by lazy { approvalDigest(pairingID + "\u0000" + encryptionKey) }
     internal val legacyShellIdentity: String by lazy {
@@ -26,13 +27,14 @@ data class RelayConfiguration private constructor(
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     fun requireRelayTransport() { require(!localOnly && !reservedLocalHost(serverURL)) { "local_only" } }
-    fun androidWebSocketURL(): String {
+    fun androidWebSocketURL(serverURL: String = this.serverURL): String {
         requireRelayTransport()
         return "${serverURL.trimEnd('/')}/v$relayProtocolVersion/relay/$channelID/android"
     }
 
     fun toJSON(): JSONObject = JSONObject()
         .put("serverURL", serverURL)
+        .put("fallbackServerURL", fallbackServerURL)
         .put("channelID", channelID)
         .put("authorizationToken", authorizationToken)
         .put("encryptionKey", encryptionKey)
@@ -64,6 +66,9 @@ data class RelayConfiguration private constructor(
             val screenADBPort = value.optInt("screenADBPort", 5_555)
             if (value.has("localOnly") && value.get("localOnly") !is Boolean) return null
             val localOnly = value.optBoolean("localOnly", false)
+            val fallbackServerURL = if (value.isNull("fallbackServerURL")) null
+                else (value.opt("fallbackServerURL") as? String)?.trim()?.trimEnd('/') ?: return null
+            if (fallbackServerURL != null && (localOnly || !validServerURL(fallbackServerURL) || reservedLocalHost(fallbackServerURL))) return null
             if (localOnly && value.optString("serverURL").trim() != LOCAL_ONLY_URL || !localOnly && reservedLocalHost(serverURL)) return null
             if (!validServerURL(serverURL) || !validChannel(channelID)) return null
             if (authorizationToken.length !in 32..512) return null
@@ -79,7 +84,7 @@ data class RelayConfiguration private constructor(
             if (floor !in 1..2 || relayVersion !in 1..2) return null
             val macID = value.optString("macID").takeIf { it.isNotEmpty() && it != "null" }
             if (macID != null && runCatching { java.util.UUID.fromString(macID).toString() == macID }.getOrDefault(false) != true) return null
-            return RelayConfiguration(serverURL, channelID, authorizationToken, encryptionKey, screenADBPort, pairingID, floor, relayVersion, macID, localOnly)
+            return RelayConfiguration(serverURL, channelID, authorizationToken, encryptionKey, screenADBPort, pairingID, floor, relayVersion, macID, localOnly, fallbackServerURL)
         }
 
         private fun validServerURL(value: String): Boolean {

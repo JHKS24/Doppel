@@ -19,7 +19,10 @@ import os
         fileprivate var isPreparing: Bool { state == .preparing }
 
         fileprivate init(name: NSPasteboard.Name, order: UInt64, changeCount: Int, kind: Kind) {
-            self.name = name; self.order = order; self.changeCount = changeCount; self.kind = kind
+            self.name = name
+            self.order = order
+            self.changeCount = changeCount
+            self.kind = kind
         }
         public func matches(changeCount: Int) -> Bool { isCurrent && self.changeCount == changeCount }
 
@@ -27,10 +30,11 @@ import os
             guard isCurrent else { return false }
             if isPreparing { return true }
             state = .preparing
-            for other in requests[name]?.values ?? Dictionary<UInt64, Request>().values where other !== self {
+            for other in requests[name]?.values ?? [UInt64: Request]().values where other !== self {
                 if other.kind == .baseline || (kind == .manual && other.kind != .manual)
                     || (kind != .manual && other.kind == .automatic && other.order < order)
-                    || (kind == .manual && other.kind == .manual && other.order < order) {
+                    || (kind == .manual && other.kind == .manual && other.order < order)
+                {
                     other.cancel()
                 }
             }
@@ -47,7 +51,9 @@ import os
     public static func beginRequest(for name: NSPasteboard.Name, changeCount: Int, kind: Kind = .manual) -> Request {
         sequence &+= 1
         let request = Request(name: name, order: sequence, changeCount: changeCount, kind: kind)
-        if requests[name]?.values.contains(where: { $0.isPreparing && (kind == .baseline || (kind == .automatic && $0.kind == .manual)) }) == true {
+        if requests[name]?.values.contains(where: {
+            $0.isPreparing && (kind == .baseline || (kind == .automatic && $0.kind == .manual))
+        }) == true {
             request.cancel()
         }
         requests[name, default: [:]][request.order] = request
@@ -56,8 +62,10 @@ import os
 
     private struct PreparedItem: @unchecked Sendable { let item: NSPasteboardItem }
 
-    public static func write(to board: NSPasteboard, request: Request? = nil, stillCurrent: () -> Bool = { true },
-                             prepare: @escaping @Sendable () -> [NSPasteboard.PasteboardType: Data]?) async -> Bool {
+    public static func write(
+        to board: NSPasteboard, request: Request? = nil, stillCurrent: () -> Bool = { true },
+        prepare: @escaping @Sendable () -> [NSPasteboard.PasteboardType: Data]?
+    ) async -> Bool {
         let request = request ?? beginRequest(for: board.name, changeCount: board.changeCount)
         defer { request.finish() }
         guard !Task.isCancelled, stillCurrent() else { return false }
@@ -73,11 +81,12 @@ import os
             }
         }.value
         guard request.isCurrent, !Task.isCancelled, stillCurrent(),
-              board.changeCount == request.changeCount, let prepared, request.prepareToWrite() else { return false }
+            board.changeCount == request.changeCount, let prepared, request.prepareToWrite()
+        else { return false }
         let previousCount = board.changeCount
         let wrote = replace([prepared.item], clear: { board.clearContents() }, write: { board.writeObjects($0) })
-        for pending in requests[board.name]?.values ?? Dictionary<UInt64, Request>().values
-            where pending !== request && pending.kind == .manual && pending.matches(changeCount: previousCount) {
+        for pending in requests[board.name]?.values ?? [UInt64: Request]().values
+        where pending !== request && pending.kind == .manual && pending.matches(changeCount: previousCount) {
             pending.changeCount = board.changeCount
         }
         return wrote

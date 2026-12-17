@@ -16,9 +16,12 @@ extension MacPlaybackPlatform {
 actor MacPlaybackController {
     private let platform: any MacPlaybackPlatform
     private let sleep: @Sendable () async throws -> Void
-    init(platform: any MacPlaybackPlatform = ScriptingBridgePlaybackPlatform(),
-         sleep: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(100)) }) {
-        self.platform = platform; self.sleep = sleep
+    init(
+        platform: any MacPlaybackPlatform = ScriptingBridgePlaybackPlatform(),
+        sleep: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(100)) }
+    ) {
+        self.platform = platform
+        self.sleep = sleep
     }
     func requestPermission(player: String) async throws {
         guard MacMediaInput.players.contains(player) else { throw MacControlErrorCode.invalidRequest }
@@ -28,9 +31,14 @@ actor MacPlaybackController {
         guard authorized() else { throw MacControlErrorCode.stale }
         let players = MacMediaInput.players.sorted().map { id -> MacMediaPlayer in
             do {
-                let player = try platform.read(player: id, authorized: authorized); try player.validate(); return player
-            } catch let code as MacControlErrorCode { return .init(id: id, name: id == "com.apple.Music" ? "Music" : "Spotify", error: code) }
-            catch { return .init(id: id, name: id == "com.apple.Music" ? "Music" : "Spotify", error: .executionFailed) }
+                let player = try platform.read(player: id, authorized: authorized)
+                try player.validate()
+                return player
+            } catch let code as MacControlErrorCode {
+                return .init(id: id, name: id == "com.apple.Music" ? "Music" : "Spotify", error: code)
+            } catch {
+                return .init(id: id, name: id == "com.apple.Music" ? "Music" : "Spotify", error: .executionFailed)
+            }
         }
         guard authorized() else { throw MacControlErrorCode.stale }
         return .init(mediaPlayers: players)
@@ -44,7 +52,11 @@ actor MacPlaybackController {
         if input.operation != .play && input.operation != .pause {
             guard before.revision == input.revision else { throw MacControlErrorCode.stale }
         }
-        if input.operation == .seek { guard let duration = before.duration, input.position! <= duration else { throw MacControlErrorCode.invalidRequest } }
+        if input.operation == .seek {
+            guard let duration = before.duration, input.position! <= duration else {
+                throw MacControlErrorCode.invalidRequest
+            }
+        }
         guard authorized() else { throw MacControlErrorCode.stale }
         try platform.perform(input, authorized: authorized)
         for attempt in 0..<10 {
@@ -58,9 +70,11 @@ actor MacPlaybackController {
             switch input.operation {
             case .play: applied = after.playing == true
             case .pause: applied = after.playing == false
-            case .seek: applied = after.revision == before.revision && abs((after.position ?? -100) - input.position!) <= 1
+            case .seek:
+                applied = after.revision == before.revision && abs((after.position ?? -100) - input.position!) <= 1
             case .next:
-                applied = after.revision != before.revision || rewound || (before.playing == true && after.playing == false)
+                applied =
+                    after.revision != before.revision || rewound || (before.playing == true && after.playing == false)
             case .previous: applied = after.revision != before.revision || rewound
             }
             if applied { return try snapshot(authorized: authorized) }
@@ -83,7 +97,7 @@ enum MacPlaybackAction: Equatable {
     static func command(_ input: MacMediaInput) throws -> Self {
         try input.validate()
         if input.playerID == "com.apple.Music" && [.play, .pause].contains(input.operation) {
-            return .musicEvent(input.operation == .play ? 0x506c6179 : 0x50617573)
+            return .musicEvent(input.operation == .play ? 0x506c_6179 : 0x5061_7573)
         }
         switch input.operation {
         case .play: return .selector("play")
@@ -98,8 +112,9 @@ struct ScriptingBridgePlaybackPlatform: MacPlaybackPlatform {
     func requestPermission(player: String) async throws {
         try await MainActor.run {
             guard MacMediaInput.players.contains(player),
-                  !NSRunningApplication.runningApplications(withBundleIdentifier: player).isEmpty,
-                  let target = NSAppleEventDescriptor(descriptorType: typeApplicationBundleID, data: Data(player.utf8)) else {
+                !NSRunningApplication.runningApplications(withBundleIdentifier: player).isEmpty,
+                let target = NSAppleEventDescriptor(descriptorType: typeApplicationBundleID, data: Data(player.utf8))
+            else {
                 throw MacControlErrorCode.unsupported
             }
             guard AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, true) == noErr else {
@@ -107,15 +122,23 @@ struct ScriptingBridgePlaybackPlatform: MacPlaybackPlatform {
             }
         }
     }
-    private func application(_ id: String, authorized: @Sendable () -> Bool) throws -> (SBApplication, PlaybackAppleEventErrors) {
+    private func application(_ id: String, authorized: @Sendable () -> Bool) throws -> (
+        SBApplication, PlaybackAppleEventErrors
+    ) {
         guard MacMediaInput.players.contains(id), authorized(),
-              let running = NSRunningApplication.runningApplications(withBundleIdentifier: id).first,
-              !running.isTerminated else { throw MacControlErrorCode.unsupported }
-        guard let target = NSAppleEventDescriptor(descriptorType: typeApplicationBundleID, data: Data(id.utf8)) else { throw MacControlErrorCode.unsupported }
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: id).first,
+            !running.isTerminated
+        else { throw MacControlErrorCode.unsupported }
+        guard let target = NSAppleEventDescriptor(descriptorType: typeApplicationBundleID, data: Data(id.utf8)) else {
+            throw MacControlErrorCode.unsupported
+        }
         let permission = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
         guard permission == noErr else { throw MacControlErrorCode.permissionDenied }
-        guard authorized(), let app = SBApplication(processIdentifier: running.processIdentifier), app.isRunning else { throw MacControlErrorCode.stale }
-        let errors = PlaybackAppleEventErrors(); app.delegate = errors
+        guard authorized(), let app = SBApplication(processIdentifier: running.processIdentifier), app.isRunning else {
+            throw MacControlErrorCode.stale
+        }
+        let errors = PlaybackAppleEventErrors()
+        app.delegate = errors
         app.timeout = 30
         app.sendMode = AESendMode(kAEWaitReply | kAENeverInteract | kAEDontRecord)
         return (app, errors)
@@ -129,20 +152,32 @@ struct ScriptingBridgePlaybackPlatform: MacPlaybackPlatform {
     func read(player id: String, authorized: @Sendable () -> Bool) throws -> MacMediaPlayer {
         let (app, errors) = try application(id, authorized: authorized)
         guard authorized(), app.responds(to: NSSelectorFromString("currentTrack")),
-              let track = app.value(forKey: "currentTrack") as? SBObject else { throw MacControlErrorCode.unsupported }
+            let track = app.value(forKey: "currentTrack") as? SBObject
+        else { throw MacControlErrorCode.unsupported }
         guard authorized() else { throw MacControlErrorCode.stale }
-        let title = bounded(try property(track, "name", authorized: authorized)), artist = bounded(try property(track, "artist", authorized: authorized))
-        let trackID = bounded(try property(track, id == "com.apple.Music" ? "persistentID" : "id", authorized: authorized))
+        let title = bounded(try property(track, "name", authorized: authorized))
+        let artist = bounded(try property(track, "artist", authorized: authorized))
+        let trackID = bounded(
+            try property(track, id == "com.apple.Music" ? "persistentID" : "id", authorized: authorized))
         let rawDuration = (try property(track, "duration", authorized: authorized) as? NSNumber)?.doubleValue ?? 0
         let duration = id == "com.spotify.client" ? rawDuration / 1000 : rawDuration
-        guard duration.isFinite, (0...604800).contains(duration), authorized() else { throw MacControlErrorCode.executionFailed }
+        guard duration.isFinite, (0...604800).contains(duration), authorized() else {
+            throw MacControlErrorCode.executionFailed
+        }
         let position = (try property(app, "playerPosition", authorized: authorized) as? NSNumber)?.doubleValue ?? 0
-        let playing = (try property(app, "playerState", authorized: authorized) as? NSNumber)?.uint32Value == 0x6b505350
+        let playing =
+            (try property(app, "playerState", authorized: authorized) as? NSNumber)?.uint32Value == 0x6b50_5350
         if let error = errors.code { throw error }
-        guard !title.isEmpty || !trackID.isEmpty, authorized(), app.isRunning else { throw MacControlErrorCode.unsupported }
-        let revision = SHA256.hash(data: Data([id, trackID, title, artist, String(duration)].joined(separator: "\u{0}").utf8)).map { String(format: "%02x", $0) }.joined()
-        return .init(id: id, name: id == "com.apple.Music" ? "Music" : "Spotify", revision: revision,
-            title: title, artist: artist, playing: playing, position: min(max(0, position.isFinite ? position : 0), duration), duration: duration)
+        guard !title.isEmpty || !trackID.isEmpty, authorized(), app.isRunning else {
+            throw MacControlErrorCode.unsupported
+        }
+        let revision = SHA256.hash(
+            data: Data([id, trackID, title, artist, String(duration)].joined(separator: "\u{0}").utf8)
+        ).map { String(format: "%02x", $0) }.joined()
+        return .init(
+            id: id, name: id == "com.apple.Music" ? "Music" : "Spotify", revision: revision,
+            title: title, artist: artist, playing: playing,
+            position: min(max(0, position.isFinite ? position : 0), duration), duration: duration)
     }
     func perform(_ input: MacMediaInput, authorized: @Sendable () -> Bool) throws {
         let (app, errors) = try application(input.playerID, authorized: authorized)
@@ -152,18 +187,24 @@ struct ScriptingBridgePlaybackPlatform: MacPlaybackPlatform {
             guard current.revision == input.revision else { throw MacControlErrorCode.stale }
         }
         if input.operation == .seek {
-            guard input.position! <= current.duration!, app.responds(to: NSSelectorFromString("setPlayerPosition:")), authorized() else { throw MacControlErrorCode.invalidRequest }
+            guard input.position! <= current.duration!, app.responds(to: NSSelectorFromString("setPlayerPosition:")),
+                authorized()
+            else { throw MacControlErrorCode.invalidRequest }
             app.setValue(input.position!, forKey: "playerPosition")
         } else {
             switch try MacPlaybackAction.command(input) {
             case .musicEvent(let eventID):
-                guard let running = NSRunningApplication.runningApplications(withBundleIdentifier: input.playerID).first,
-                      !running.isTerminated, authorized() else { throw MacControlErrorCode.stale }
-                let event = NSAppleEventDescriptor(eventClass: 0x686f6f6b, eventID: eventID,
+                guard
+                    let running = NSRunningApplication.runningApplications(withBundleIdentifier: input.playerID).first,
+                    !running.isTerminated, authorized()
+                else { throw MacControlErrorCode.stale }
+                let event = NSAppleEventDescriptor(
+                    eventClass: 0x686f_6f6b, eventID: eventID,
                     targetDescriptor: NSAppleEventDescriptor(processIdentifier: running.processIdentifier),
                     returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
-                do { _ = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 0.5) }
-                catch { throw (error as NSError).code == -1743 ? MacControlErrorCode.permissionDenied : .executionFailed }
+                do { _ = try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 0.5) } catch {
+                    throw (error as NSError).code == -1743 ? MacControlErrorCode.permissionDenied : .executionFailed
+                }
             case .selector(let selector):
                 let action = NSSelectorFromString(selector)
                 guard app.responds(to: action), authorized() else { throw MacControlErrorCode.unsupported }

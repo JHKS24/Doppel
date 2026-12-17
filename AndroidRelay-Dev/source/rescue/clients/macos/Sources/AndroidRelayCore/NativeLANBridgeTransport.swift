@@ -3,7 +3,8 @@ import Foundation
 import Network
 
 public enum NativeLANBridgeError: Error, Sendable, Equatable {
-    case addressScope, localNetworkDenied, closed, busy, connectDeadline, handshakeDeadline, readDeadline, writeDeadline, truncatedFrame
+    case addressScope, localNetworkDenied, closed, busy, connectDeadline, handshakeDeadline, readDeadline,
+        writeDeadline, truncatedFrame
 }
 
 public enum NativeLANFailureDiagnostic {
@@ -28,7 +29,8 @@ public enum NativeLANFailureDiagnostic {
         }
         if let error = error as? NWError {
             switch error {
-            case .posix(let code): return ["errorType": "NWError", "errorDomain": "posix", "errorCode": String(code.rawValue)]
+            case .posix(let code):
+                return ["errorType": "NWError", "errorDomain": "posix", "errorCode": String(code.rawValue)]
             case .dns(let code): return ["errorType": "NWError", "errorDomain": "dns", "errorCode": String(code)]
             case .tls(let code): return ["errorType": "NWError", "errorDomain": "tls", "errorCode": String(code)]
             @unknown default: return ["errorType": "NWError", "errorDomain": "unknown"]
@@ -46,8 +48,10 @@ internal struct NativeLANWaitingDiagnostic {
         reported = true
         return NativeLANFailureDiagnostic.fields(for: error)
     }
-    mutating func deliver(_ error: NWError, opening: Bool, closed: Bool,
-                          to observer: (([String: String]) -> Void)?) {
+    mutating func deliver(
+        _ error: NWError, opening: Bool, closed: Bool,
+        to observer: (([String: String]) -> Void)?
+    ) {
         guard let fields = take(error, opening: opening, closed: closed) else { return }
         observer?(fields)
     }
@@ -63,64 +67,94 @@ public struct NativeLANBridgeAddress: Sendable, Equatable {
         let host: String
         if inet_pton(AF_INET6, literal, &value) == 1 {
             host = withUnsafeBytes(of: value) { $0.map { String(format: "%02x", $0) }.joined() }
-        } else { host = literal }
+        } else {
+            host = literal
+        }
         return host + "/" + String(port) + "/" + interfaceName
     }
     public init(address: String, port: UInt16, interfaceName: String) throws {
-        try self.init(address: address, port: port, interfaceName: interfaceName,
-                      interfaceExists: { if_nametoindex($0) != 0 })
-        guard Self.onLink(address: address, interfaceName: interfaceName) else { throw NativeLANBridgeError.addressScope }
+        try self.init(
+            address: address, port: port, interfaceName: interfaceName,
+            interfaceExists: { if_nametoindex($0) != 0 })
+        guard Self.onLink(address: address, interfaceName: interfaceName) else {
+            throw NativeLANBridgeError.addressScope
+        }
     }
     private static func onLink(address: String, interfaceName: String) -> Bool {
         let literal = String(address.split(separator: "%")[0])
-        var target4 = in_addr(), target6 = in6_addr()
+        var target4 = in_addr()
+        var target6 = in6_addr()
         let family: Int32
         let target: [UInt8]
-        if inet_pton(AF_INET, literal, &target4) == 1 { family = AF_INET; target = withUnsafeBytes(of: target4) { Array($0) } }
-        else { guard inet_pton(AF_INET6, literal, &target6) == 1 else { return false }; family = AF_INET6; target = withUnsafeBytes(of: target6) { Array($0) } }
+        if inet_pton(AF_INET, literal, &target4) == 1 {
+            family = AF_INET
+            target = withUnsafeBytes(of: target4) { Array($0) }
+        } else {
+            guard inet_pton(AF_INET6, literal, &target6) == 1 else { return false }
+            family = AF_INET6
+            target = withUnsafeBytes(of: target6) { Array($0) }
+        }
         var list: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&list) == 0 else { return false }; defer { freeifaddrs(list) }
+        guard getifaddrs(&list) == 0 else { return false }
+        defer { freeifaddrs(list) }
         var cursor = list
         while let entry = cursor {
             defer { cursor = entry.pointee.ifa_next }
             guard String(cString: entry.pointee.ifa_name) == interfaceName,
-                  entry.pointee.ifa_flags & UInt32(IFF_UP) != 0,
-                  entry.pointee.ifa_flags & UInt32(IFF_POINTOPOINT | IFF_LOOPBACK) == 0,
-                  !["utun", "tun", "ppp", "ipsec", "awdl", "llw"].contains(where: interfaceName.hasPrefix),
-                  let own = entry.pointee.ifa_addr, let mask = entry.pointee.ifa_netmask,
-                  Int32(own.pointee.sa_family) == family else { continue }
-            let local: [UInt8], bits: [UInt8]
+                entry.pointee.ifa_flags & UInt32(IFF_UP) != 0,
+                entry.pointee.ifa_flags & UInt32(IFF_POINTOPOINT | IFF_LOOPBACK) == 0,
+                !["utun", "tun", "ppp", "ipsec", "awdl", "llw"].contains(where: interfaceName.hasPrefix),
+                let own = entry.pointee.ifa_addr, let mask = entry.pointee.ifa_netmask,
+                Int32(own.pointee.sa_family) == family
+            else { continue }
+            let local: [UInt8]
+            let bits: [UInt8]
             if family == AF_INET {
                 var value = own.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
                 var netmask = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
-                local = withUnsafeBytes(of: &value) { Array($0) }; bits = withUnsafeBytes(of: &netmask) { Array($0) }
+                local = withUnsafeBytes(of: &value) { Array($0) }
+                bits = withUnsafeBytes(of: &netmask) { Array($0) }
             } else {
                 var value = own.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
                 var netmask = mask.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
-                local = withUnsafeBytes(of: &value) { Array($0) }; bits = withUnsafeBytes(of: &netmask) { Array($0) }
+                local = withUnsafeBytes(of: &value) { Array($0) }
+                bits = withUnsafeBytes(of: &netmask) { Array($0) }
             }
-            if zip(zip(target, local), bits).allSatisfy({ ($0.0.0 & $0.1) == ($0.0.1 & $0.1) }), bits.contains(where: { $0 != 0 }) { return true }
+            if zip(zip(target, local), bits).allSatisfy({ ($0.0.0 & $0.1) == ($0.0.1 & $0.1) }),
+                bits.contains(where: { $0 != 0 })
+            {
+                return true
+            }
         }
         return false
     }
     internal init(address: String, port: UInt16, interfaceName: String, interfaceExists: (String) -> Bool) throws {
         guard port != 0, !interfaceName.isEmpty, interfaceName.utf8.count <= 32,
-              interfaceExists(interfaceName) else { throw NativeLANBridgeError.addressScope }
+            interfaceExists(interfaceName)
+        else { throw NativeLANBridgeError.addressScope }
         let pieces = address.split(separator: "%", omittingEmptySubsequences: false)
         guard pieces.count <= 2, !pieces.isEmpty else { throw NativeLANBridgeError.addressScope }
         let literal = String(pieces[0])
-        var v4 = in_addr(), v6 = in6_addr()
+        var v4 = in_addr()
+        var v6 = in6_addr()
         if inet_pton(AF_INET, literal, &v4) == 1 {
             let bytes = withUnsafeBytes(of: v4) { Array($0) }
-            guard pieces.count == 1, (1..<224).contains(bytes[0]), bytes[0] != 127 else { throw NativeLANBridgeError.addressScope }
+            guard pieces.count == 1, (1..<224).contains(bytes[0]), bytes[0] != 127 else {
+                throw NativeLANBridgeError.addressScope
+            }
         } else if inet_pton(AF_INET6, literal, &v6) == 1 {
             let bytes = withUnsafeBytes(of: v6) { Array($0) }
             let linkLocal = bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80
             guard bytes[0] & 0xe0 == 0x20 || bytes[0] & 0xfe == 0xfc || linkLocal,
-                  pieces.count == 1 || String(pieces[1]) == interfaceName,
-                  !linkLocal || pieces.count == 2 else { throw NativeLANBridgeError.addressScope }
-        } else { throw NativeLANBridgeError.addressScope }
-        self.address = address; self.port = port; self.interfaceName = interfaceName
+                pieces.count == 1 || String(pieces[1]) == interfaceName,
+                !linkLocal || pieces.count == 2
+            else { throw NativeLANBridgeError.addressScope }
+        } else {
+            throw NativeLANBridgeError.addressScope
+        }
+        self.address = address
+        self.port = port
+        self.interfaceName = interfaceName
     }
 }
 
@@ -149,15 +183,18 @@ private actor NativeLANNWConnection: NativeLANByteConnection {
     var eof = false
     var waitingDiagnostic = NativeLANWaitingDiagnostic()
     let onWaiting: (@Sendable ([String: String]) -> Void)?
-    init(address: NativeLANBridgeAddress, interface: NWInterface,
-         onWaiting: (@Sendable ([String: String]) -> Void)? = nil) throws {
+    init(
+        address: NativeLANBridgeAddress, interface: NWInterface,
+        onWaiting: (@Sendable ([String: String]) -> Void)? = nil
+    ) throws {
         self.onWaiting = onWaiting
         guard interface.name == address.interfaceName else { throw NativeLANBridgeError.addressScope }
         let parameters = NativeLANConnectionParameters.make()
         parameters.requiredInterface = interface
         parameters.prohibitExpensivePaths = false
         parameters.allowLocalEndpointReuse = false
-        connection = NWConnection(host: NWEndpoint.Host(address.address), port: .init(rawValue: address.port)!, using: parameters)
+        connection = NWConnection(
+            host: NWEndpoint.Host(address.address), port: .init(rawValue: address.port)!, using: parameters)
     }
     func start() async throws {
         guard !closed, opening == nil else { throw NativeLANBridgeError.closed }
@@ -168,7 +205,11 @@ private actor NativeLANNWConnection: NativeLANByteConnection {
                 case .ready: Task { await self?.opened(nil) }
                 case .waiting(let error):
                     let path = self?.connection.currentPath
-                    let denied = path.map { NativeLANFailureDiagnostic.isLocalNetworkDenied(status: $0.status, reason: $0.unsatisfiedReason) } ?? false
+                    let denied =
+                        path.map {
+                            NativeLANFailureDiagnostic.isLocalNetworkDenied(
+                                status: $0.status, reason: $0.unsatisfiedReason)
+                        } ?? false
                     Task { await self?.waiting(error, localNetworkDenied: denied) }
                 case .failed(let error): Task { await self?.opened(error) }
                 case .cancelled: Task { await self?.opened(NativeLANBridgeError.closed) }
@@ -176,7 +217,8 @@ private actor NativeLANNWConnection: NativeLANByteConnection {
                 }
             }
             connection.pathUpdateHandler = { [weak self] path in
-                let denied = NativeLANFailureDiagnostic.isLocalNetworkDenied(status: path.status, reason: path.unsatisfiedReason)
+                let denied = NativeLANFailureDiagnostic.isLocalNetworkDenied(
+                    status: path.status, reason: path.unsatisfiedReason)
                 if denied { Task { await self?.deniedLocalNetwork() } }
             }
             connection.start(queue: queue)
@@ -187,14 +229,22 @@ private actor NativeLANNWConnection: NativeLANByteConnection {
         opened(NativeLANBridgeError.localNetworkDenied)
     }
     private func waiting(_ error: NWError, localNetworkDenied: Bool) {
-        if localNetworkDenied { deniedLocalNetwork(); return }
+        if localNetworkDenied {
+            deniedLocalNetwork()
+            return
+        }
         waitingDiagnostic.deliver(error, opening: opening != nil, closed: closed, to: onWaiting)
     }
     private func opened(_ error: Error?) {
-        guard let waiter = opening else { return }; opening = nil
-        if closed { waiter.resume(throwing: NativeLANBridgeError.closed) }
-        else if let error { waiter.resume(throwing: error) }
-        else { waiter.resume() }
+        guard let waiter = opening else { return }
+        opening = nil
+        if closed {
+            waiter.resume(throwing: NativeLANBridgeError.closed)
+        } else if let error {
+            waiter.resume(throwing: error)
+        } else {
+            waiter.resume()
+        }
     }
     func receive() async throws -> Data? {
         guard !closed else { throw NativeLANBridgeError.closed }
@@ -202,25 +252,34 @@ private actor NativeLANNWConnection: NativeLANByteConnection {
         guard receiving == nil else { throw NativeLANBridgeError.busy }
         return try await withCheckedThrowingContinuation { continuation in
             receiving = continuation
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] bytes, _, complete, error in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) {
+                [weak self] bytes, _, complete, error in
                 Task { await self?.received(bytes, complete: complete, error: error) }
             }
         }
     }
     private func received(_ bytes: Data?, complete: Bool, error: Error?) {
-        guard let waiter = receiving else { return }; receiving = nil
-        if closed { waiter.resume(throwing: NativeLANBridgeError.closed) }
-        else if let error { waiter.resume(throwing: error) }
-        else { eof = complete; waiter.resume(returning: bytes?.isEmpty == false ? bytes : nil) }
+        guard let waiter = receiving else { return }
+        receiving = nil
+        if closed {
+            waiter.resume(throwing: NativeLANBridgeError.closed)
+        } else if let error {
+            waiter.resume(throwing: error)
+        } else {
+            eof = complete
+            waiter.resume(returning: bytes?.isEmpty == false ? bytes : nil)
+        }
     }
     func send(_ bytes: Data) async throws {
         guard !closed else { throw NativeLANBridgeError.closed }
         let id = UUID()
         try await withCheckedThrowingContinuation { continuation in
             sends[id] = continuation
-            connection.send(content: bytes, completion: .contentProcessed { [weak self] error in
-                Task { await self?.sent(id, error: error) }
-            })
+            connection.send(
+                content: bytes,
+                completion: .contentProcessed { [weak self] error in
+                    Task { await self?.sent(id, error: error) }
+                })
         }
     }
     private func sent(_ id: UUID, error: Error?) {
@@ -228,11 +287,17 @@ private actor NativeLANNWConnection: NativeLANByteConnection {
         if let error { waiter.resume(throwing: error) } else { waiter.resume() }
     }
     func cancel() {
-        guard !closed else { return }; closed = true
-        connection.stateUpdateHandler = nil; connection.pathUpdateHandler = nil; connection.cancel()
-        opening?.resume(throwing: NativeLANBridgeError.closed); opening = nil
-        receiving?.resume(throwing: NativeLANBridgeError.closed); receiving = nil
-        let pending = sends.values; sends = [:]
+        guard !closed else { return }
+        closed = true
+        connection.stateUpdateHandler = nil
+        connection.pathUpdateHandler = nil
+        connection.cancel()
+        opening?.resume(throwing: NativeLANBridgeError.closed)
+        opening = nil
+        receiving?.resume(throwing: NativeLANBridgeError.closed)
+        receiving = nil
+        let pending = sends.values
+        sends = [:]
         pending.forEach { $0.resume(throwing: NativeLANBridgeError.closed) }
     }
 }
@@ -259,7 +324,7 @@ public actor NativeLANBridgeTransport: LocalBridgeTransport {
     private var decoder = LocalBridgeFrameDecoder()
     private var buffered = 0
     private var drainingEOF = false
-    private var frames: [Data] = []
+    private var frames = RelayFIFO<Data>()
     private var frameBytes = 0
     private var spaceWaiter: CheckedContinuation<Void, Error>?
     internal var queuedFrameCount: Int { frames.count }
@@ -269,18 +334,27 @@ public actor NativeLANBridgeTransport: LocalBridgeTransport {
     private var handshakeTimer: Task<Void, Never>?
     private var readTimer: Task<Void, Never>?
     private var readWaiter: CheckedContinuation<Data, Error>?
-    public init(address: NativeLANBridgeAddress, interface: NWInterface, limits: Limits = Limits(),
-                onWaiting: (@Sendable ([String: String]) -> Void)? = nil) throws {
+    public init(
+        address: NativeLANBridgeAddress, interface: NWInterface, limits: Limits = Limits(),
+        onWaiting: (@Sendable ([String: String]) -> Void)? = nil
+    ) throws {
         try Self.validate(limits)
-        self.connection = try NativeLANNWConnection(address: address, interface: interface, onWaiting: onWaiting); self.limits = limits
+        self.connection = try NativeLANNWConnection(address: address, interface: interface, onWaiting: onWaiting)
+        self.limits = limits
     }
     internal init(connection: any NativeLANByteConnection, limits: Limits = Limits()) throws {
-        try Self.validate(limits); self.connection = connection; self.limits = limits
+        try Self.validate(limits)
+        self.connection = connection
+        self.limits = limits
     }
     private static func validate(_ limits: Limits) throws {
-        guard [limits.connectSeconds, limits.handshakeSeconds, limits.readSeconds, limits.writeSeconds].allSatisfy({ $0.isFinite && $0 > 0 && $0 <= 120 }),
-              (12...2 * (LocalBridgeFrameDecoder.maximumFrameBytes + 4)).contains(limits.queuedBytes),
-              (1...128).contains(limits.queuedFrames) else { throw V2Error.size }
+        guard
+            [limits.connectSeconds, limits.handshakeSeconds, limits.readSeconds, limits.writeSeconds].allSatisfy({
+                $0.isFinite && $0 > 0 && $0 <= 120
+            }),
+            (12...2 * (LocalBridgeFrameDecoder.maximumFrameBytes + 4)).contains(limits.queuedBytes),
+            (1...128).contains(limits.queuedFrames)
+        else { throw V2Error.size }
     }
     private func timer(_ seconds: Double, _ error: NativeLANBridgeError) -> Task<Void, Never> {
         Task { [weak self] in
@@ -293,30 +367,48 @@ public actor NativeLANBridgeTransport: LocalBridgeTransport {
         try Task.checkCancellation()
         if let failure { throw failure }
         if started { return }
-        guard !opening else { throw NativeLANBridgeError.busy }; opening = true
+        guard !opening else { throw NativeLANBridgeError.busy }
+        opening = true
         connectTimer = timer(limits.connectSeconds, .connectDeadline)
         do {
-            try await withTaskCancellationHandler { try await connection.start() }
-                onCancel: { Task { await self.stop(CancellationError()) } }
-            if let failure { throw failure }; try Task.checkCancellation()
-            connectTimer?.cancel(); connectTimer = nil; opening = false; started = true
+            try await withTaskCancellationHandler {
+                try await connection.start()
+            } onCancel: {
+                Task { await self.stop(CancellationError()) }
+            }
+            if let failure { throw failure }
+            try Task.checkCancellation()
+            connectTimer?.cancel()
+            connectTimer = nil
+            opening = false
+            started = true
             handshakeTimer = timer(limits.handshakeSeconds, .handshakeDeadline)
             reader = Task { [weak self, connection] in
                 do {
                     while !Task.isCancelled {
-                        guard let bytes = try await connection.receive() else { await self?.ended(); return }
+                        guard let bytes = try await connection.receive() else {
+                            await self?.ended()
+                            return
+                        }
                         try await self?.received(bytes)
                     }
                 } catch { await self?.stop(error) }
             }
-        } catch { await stop(error); throw failure ?? error }
+        } catch {
+            await stop(error)
+            throw failure ?? error
+        }
     }
     public func useSessionHandshakeDeadline() {
     }
     public func finishCandidateHandshakeDeadline() throws {
-        if let failure { throw failure }; guard started else { throw NativeLANBridgeError.closed }
-        handshakeTimer?.cancel(); handshakeTimer = nil; handshakeFinished = true
-        readTimer?.cancel(); readTimer = nil
+        if let failure { throw failure }
+        guard started else { throw NativeLANBridgeError.closed }
+        handshakeTimer?.cancel()
+        handshakeTimer = nil
+        handshakeFinished = true
+        readTimer?.cancel()
+        readTimer = nil
     }
     private func received(_ bytes: Data) async throws {
         if let failure { throw failure }
@@ -326,34 +418,51 @@ public actor NativeLANBridgeTransport: LocalBridgeTransport {
         let decoded = try decoder.append(bytes)
         let encodedFrames = try decoded.map(LocalBridgeFrameDecoder.encode)
         buffered -= encodedFrames.reduce(0) { $0 + $1.count }
-        if buffered == 0 { partialTimer?.cancel(); partialTimer = nil }
-        else if !decoded.isEmpty { partialTimer?.cancel(); partialTimer = timer(limits.readSeconds, .readDeadline) }
+        if buffered == 0 {
+            partialTimer?.cancel()
+            partialTimer = nil
+        } else if !decoded.isEmpty {
+            partialTimer?.cancel()
+            partialTimer = timer(limits.readSeconds, .readDeadline)
+        }
         for encoded in encodedFrames {
             guard encoded.count <= limits.queuedBytes else { throw V2Error.size }
-            while readWaiter == nil && (frames.count >= limits.queuedFrames || frameBytes > limits.queuedBytes - encoded.count) {
-                partialTimer?.cancel(); partialTimer = nil
+            while readWaiter == nil
+                && (frames.count >= limits.queuedFrames || frameBytes > limits.queuedBytes - encoded.count)
+            {
+                partialTimer?.cancel()
+                partialTimer = nil
                 try await withCheckedThrowingContinuation { spaceWaiter = $0 }
                 if let failure { throw failure }
             }
             if let waiter = readWaiter {
-                readWaiter = nil; readTimer?.cancel(); readTimer = nil; waiter.resume(returning: encoded)
+                readWaiter = nil
+                readTimer?.cancel()
+                readTimer = nil
+                waiter.resume(returning: encoded)
             } else {
                 guard frames.count < limits.queuedFrames,
-                      encoded.count <= limits.queuedBytes - frameBytes else { throw V2Error.size }
-                frames.append(encoded); frameBytes += encoded.count
+                    encoded.count <= limits.queuedBytes - frameBytes
+                else { throw V2Error.size }
+                frames.append(encoded)
+                frameBytes += encoded.count
             }
         }
         guard buffered <= limits.queuedBytes else { throw V2Error.size }
         while buffered > limits.queuedBytes - frameBytes {
-            partialTimer?.cancel(); partialTimer = nil
+            partialTimer?.cancel()
+            partialTimer = nil
             try await withCheckedThrowingContinuation { spaceWaiter = $0 }
             if let failure { throw failure }
         }
         if buffered > 0, partialTimer == nil { partialTimer = timer(limits.readSeconds, .readDeadline) }
     }
     private func consumedFrame() -> Data {
-        let frame = frames.removeFirst(); frameBytes -= frame.count
-        let waiter = spaceWaiter; spaceWaiter = nil; waiter?.resume()
+        let frame = frames.removeFirst()
+        frameBytes -= frame.count
+        let waiter = spaceWaiter
+        spaceWaiter = nil
+        waiter?.resume()
         return frame
     }
 
@@ -365,7 +474,8 @@ public actor NativeLANBridgeTransport: LocalBridgeTransport {
     public func read() async throws -> Data {
         try Task.checkCancellation()
         if drainingEOF, !frames.isEmpty { return consumedFrame() }
-        if let failure { throw failure }; guard started else { throw NativeLANBridgeError.closed }
+        if let failure { throw failure }
+        guard started else { throw NativeLANBridgeError.closed }
         guard readWaiter == nil else { throw NativeLANBridgeError.busy }
         if !frames.isEmpty { return consumedFrame() }
         return try await withTaskCancellationHandler {
@@ -373,13 +483,17 @@ public actor NativeLANBridgeTransport: LocalBridgeTransport {
                 readWaiter = continuation
                 if !handshakeFinished { readTimer = timer(limits.readSeconds, .readDeadline) }
             }
-        } onCancel: { Task { await self.stop(CancellationError()) } }
+        } onCancel: {
+            Task { await self.stop(CancellationError()) }
+        }
     }
     public func write(_ bytes: Data) async throws {
         try Task.checkCancellation()
-        if let failure { throw failure }; guard started else { throw NativeLANBridgeError.closed }
+        if let failure { throw failure }
+        guard started else { throw NativeLANBridgeError.closed }
         guard bytes.count >= 12, bytes.count <= LocalBridgeFrameDecoder.maximumFrameBytes + 4,
-              bytes.prefix(4).reduce(0, { ($0 << 8) | Int($1) }) == bytes.count - 4 else { throw V2Error.size }
+            bytes.prefix(4).reduce(0, { ($0 << 8) | Int($1) }) == bytes.count - 4
+        else { throw V2Error.size }
         try await writer.write(.frame(Data(bytes.dropFirst(4)))) {
             try await self.writeFrame(bytes)
         }
@@ -393,11 +507,17 @@ public actor NativeLANBridgeTransport: LocalBridgeTransport {
                 let sending = Task { [connection] in try await connection.send(bytes) }
                 try await sending.value
             } else {
-                try await withTaskCancellationHandler { try await connection.send(bytes) }
-                    onCancel: { Task { await self.stop(CancellationError()) } }
+                try await withTaskCancellationHandler {
+                    try await connection.send(bytes)
+                } onCancel: {
+                    Task { await self.stop(CancellationError()) }
+                }
             }
             if let failure { throw failure }
-        } catch { await stop(error); throw failure ?? error }
+        } catch {
+            await stop(error)
+            throw failure ?? error
+        }
         try Task.checkCancellation()
     }
     private func stop(_ error: Error) async {
@@ -406,17 +526,33 @@ public actor NativeLANBridgeTransport: LocalBridgeTransport {
             return
         }
         failure = error
-        connectTimer?.cancel(); handshakeTimer?.cancel(); readTimer?.cancel(); partialTimer?.cancel(); reader?.cancel()
-        if !drainingEOF { frames = []; frameBytes = 0 }; buffered = 0
-        let waitingRead = readWaiter; readWaiter = nil
-        let waitingSpace = spaceWaiter; spaceWaiter = nil
+        connectTimer?.cancel()
+        handshakeTimer?.cancel()
+        readTimer?.cancel()
+        partialTimer?.cancel()
+        reader?.cancel()
+        if !drainingEOF {
+            frames.removeAll()
+            frameBytes = 0
+        }
+        buffered = 0
+        let waitingRead = readWaiter
+        readWaiter = nil
+        let waitingSpace = spaceWaiter
+        spaceWaiter = nil
         await connection.cancel()
         await writer.close(error)
         cleanupFinished = true
         waitingRead?.resume(throwing: error)
         waitingSpace?.resume(throwing: error)
-        let waiters = cleanupWaiters; cleanupWaiters = []
+        let waiters = cleanupWaiters
+        cleanupWaiters = []
         waiters.forEach { $0.resume() }
     }
-    public func close() async { drainingEOF = false; frames = []; frameBytes = 0; await stop(NativeLANBridgeError.closed) }
+    public func close() async {
+        drainingEOF = false
+        frames.removeAll()
+        frameBytes = 0
+        await stop(NativeLANBridgeError.closed)
+    }
 }

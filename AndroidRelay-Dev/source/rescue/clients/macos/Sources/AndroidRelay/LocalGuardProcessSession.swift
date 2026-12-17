@@ -1,11 +1,16 @@
 import AndroidRelayCore
-import Foundation
 import Darwin
+import Foundation
 
 @MainActor final class LocalGuardProcessSession {
-    enum Proof: String { case visible, physical, hidden
+    enum Proof: String {
+        case visible, physical, hidden
         fileprivate var command: String {
-            switch self { case .visible: "PROBE_OK\n"; case .physical: "PHYSICAL_OK\n"; case .hidden: "CAPTURE_OK\n" }
+            switch self {
+            case .visible: "PROBE_OK\n"
+            case .physical: "PHYSICAL_OK\n"
+            case .hidden: "CAPTURE_OK\n"
+            }
         }
     }
     enum Failure: Sendable { case helperError, heartbeatLost, unavailable, stopTimedOut }
@@ -27,29 +32,42 @@ import Darwin
     private var releaseWaiter: CheckedContinuation<ScreenGuardReply?, Never>?
     private var event: (@MainActor (Event) -> Void)?
     var isRunning: Bool { process.isRunning }
-    init(executableURL: URL, arguments: [String], stopGrace: Duration = MirrorTiming.helperStopGrace,
-         hardStopTimeout: Duration = MirrorTiming.helperStopGrace + MirrorTiming.closeReceiptDrain,
-         event: @escaping @MainActor (Event) -> Void) {
+    init(
+        executableURL: URL, arguments: [String], stopGrace: Duration = MirrorTiming.helperStopGrace,
+        hardStopTimeout: Duration = MirrorTiming.helperStopGrace + MirrorTiming.closeReceiptDrain,
+        event: @escaping @MainActor (Event) -> Void
+    ) {
         precondition(stopGrace > .zero && hardStopTimeout > stopGrace)
-        self.stopGrace = stopGrace; self.hardStopTimeout = hardStopTimeout; self.event = event
-        process.executableURL = executableURL; process.arguments = arguments
+        self.stopGrace = stopGrace
+        self.hardStopTimeout = hardStopTimeout
+        self.event = event
+        process.executableURL = executableURL
+        process.arguments = arguments
         _ = Darwin.signal(SIGPIPE, SIG_IGN)
     }
     func start() async throws {
         guard state == .idle else { throw ScreenGuardError.unavailable }
-        let incoming = Pipe(), outgoing = Pipe()
-        process.standardInput = incoming; process.standardOutput = outgoing; process.standardError = FileHandle.nullDevice
+        let incoming = Pipe()
+        let outgoing = Pipe()
+        process.standardInput = incoming
+        process.standardOutput = outgoing
+        process.standardError = FileHandle.nullDevice
         output = outgoing.fileHandleForReading
         let stream = AsyncStream<Data>(bufferingPolicy: .bufferingOldest(32)) { continuation in
             outgoing.fileHandleForReading.readabilityHandler = { [weak self] handle in
                 do {
                     let bytes = try ScreenGuardPipe.readChunk(from: handle)
                     if case .dropped = continuation.yield(bytes) {
-                        handle.readabilityHandler = nil; continuation.finish()
+                        handle.readabilityHandler = nil
+                        continuation.finish()
                         Task { @MainActor in self?.fail(.helperError) }
-                    } else if bytes.isEmpty { handle.readabilityHandler = nil; continuation.finish() }
+                    } else if bytes.isEmpty {
+                        handle.readabilityHandler = nil
+                        continuation.finish()
+                    }
                 } catch {
-                    handle.readabilityHandler = nil; continuation.finish()
+                    handle.readabilityHandler = nil
+                    continuation.finish()
                     Task { @MainActor in self?.fail(.helperError) }
                 }
             }
@@ -69,12 +87,19 @@ import Darwin
             let process = process
             try await BackgroundWork.run { try process.run() }
             guard state == .running else { throw CancellationError() }
-            incoming.fileHandleForReading.closeFile(); outgoing.fileHandleForWriting.closeFile()
+            incoming.fileHandleForReading.closeFile()
+            outgoing.fileHandleForWriting.closeFile()
             RelayRuntimeMetrics.shared.record("process.guard.adb")
         } catch {
-            if process.isRunning { process.terminate(); Darwin.kill(process.processIdentifier, SIGKILL) }
-            incoming.fileHandleForReading.closeFile(); incoming.fileHandleForWriting.closeFile()
-            outgoing.fileHandleForWriting.closeFile(); cleanup(); throw error
+            if process.isRunning {
+                process.terminate()
+                Darwin.kill(process.processIdentifier, SIGKILL)
+            }
+            incoming.fileHandleForReading.closeFile()
+            incoming.fileHandleForWriting.closeFile()
+            outgoing.fileHandleForWriting.closeFile()
+            cleanup()
+            throw error
         }
     }
     func send(_ proof: Proof) throws {
@@ -84,16 +109,19 @@ import Darwin
     func beginPulses(delayed: @escaping @Sendable () -> Void) throws {
         guard state == .running, let input else { throw ScreenGuardError.unavailable }
         pulses?.stop()
-        pulses = GuardPulseDriver(input: input, failed: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.state == .running else { return }
-                self.fail(.heartbeatLost)
-            }
-        }, delayed: delayed)
+        pulses = GuardPulseDriver(
+            input: input,
+            failed: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.state == .running else { return }
+                    self.fail(.heartbeatLost)
+                }
+            }, delayed: delayed)
     }
     func requestStop() {
         guard state == .running else { return }
-        state = .stopping; pausePulses()
+        state = .stopping
+        pausePulses()
         if let input { do { try input.finish(with: Data("STOP\n".utf8)) } catch { input.close() } }
         input = nil
         let deadline = ContinuousClock.now + hardStopTimeout
@@ -109,7 +137,11 @@ import Darwin
             cleanup()
         }
     }
-    func retire() { event = nil; requestStop(); if state == .idle { cleanup() } }
+    func retire() {
+        event = nil
+        requestStop()
+        if state == .idle { cleanup() }
+    }
     func stopAndWaitForRelease() async -> ScreenGuardReply? {
         event = nil
         if confirmedRelease || state == .closed { return releaseReply }
@@ -119,7 +151,10 @@ import Darwin
             if state == .idle { cleanup() }
         }
     }
-    func pausePulses() { pulses?.stop(); pulses = nil }
+    func pausePulses() {
+        pulses?.stop()
+        pulses = nil
+    }
     private func receive(_ bytes: Data) {
         guard state == .running || state == .stopping else { return }
         if bytes.isEmpty {
@@ -134,15 +169,20 @@ import Darwin
                     guard !confirmedRelease else { continue }
                     confirmedRelease = true
                     releaseReply = reply
-                    releaseWaiter?.resume(returning: reply); releaseWaiter = nil
-                    event?(.released(reply)); requestStop()
-                } else if state == .running { event?(.reply(reply)) }
+                    releaseWaiter?.resume(returning: reply)
+                    releaseWaiter = nil
+                    event?(.released(reply))
+                    requestStop()
+                } else if state == .running {
+                    event?(.reply(reply))
+                }
             }
         } catch { fail(.helperError) }
     }
     private func fail(_ failure: Failure) {
         guard state == .running || state == .stopping else { return }
-        event?(.failure(failure)); retire()
+        event?(.failure(failure))
+        retire()
     }
     private func childExited() {
         guard state != .closed else { return }
@@ -154,16 +194,30 @@ import Darwin
         }
     }
     private func cleanup() {
-        releaseWaiter?.resume(returning: releaseReply); releaseWaiter = nil
-        state = .closed; event = nil
-        reader?.cancel(); reader = nil; exitTask?.cancel(); exitTask = nil
-        stopTask?.cancel(); stopTask = nil; pulses?.stop(); pulses = nil
-        output?.readabilityHandler = nil; try? output?.close(); output = nil
-        input?.close(); input = nil; decoder = ScreenGuardLines()
+        releaseWaiter?.resume(returning: releaseReply)
+        releaseWaiter = nil
+        state = .closed
+        event = nil
+        reader?.cancel()
+        reader = nil
+        exitTask?.cancel()
+        exitTask = nil
+        stopTask?.cancel()
+        stopTask = nil
+        pulses?.stop()
+        pulses = nil
+        output?.readabilityHandler = nil
+        try? output?.close()
+        output = nil
+        input?.close()
+        input = nil
+        decoder = ScreenGuardLines()
         process.terminationHandler = nil
     }
     deinit {
-        output?.readabilityHandler = nil; try? output?.close(); input?.close()
+        output?.readabilityHandler = nil
+        try? output?.close()
+        input?.close()
         process.terminationHandler = nil
         if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
     }

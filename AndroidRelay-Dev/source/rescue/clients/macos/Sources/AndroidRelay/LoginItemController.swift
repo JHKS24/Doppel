@@ -42,9 +42,12 @@ import ServiceManagement
     private let migrationKey = "startup.loginItem.legacyRemoved.v1"
     private let migrateLegacy: @MainActor () async throws -> Void
     private var migrated = false
-    init(service: (any LoginItemServicing)? = nil, defaults: UserDefaults = .standard,
-         migrateLegacy: @escaping @MainActor () async throws -> Void = { try await LegacyLoginItemMigration().remove() }) {
-        self.service = service ?? SystemLoginItem(); self.defaults = defaults
+    init(
+        service: (any LoginItemServicing)? = nil, defaults: UserDefaults = .standard,
+        migrateLegacy: @escaping @MainActor () async throws -> Void = { try await LegacyLoginItemMigration().remove() }
+    ) {
+        self.service = service ?? SystemLoginItem()
+        self.defaults = defaults
         self.migrateLegacy = migrateLegacy
         migrated = defaults.bool(forKey: migrationKey)
         requestedEnabled = defaults.object(forKey: preferenceKey) as? Bool ?? true
@@ -58,26 +61,40 @@ import ServiceManagement
         guard ready else { return }
         refresh()
         guard !defaults.bool(forKey: initializedKey) else { return }
-        if requestedEnabled, state != .enabled && state != .requiresApproval { await setEnabled(true) }
-        else if !requestedEnabled, state != .disabled { await setEnabled(false) }
-        else { defaults.set(true, forKey: initializedKey) }
+        if requestedEnabled, state != .enabled && state != .requiresApproval {
+            await setEnabled(true)
+        } else if !requestedEnabled, state != .disabled {
+            await setEnabled(false)
+        } else {
+            defaults.set(true, forKey: initializedKey)
+        }
     }
     func refresh() {
         state = service.status
     }
     func setEnabled(_ value: Bool) async {
-        guard !busy else { return }; busy = true; defer { busy = false }
-        requestedEnabled = value; defaults.set(value, forKey: preferenceKey)
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        requestedEnabled = value
+        defaults.set(value, forKey: preferenceKey)
         guard await migrate() else { return }
         defaults.set(false, forKey: initializedKey)
         do {
-            if value { if service.status != .enabled && service.status != .requiresApproval { try service.register() } }
-            else { try await service.unregister() }
+            if value {
+                if service.status != .enabled && service.status != .requiresApproval { try service.register() }
+            } else {
+                try await service.unregister()
+            }
             failure = nil
             refresh()
             let registered = value ? state == .enabled || state == .requiresApproval : state == .disabled
-            if registered { defaults.set(true, forKey: initializedKey) }
-            else { failure = value ? .registration : .unregistration; state = .failed }
+            if registered {
+                defaults.set(true, forKey: initializedKey)
+            } else {
+                failure = value ? .registration : .unregistration
+                state = .failed
+            }
         } catch {
             let actual = service.status
             state = actual == .requiresApproval ? .requiresApproval : .failed
@@ -88,8 +105,15 @@ import ServiceManagement
         if migrated { return true }
         do {
             try await migrateLegacy()
-            defaults.set(true, forKey: migrationKey); migrated = true; failure = nil; return true
-        } catch { failure = .legacyMigration; state = service.status; return false }
+            defaults.set(true, forKey: migrationKey)
+            migrated = true
+            failure = nil
+            return true
+        } catch {
+            failure = .legacyMigration
+            state = service.status
+            return false
+        }
     }
     func openSettings() { service.openSettings() }
 }

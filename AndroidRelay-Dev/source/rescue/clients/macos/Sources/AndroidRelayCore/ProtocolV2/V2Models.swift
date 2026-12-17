@@ -77,6 +77,7 @@ public enum V2ErrorCode: String, Codable, Sendable {
     case `folder_missing`
     case `folder_provider_error`
     case `shell_bootstrap_required`
+    case `name_taken`
 }
 
 public enum V2DiagnosticCategory: String, Codable, Sendable {
@@ -274,7 +275,10 @@ public struct V2Hello: V2Wire, Equatable {
     public let `nonce`: String
     public let `sourceEpoch`: String
     public let `extendedCapabilities`: [String]?
-    public init(`type`: String = "hello", `role`: V2Role, `pairingID`: String, `versions`: V2VersionRange, `capabilities`: [String], `nonce`: String, `sourceEpoch`: String, `extendedCapabilities`: [String]? = nil) throws {
+    public init(
+        `type`: String = "hello", `role`: V2Role, `pairingID`: String, `versions`: V2VersionRange,
+        `capabilities`: [String], `nonce`: String, `sourceEpoch`: String, `extendedCapabilities`: [String]? = nil
+    ) throws {
         self.type = `type`
         self.role = `role`
         self.pairingID = `pairingID`
@@ -285,7 +289,9 @@ public struct V2Hello: V2Wire, Equatable {
         self.extendedCapabilities = `extendedCapabilities`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `type`, `role`, `pairingID`, `versions`, `capabilities`, `nonce`, `sourceEpoch`, `extendedCapabilities` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `role`, `pairingID`, `versions`, `capabilities`, `nonce`, `sourceEpoch`, `extendedCapabilities`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -301,23 +307,46 @@ public struct V2Hello: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "hello")
         try v2Require((36...36).contains(`pairingID`.utf8.count))
-        try v2Require(`pairingID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `pairingID`.startIndex..<`pairingID`.endIndex)
+        try v2Require(
+            `pairingID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `pairingID`.startIndex..<`pairingID`.endIndex)
         try `versions`.validate()
         try v2Require((1...32).contains(`capabilities`.count))
         try v2Require(Set(`capabilities`).count == `capabilities`.count)
-        for item in `capabilities` { try v2Require((1...48).contains(item.utf8.count)); try v2Require(item.range(of: #"^[a-z][A-Za-z0-9.]*$"#, options: .regularExpression) == item.startIndex..<item.endIndex) }
+        for item in `capabilities` {
+            try v2Require((1...48).contains(item.utf8.count))
+            try v2Require(
+                item.range(of: #"^[a-z][A-Za-z0-9.]*$"#, options: .regularExpression) == item.startIndex..<item.endIndex
+            )
+        }
         try v2Require((64...64).contains(`nonce`.utf8.count))
-        try v2Require(`nonce`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `nonce`.startIndex..<`nonce`.endIndex)
+        try v2Require(
+            `nonce`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `nonce`.startIndex..<`nonce`.endIndex)
         try v2Require((32...32).contains(`sourceEpoch`.utf8.count))
-        try v2Require(`sourceEpoch`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `sourceEpoch`.startIndex..<`sourceEpoch`.endIndex)
-        if let `extendedCapabilities` { try v2Require((0...64).contains(`extendedCapabilities`.count)); try v2Require(Set(`extendedCapabilities`).count == `extendedCapabilities`.count); for item in `extendedCapabilities` { try v2Require((1...48).contains(item.utf8.count)); try v2Require(item.range(of: #"^[a-z][A-Za-z0-9.]*$"#, options: .regularExpression) == item.startIndex..<item.endIndex) } }
+        try v2Require(
+            `sourceEpoch`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `sourceEpoch`
+                .startIndex..<`sourceEpoch`.endIndex)
+        if let `extendedCapabilities` {
+            try v2Require((0...64).contains(`extendedCapabilities`.count))
+            try v2Require(Set(`extendedCapabilities`).count == `extendedCapabilities`.count)
+            for item in `extendedCapabilities` {
+                try v2Require((1...48).contains(item.utf8.count))
+                try v2Require(
+                    item.range(of: #"^[a-z][A-Za-z0-9.]*$"#, options: .regularExpression) == item
+                        .startIndex..<item.endIndex)
+            }
+        }
         try v2Require(capabilities == capabilities.sorted())
         try v2Require(capabilities.contains("capabilityExtensionsV1") == (extendedCapabilities != nil))
         try v2Require((extendedCapabilities ?? []) == (extendedCapabilities ?? []).sorted())
         try v2Require(Set(capabilities).isDisjoint(with: extendedCapabilities ?? []))
         try v2Require(capabilities.count + (extendedCapabilities?.count ?? 0) <= 96)
         try v2Require(Set(capabilities).isDisjoint(with: V2CapabilityOffer.extensionOnly))
-        try v2Require(Set(extendedCapabilities ?? []).isDisjoint(with: V2Capabilities.known.subtracting(V2CapabilityOffer.extensionOnly).union([V2CapabilityOffer.marker])))
+        try v2Require(
+            Set(extendedCapabilities ?? []).isDisjoint(
+                with: V2Capabilities.known.subtracting(V2CapabilityOffer.extensionOnly).union([V2CapabilityOffer.marker]
+                )))
     }
 }
 
@@ -345,9 +374,12 @@ public struct V2Finished: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "finished")
         try v2Require((32...32).contains(`sessionID`.utf8.count))
-        try v2Require(`sessionID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `sessionID`.startIndex..<`sessionID`.endIndex)
+        try v2Require(
+            `sessionID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `sessionID`
+                .startIndex..<`sessionID`.endIndex)
         try v2Require((64...64).contains(`proof`.utf8.count))
-        try v2Require(`proof`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `proof`.startIndex..<`proof`.endIndex)
+        try v2Require(
+            `proof`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `proof`.startIndex..<`proof`.endIndex)
     }
 }
 
@@ -369,7 +401,9 @@ public struct V2Ready: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "ready")
         try v2Require((32...32).contains(`sessionID`.utf8.count))
-        try v2Require(`sessionID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `sessionID`.startIndex..<`sessionID`.endIndex)
+        try v2Require(
+            `sessionID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `sessionID`
+                .startIndex..<`sessionID`.endIndex)
     }
 }
 
@@ -391,7 +425,9 @@ public struct V2ReadyAck: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "readyAck")
         try v2Require((32...32).contains(`sessionID`.utf8.count))
-        try v2Require(`sessionID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `sessionID`.startIndex..<`sessionID`.endIndex)
+        try v2Require(
+            `sessionID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `sessionID`
+                .startIndex..<`sessionID`.endIndex)
     }
 }
 
@@ -416,7 +452,9 @@ public struct V2Ping: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "ping")
         try v2Require((1...19).contains(`sequence`.utf8.count))
-        try v2Require(`sequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `sequence`.startIndex..<`sequence`.endIndex)
+        try v2Require(
+            `sequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `sequence`
+                .startIndex..<`sequence`.endIndex)
         try v2Require(Int64(`sequence`) != nil)
         if let `leaseForMs` { try v2Require((1000...30000).contains(`leaseForMs`)) }
     }
@@ -427,7 +465,9 @@ public struct V2Pong: V2Wire, Equatable {
     public let `sequence`: String
     public let `leaseID`: String?
     public let `leaseForMs`: Int64?
-    public init(`type`: String = "pong", `sequence`: String, `leaseID`: String? = nil, `leaseForMs`: Int64? = nil) throws {
+    public init(`type`: String = "pong", `sequence`: String, `leaseID`: String? = nil, `leaseForMs`: Int64? = nil)
+        throws
+    {
         self.type = `type`
         self.sequence = `sequence`
         self.leaseID = `leaseID`
@@ -446,9 +486,16 @@ public struct V2Pong: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "pong")
         try v2Require((1...19).contains(`sequence`.utf8.count))
-        try v2Require(`sequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `sequence`.startIndex..<`sequence`.endIndex)
+        try v2Require(
+            `sequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `sequence`
+                .startIndex..<`sequence`.endIndex)
         try v2Require(Int64(`sequence`) != nil)
-        if let `leaseID` { try v2Require((32...32).contains(`leaseID`.utf8.count)); try v2Require(`leaseID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `leaseID`.startIndex..<`leaseID`.endIndex) }
+        if let `leaseID` {
+            try v2Require((32...32).contains(`leaseID`.utf8.count))
+            try v2Require(
+                `leaseID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `leaseID`
+                    .startIndex..<`leaseID`.endIndex)
+        }
         if let `leaseForMs` { try v2Require((1000...30000).contains(`leaseForMs`)) }
         try v2Require((leaseID == nil) == (leaseForMs == nil))
     }
@@ -506,7 +553,10 @@ public struct V2Failure: V2Wire, Equatable {
     public let `code`: V2ErrorCode
     public let `limitBytes`: Int64?
     public let `actualBytes`: Int64?
-    public init(`type`: String = "error", `requestID`: String? = nil, `code`: V2ErrorCode, `limitBytes`: Int64? = nil, `actualBytes`: Int64? = nil) throws {
+    public init(
+        `type`: String = "error", `requestID`: String? = nil, `code`: V2ErrorCode, `limitBytes`: Int64? = nil,
+        `actualBytes`: Int64? = nil
+    ) throws {
         self.type = `type`
         self.requestID = `requestID`
         self.code = `code`
@@ -526,9 +576,15 @@ public struct V2Failure: V2Wire, Equatable {
     }
     public func validate() throws {
         try v2Require(`type` == "error")
-        if let `requestID` { try v2Require((36...36).contains(`requestID`.utf8.count)); try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex) }
+        if let `requestID` {
+            try v2Require((36...36).contains(`requestID`.utf8.count))
+            try v2Require(
+                `requestID`.range(
+                    of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                    == `requestID`.startIndex..<`requestID`.endIndex)
+        }
         if let `limitBytes` { try v2Require((1...737280).contains(`limitBytes`)) }
-        if let `actualBytes` { try v2Require((0...2147483648).contains(`actualBytes`)) }
+        if let `actualBytes` { try v2Require(`actualBytes` >= 0) }
     }
 }
 
@@ -538,7 +594,10 @@ public struct V2ProductRequest: V2Wire, Equatable {
     public let `action`: String
     public let `leaseID`: String
     public let `parameters`: [String: V2JSONValue]
-    public init(`type`: String = "productRequest", `requestID`: String, `action`: String, `leaseID`: String, `parameters`: [String: V2JSONValue]) throws {
+    public init(
+        `type`: String = "productRequest", `requestID`: String, `action`: String, `leaseID`: String,
+        `parameters`: [String: V2JSONValue]
+    ) throws {
         self.type = `type`
         self.requestID = `requestID`
         self.action = `action`
@@ -559,11 +618,18 @@ public struct V2ProductRequest: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "productRequest")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
         try v2Require((1...64).contains(`action`.utf8.count))
-        try v2Require(`action`.range(of: #"^[a-zA-Z][a-zA-Z0-9]*$"#, options: .regularExpression) == `action`.startIndex..<`action`.endIndex)
+        try v2Require(
+            `action`.range(of: #"^[a-zA-Z][a-zA-Z0-9]*$"#, options: .regularExpression) == `action`
+                .startIndex..<`action`.endIndex)
         try v2Require((32...32).contains(`leaseID`.utf8.count))
-        try v2Require(`leaseID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `leaseID`.startIndex..<`leaseID`.endIndex)
+        try v2Require(
+            `leaseID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `leaseID`
+                .startIndex..<`leaseID`.endIndex)
         try v2Require(`parameters`.count <= 256)
     }
 }
@@ -575,7 +641,10 @@ public struct V2ProductReply: V2Wire, Equatable {
     public let `result`: [String: V2JSONValue]?
     public let `code`: V2ErrorCode?
     public let refusalReason: ProductRefusalReason?
-    public init(`type`: String = "productReply", `requestID`: String, `ok`: Bool, `result`: [String: V2JSONValue]? = nil, `code`: V2ErrorCode? = nil, refusalReason: ProductRefusalReason? = nil) throws {
+    public init(
+        `type`: String = "productReply", `requestID`: String, `ok`: Bool, `result`: [String: V2JSONValue]? = nil,
+        `code`: V2ErrorCode? = nil, refusalReason: ProductRefusalReason? = nil
+    ) throws {
         self.type = `type`
         self.requestID = `requestID`
         self.ok = `ok`
@@ -594,14 +663,18 @@ public struct V2ProductReply: V2Wire, Equatable {
         self.code = try c.decodeIfPresent(V2ErrorCode.self, forKey: .code)
         let attributed = try c.contains(.refusalReason) && !c.decodeNil(forKey: .refusalReason)
         try v2Require(!ok || !attributed)
-        self.refusalReason = attributed ? ((try? c.decode(ProductRefusalReason.self, forKey: .refusalReason)) ?? .other) : nil
+        self.refusalReason =
+            attributed ? ((try? c.decode(ProductRefusalReason.self, forKey: .refusalReason)) ?? .other) : nil
         try validate()
     }
     public func validate() throws {
         try v2Require(refusalReason == nil || !ok)
         try v2Require(`type` == "productReply")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
         if let `result` { try v2Require(`result`.count <= 256) }
         try v2Require(ok ? (result != nil && code == nil) : (result == nil && code != nil))
     }
@@ -616,7 +689,10 @@ public struct V2Observation: V2Wire, Equatable {
     public let `ageAtSendMs`: Int64
     public let `delivery`: V2Delivery
     public let `callGeneration`: String?
-    public init(`sourceEpoch`: String, `domain`: V2Domain, `sequence`: String, `observedAtMs`: Int64, `observedElapsedMs`: Int64, `ageAtSendMs`: Int64, `delivery`: V2Delivery, `callGeneration`: String? = nil) throws {
+    public init(
+        `sourceEpoch`: String, `domain`: V2Domain, `sequence`: String, `observedAtMs`: Int64,
+        `observedElapsedMs`: Int64, `ageAtSendMs`: Int64, `delivery`: V2Delivery, `callGeneration`: String? = nil
+    ) throws {
         self.sourceEpoch = `sourceEpoch`
         self.domain = `domain`
         self.sequence = `sequence`
@@ -627,7 +703,10 @@ public struct V2Observation: V2Wire, Equatable {
         self.callGeneration = `callGeneration`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `sourceEpoch`, `domain`, `sequence`, `observedAtMs`, `observedElapsedMs`, `ageAtSendMs`, `delivery`, `callGeneration` }
+    private enum CodingKeys: String, CodingKey {
+        case `sourceEpoch`, `domain`, `sequence`, `observedAtMs`, `observedElapsedMs`, `ageAtSendMs`, `delivery`,
+            `callGeneration`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.sourceEpoch = try c.decode(String.self, forKey: .sourceEpoch)
@@ -642,14 +721,24 @@ public struct V2Observation: V2Wire, Equatable {
     }
     public func validate() throws {
         try v2Require((32...32).contains(`sourceEpoch`.utf8.count))
-        try v2Require(`sourceEpoch`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `sourceEpoch`.startIndex..<`sourceEpoch`.endIndex)
+        try v2Require(
+            `sourceEpoch`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `sourceEpoch`
+                .startIndex..<`sourceEpoch`.endIndex)
         try v2Require((1...19).contains(`sequence`.utf8.count))
-        try v2Require(`sequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `sequence`.startIndex..<`sequence`.endIndex)
+        try v2Require(
+            `sequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `sequence`
+                .startIndex..<`sequence`.endIndex)
         try v2Require(Int64(`sequence`) != nil)
-        try v2Require((0...9007199254740991).contains(`observedAtMs`))
-        try v2Require((0...9007199254740991).contains(`observedElapsedMs`))
-        try v2Require((0...604800000).contains(`ageAtSendMs`))
-        if let `callGeneration` { try v2Require((1...19).contains(`callGeneration`.utf8.count)); try v2Require(`callGeneration`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `callGeneration`.startIndex..<`callGeneration`.endIndex); try v2Require(Int64(`callGeneration`) != nil) }
+        try v2Require((0...9_007_199_254_740_991).contains(`observedAtMs`))
+        try v2Require((0...9_007_199_254_740_991).contains(`observedElapsedMs`))
+        try v2Require((0...604_800_000).contains(`ageAtSendMs`))
+        if let `callGeneration` {
+            try v2Require((1...19).contains(`callGeneration`.utf8.count))
+            try v2Require(
+                `callGeneration`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `callGeneration`
+                    .startIndex..<`callGeneration`.endIndex)
+            try v2Require(Int64(`callGeneration`) != nil)
+        }
         try v2Require((domain == .calls) == (callGeneration != nil))
     }
 }
@@ -684,7 +773,9 @@ public struct V2Event: V2Wire, Equatable {
     public let `observation`: V2Observation
     public let `eventID`: String
     public let `payload`: [String: V2JSONValue]
-    public init(`type`: String = "event", `observation`: V2Observation, `eventID`: String, `payload`: [String: V2JSONValue]) throws {
+    public init(
+        `type`: String = "event", `observation`: V2Observation, `eventID`: String, `payload`: [String: V2JSONValue]
+    ) throws {
         self.type = `type`
         self.observation = `observation`
         self.eventID = `eventID`
@@ -704,7 +795,10 @@ public struct V2Event: V2Wire, Equatable {
         try v2Require(`type` == "event")
         try `observation`.validate()
         try v2Require((36...36).contains(`eventID`.utf8.count))
-        try v2Require(`eventID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `eventID`.startIndex..<`eventID`.endIndex)
+        try v2Require(
+            `eventID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `eventID`.startIndex..<`eventID`.endIndex)
         try v2Require(`payload`.count <= 256)
     }
 }
@@ -716,7 +810,10 @@ public struct V2PageRequest: V2Wire, Equatable {
     public let `query`: [String: V2JSONValue]
     public let `cursor`: String?
     public let `budgetBytes`: Int64
-    public init(`type`: String = "pageRequest", `requestID`: String, `domain`: V2Domain, `query`: [String: V2JSONValue], `cursor`: String? = nil, `budgetBytes`: Int64) throws {
+    public init(
+        `type`: String = "pageRequest", `requestID`: String, `domain`: V2Domain, `query`: [String: V2JSONValue],
+        `cursor`: String? = nil, `budgetBytes`: Int64
+    ) throws {
         self.type = `type`
         self.requestID = `requestID`
         self.domain = `domain`
@@ -739,9 +836,17 @@ public struct V2PageRequest: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "pageRequest")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
         try v2Require(`query`.count <= 256)
-        if let `cursor` { try v2Require((16...512).contains(`cursor`.utf8.count)); try v2Require(`cursor`.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) == `cursor`.startIndex..<`cursor`.endIndex) }
+        if let `cursor` {
+            try v2Require((16...512).contains(`cursor`.utf8.count))
+            try v2Require(
+                `cursor`.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) == `cursor`
+                    .startIndex..<`cursor`.endIndex)
+        }
         try v2Require((4096...720896).contains(`budgetBytes`))
     }
 }
@@ -754,7 +859,10 @@ public struct V2Page: V2Wire, Equatable {
     public let `items`: [[String: V2JSONValue]]
     public let `complete`: Bool
     public let `nextCursor`: String?
-    public init(`type`: String = "page", `requestID`: String, `observation`: V2Observation, `snapshotID`: String, `items`: [[String: V2JSONValue]], `complete`: Bool, `nextCursor`: String? = nil) throws {
+    public init(
+        `type`: String = "page", `requestID`: String, `observation`: V2Observation, `snapshotID`: String,
+        `items`: [[String: V2JSONValue]], `complete`: Bool, `nextCursor`: String? = nil
+    ) throws {
         self.type = `type`
         self.requestID = `requestID`
         self.observation = `observation`
@@ -764,7 +872,9 @@ public struct V2Page: V2Wire, Equatable {
         self.nextCursor = `nextCursor`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `type`, `requestID`, `observation`, `snapshotID`, `items`, `complete`, `nextCursor` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `requestID`, `observation`, `snapshotID`, `items`, `complete`, `nextCursor`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -779,13 +889,23 @@ public struct V2Page: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "page")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
         try `observation`.validate()
         try v2Require((32...32).contains(`snapshotID`.utf8.count))
-        try v2Require(`snapshotID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `snapshotID`.startIndex..<`snapshotID`.endIndex)
+        try v2Require(
+            `snapshotID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `snapshotID`
+                .startIndex..<`snapshotID`.endIndex)
         try v2Require((0...1000).contains(`items`.count))
         for item in `items` { try v2Require(item.count <= 256) }
-        if let `nextCursor` { try v2Require((16...512).contains(`nextCursor`.utf8.count)); try v2Require(`nextCursor`.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) == `nextCursor`.startIndex..<`nextCursor`.endIndex) }
+        if let `nextCursor` {
+            try v2Require((16...512).contains(`nextCursor`.utf8.count))
+            try v2Require(
+                `nextCursor`.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) == `nextCursor`
+                    .startIndex..<`nextCursor`.endIndex)
+        }
         try v2Require(complete == (nextCursor == nil))
         try v2Require(complete || !items.isEmpty)
     }
@@ -802,7 +922,12 @@ public struct V2TransferOffer: V2Wire, Equatable {
     public let `transport`: V2Transport
     public let `name`: String?
     public let `mime`: String?
-    public init(`type`: String = "transferOffer", `transferID`: String, `purpose`: V2TransferPurpose, `size`: Int64, `sha256`: String, `chunkBytes`: Int64, `windowBytes`: Int64, `transport`: V2Transport, `name`: String? = nil, `mime`: String? = nil) throws {
+    public let `folderToken`: String?
+    public init(
+        `type`: String = "transferOffer", `transferID`: String, `purpose`: V2TransferPurpose, `size`: Int64,
+        `sha256`: String, `chunkBytes`: Int64, `windowBytes`: Int64, `transport`: V2Transport, `name`: String? = nil,
+        `mime`: String? = nil, `folderToken`: String? = nil
+    ) throws {
         self.type = `type`
         self.transferID = `transferID`
         self.purpose = `purpose`
@@ -813,9 +938,13 @@ public struct V2TransferOffer: V2Wire, Equatable {
         self.transport = `transport`
         self.name = `name`
         self.mime = `mime`
+        self.folderToken = `folderToken`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `type`, `transferID`, `purpose`, `size`, `sha256`, `chunkBytes`, `windowBytes`, `transport`, `name`, `mime` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `transferID`, `purpose`, `size`, `sha256`, `chunkBytes`, `windowBytes`, `transport`, `name`,
+            `mime`, `folderToken`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -828,19 +957,26 @@ public struct V2TransferOffer: V2Wire, Equatable {
         self.transport = try c.decode(V2Transport.self, forKey: .transport)
         self.name = try c.decodeIfPresent(String.self, forKey: .name)
         self.mime = try c.decodeIfPresent(String.self, forKey: .mime)
+        self.folderToken = try c.decodeIfPresent(String.self, forKey: .folderToken)
         try validate()
     }
     public func validate() throws {
         try v2Require(`type` == "transferOffer")
         try v2Require((36...36).contains(`transferID`.utf8.count))
-        try v2Require(`transferID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `transferID`.startIndex..<`transferID`.endIndex)
-        try v2Require((0...2147483648).contains(`size`))
+        try v2Require(
+            `transferID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `transferID`.startIndex..<`transferID`.endIndex)
+        try v2Require(`size` >= 0)
         try v2Require((64...64).contains(`sha256`.utf8.count))
-        try v2Require(`sha256`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `sha256`.startIndex..<`sha256`.endIndex)
+        try v2Require(
+            `sha256`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `sha256`
+                .startIndex..<`sha256`.endIndex)
         try v2Require((32768...32768).contains(`chunkBytes`))
         try v2Require((32768...262144).contains(`windowBytes`))
         if let `name` { try v2Require((1...240).contains(`name`.utf8.count)) }
         if let `mime` { try v2Require((1...127).contains(`mime`.utf8.count)) }
+        if let `folderToken` { try v2Require((1...6000).contains(`folderToken`.utf8.count)) }
     }
 }
 
@@ -862,7 +998,10 @@ public struct V2TransferStatusRequest: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "transferStatusRequest")
         try v2Require((36...36).contains(`transferID`.utf8.count))
-        try v2Require(`transferID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `transferID`.startIndex..<`transferID`.endIndex)
+        try v2Require(
+            `transferID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `transferID`.startIndex..<`transferID`.endIndex)
     }
 }
 
@@ -875,8 +1014,12 @@ public struct V2TransferStatus: V2Wire, Equatable {
     public let `sha256`: String
     public let `windowBytes`: Int64
     public let `bindingID`: String?
-    public let `retentionSeconds`: Int64
-    public init(`type`: String = "transferStatus", `transferID`: String, `state`: V2TransferState, `durableOffset`: Int64, `size`: Int64, `sha256`: String, `windowBytes`: Int64, `bindingID`: String? = nil, `retentionSeconds`: Int64) throws {
+    public let `retentionSeconds`: Int64?
+    public init(
+        `type`: String = "transferStatus", `transferID`: String, `state`: V2TransferState, `durableOffset`: Int64,
+        `size`: Int64, `sha256`: String, `windowBytes`: Int64, `bindingID`: String? = nil,
+        `retentionSeconds`: Int64? = nil
+    ) throws {
         self.type = `type`
         self.transferID = `transferID`
         self.state = `state`
@@ -888,7 +1031,10 @@ public struct V2TransferStatus: V2Wire, Equatable {
         self.retentionSeconds = `retentionSeconds`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `type`, `transferID`, `state`, `durableOffset`, `size`, `sha256`, `windowBytes`, `bindingID`, `retentionSeconds` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `transferID`, `state`, `durableOffset`, `size`, `sha256`, `windowBytes`, `bindingID`,
+            `retentionSeconds`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -899,20 +1045,30 @@ public struct V2TransferStatus: V2Wire, Equatable {
         self.sha256 = try c.decode(String.self, forKey: .sha256)
         self.windowBytes = try c.decode(Int64.self, forKey: .windowBytes)
         self.bindingID = try c.decodeIfPresent(String.self, forKey: .bindingID)
-        self.retentionSeconds = try c.decode(Int64.self, forKey: .retentionSeconds)
+        self.retentionSeconds = try c.decodeIfPresent(Int64.self, forKey: .retentionSeconds)
         try validate()
     }
     public func validate() throws {
         try v2Require(`type` == "transferStatus")
         try v2Require((36...36).contains(`transferID`.utf8.count))
-        try v2Require(`transferID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `transferID`.startIndex..<`transferID`.endIndex)
-        try v2Require((0...2147483648).contains(`durableOffset`))
-        try v2Require((0...2147483648).contains(`size`))
+        try v2Require(
+            `transferID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `transferID`.startIndex..<`transferID`.endIndex)
+        try v2Require(`durableOffset` >= 0)
+        try v2Require(`size` >= 0)
         try v2Require((64...64).contains(`sha256`.utf8.count))
-        try v2Require(`sha256`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `sha256`.startIndex..<`sha256`.endIndex)
+        try v2Require(
+            `sha256`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `sha256`
+                .startIndex..<`sha256`.endIndex)
         try v2Require((32768...262144).contains(`windowBytes`))
-        if let `bindingID` { try v2Require((32...32).contains(`bindingID`.utf8.count)); try v2Require(`bindingID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `bindingID`.startIndex..<`bindingID`.endIndex) }
-        try v2Require((0...86400).contains(`retentionSeconds`))
+        if let `bindingID` {
+            try v2Require((32...32).contains(`bindingID`.utf8.count))
+            try v2Require(
+                `bindingID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `bindingID`
+                    .startIndex..<`bindingID`.endIndex)
+        }
+        if let `retentionSeconds` { try v2Require((0...86400).contains(`retentionSeconds`)) }
         try v2Require(durableOffset <= size)
     }
 }
@@ -923,7 +1079,10 @@ public struct V2TransferAck: V2Wire, Equatable {
     public let `bindingID`: String
     public let `durableOffset`: Int64
     public let `windowBytes`: Int64
-    public init(`type`: String = "transferAck", `transferID`: String, `bindingID`: String, `durableOffset`: Int64, `windowBytes`: Int64) throws {
+    public init(
+        `type`: String = "transferAck", `transferID`: String, `bindingID`: String, `durableOffset`: Int64,
+        `windowBytes`: Int64
+    ) throws {
         self.type = `type`
         self.transferID = `transferID`
         self.bindingID = `bindingID`
@@ -931,7 +1090,9 @@ public struct V2TransferAck: V2Wire, Equatable {
         self.windowBytes = `windowBytes`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `type`, `transferID`, `bindingID`, `durableOffset`, `windowBytes` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `transferID`, `bindingID`, `durableOffset`, `windowBytes`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -944,10 +1105,15 @@ public struct V2TransferAck: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "transferAck")
         try v2Require((36...36).contains(`transferID`.utf8.count))
-        try v2Require(`transferID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `transferID`.startIndex..<`transferID`.endIndex)
+        try v2Require(
+            `transferID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `transferID`.startIndex..<`transferID`.endIndex)
         try v2Require((32...32).contains(`bindingID`.utf8.count))
-        try v2Require(`bindingID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `bindingID`.startIndex..<`bindingID`.endIndex)
-        try v2Require((0...2147483648).contains(`durableOffset`))
+        try v2Require(
+            `bindingID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `bindingID`
+                .startIndex..<`bindingID`.endIndex)
+        try v2Require(`durableOffset` >= 0)
         try v2Require((32768...262144).contains(`windowBytes`))
     }
 }
@@ -958,7 +1124,10 @@ public struct V2TransferResume: V2Wire, Equatable {
     public let `size`: Int64
     public let `sha256`: String
     public let `transport`: V2Transport
-    public init(`type`: String = "transferResume", `transferID`: String, `size`: Int64, `sha256`: String, `transport`: V2Transport) throws {
+    public init(
+        `type`: String = "transferResume", `transferID`: String, `size`: Int64, `sha256`: String,
+        `transport`: V2Transport
+    ) throws {
         self.type = `type`
         self.transferID = `transferID`
         self.size = `size`
@@ -979,10 +1148,15 @@ public struct V2TransferResume: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "transferResume")
         try v2Require((36...36).contains(`transferID`.utf8.count))
-        try v2Require(`transferID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `transferID`.startIndex..<`transferID`.endIndex)
-        try v2Require((0...2147483648).contains(`size`))
+        try v2Require(
+            `transferID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `transferID`.startIndex..<`transferID`.endIndex)
+        try v2Require(`size` >= 0)
         try v2Require((64...64).contains(`sha256`.utf8.count))
-        try v2Require(`sha256`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `sha256`.startIndex..<`sha256`.endIndex)
+        try v2Require(
+            `sha256`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `sha256`
+                .startIndex..<`sha256`.endIndex)
     }
 }
 
@@ -1004,7 +1178,10 @@ public struct V2TransferCancel: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "transferCancel")
         try v2Require((36...36).contains(`transferID`.utf8.count))
-        try v2Require(`transferID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `transferID`.startIndex..<`transferID`.endIndex)
+        try v2Require(
+            `transferID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `transferID`.startIndex..<`transferID`.endIndex)
     }
 }
 
@@ -1029,9 +1206,14 @@ public struct V2TransferCommit: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "transferCommit")
         try v2Require((36...36).contains(`transferID`.utf8.count))
-        try v2Require(`transferID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `transferID`.startIndex..<`transferID`.endIndex)
+        try v2Require(
+            `transferID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `transferID`.startIndex..<`transferID`.endIndex)
         try v2Require((32...32).contains(`bindingID`.utf8.count))
-        try v2Require(`bindingID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `bindingID`.startIndex..<`bindingID`.endIndex)
+        try v2Require(
+            `bindingID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `bindingID`
+                .startIndex..<`bindingID`.endIndex)
     }
 }
 
@@ -1047,7 +1229,10 @@ public struct V2Enrollment: V2Wire, Equatable {
     public let `bearerSHA256`: String
     public let `generation`: Int64
     public let `operation`: V2EnrollmentOperation
-    public init(`type`: String = "enrollment", `channelID`: String, `bearerSHA256`: String, `generation`: Int64, `operation`: V2EnrollmentOperation) throws {
+    public init(
+        `type`: String = "enrollment", `channelID`: String, `bearerSHA256`: String, `generation`: Int64,
+        `operation`: V2EnrollmentOperation
+    ) throws {
         self.type = `type`
         self.channelID = `channelID`
         self.bearerSHA256 = `bearerSHA256`
@@ -1068,10 +1253,14 @@ public struct V2Enrollment: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "enrollment")
         try v2Require((16...128).contains(`channelID`.utf8.count))
-        try v2Require(`channelID`.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) == `channelID`.startIndex..<`channelID`.endIndex)
+        try v2Require(
+            `channelID`.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) == `channelID`
+                .startIndex..<`channelID`.endIndex)
         try v2Require((64...64).contains(`bearerSHA256`.utf8.count))
-        try v2Require(`bearerSHA256`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `bearerSHA256`.startIndex..<`bearerSHA256`.endIndex)
-        try v2Require((1...9007199254740991).contains(`generation`))
+        try v2Require(
+            `bearerSHA256`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `bearerSHA256`
+                .startIndex..<`bearerSHA256`.endIndex)
+        try v2Require((1...9_007_199_254_740_991).contains(`generation`))
     }
 }
 
@@ -1085,7 +1274,9 @@ public struct V2EnrollmentResult: V2Wire, Equatable {
     public let `channelID`: String
     public let `generation`: Int64
     public let `state`: V2EnrollmentState
-    public init(`type`: String = "enrollmentResult", `channelID`: String, `generation`: Int64, `state`: V2EnrollmentState) throws {
+    public init(
+        `type`: String = "enrollmentResult", `channelID`: String, `generation`: Int64, `state`: V2EnrollmentState
+    ) throws {
         self.type = `type`
         self.channelID = `channelID`
         self.generation = `generation`
@@ -1104,8 +1295,10 @@ public struct V2EnrollmentResult: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "enrollmentResult")
         try v2Require((16...128).contains(`channelID`.utf8.count))
-        try v2Require(`channelID`.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) == `channelID`.startIndex..<`channelID`.endIndex)
-        try v2Require((1...9007199254740991).contains(`generation`))
+        try v2Require(
+            `channelID`.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) == `channelID`
+                .startIndex..<`channelID`.endIndex)
+        try v2Require((1...9_007_199_254_740_991).contains(`generation`))
     }
 }
 
@@ -1116,7 +1309,10 @@ public struct V2RelayHello: V2Wire, Equatable {
     public let `idleSeconds`: Int64
     public let `presenceSequence`: String
     public let `peer`: V2PresenceState
-    public init(`type`: String = "relayHello", `version`: Int64, `heartbeatSeconds`: Int64, `idleSeconds`: Int64, `presenceSequence`: String, `peer`: V2PresenceState) throws {
+    public init(
+        `type`: String = "relayHello", `version`: Int64, `heartbeatSeconds`: Int64, `idleSeconds`: Int64,
+        `presenceSequence`: String, `peer`: V2PresenceState
+    ) throws {
         self.type = `type`
         self.version = `version`
         self.heartbeatSeconds = `heartbeatSeconds`
@@ -1125,7 +1321,9 @@ public struct V2RelayHello: V2Wire, Equatable {
         self.peer = `peer`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `type`, `version`, `heartbeatSeconds`, `idleSeconds`, `presenceSequence`, `peer` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `version`, `heartbeatSeconds`, `idleSeconds`, `presenceSequence`, `peer`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -1142,7 +1340,9 @@ public struct V2RelayHello: V2Wire, Equatable {
         try v2Require((300...600).contains(`heartbeatSeconds`))
         try v2Require((930...1830).contains(`idleSeconds`))
         try v2Require((1...19).contains(`presenceSequence`.utf8.count))
-        try v2Require(`presenceSequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `presenceSequence`.startIndex..<`presenceSequence`.endIndex)
+        try v2Require(
+            `presenceSequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `presenceSequence`
+                .startIndex..<`presenceSequence`.endIndex)
         try v2Require(Int64(`presenceSequence`) != nil)
         try v2Require(idleSeconds == 3 * heartbeatSeconds + 30)
     }
@@ -1175,7 +1375,10 @@ public struct V2RelayPresence: V2Wire, Equatable {
     public let `role`: V2Role
     public let `state`: V2PresenceState
     public let `reason`: V2DepartureReason
-    public init(`type`: String = "relayPresence", `sequence`: String, `role`: V2Role, `state`: V2PresenceState, `reason`: V2DepartureReason) throws {
+    public init(
+        `type`: String = "relayPresence", `sequence`: String, `role`: V2Role, `state`: V2PresenceState,
+        `reason`: V2DepartureReason
+    ) throws {
         self.type = `type`
         self.sequence = `sequence`
         self.role = `role`
@@ -1196,7 +1399,9 @@ public struct V2RelayPresence: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "relayPresence")
         try v2Require((1...19).contains(`sequence`.utf8.count))
-        try v2Require(`sequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `sequence`.startIndex..<`sequence`.endIndex)
+        try v2Require(
+            `sequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `sequence`
+                .startIndex..<`sequence`.endIndex)
         try v2Require(Int64(`sequence`) != nil)
     }
 }
@@ -1219,7 +1424,9 @@ public struct V2RelayKeepalive: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "relayKeepalive")
         try v2Require((1...19).contains(`sequence`.utf8.count))
-        try v2Require(`sequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `sequence`.startIndex..<`sequence`.endIndex)
+        try v2Require(
+            `sequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `sequence`
+                .startIndex..<`sequence`.endIndex)
         try v2Require(Int64(`sequence`) != nil)
     }
 }
@@ -1242,7 +1449,9 @@ public struct V2RelayKeepaliveAck: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "relayKeepaliveAck")
         try v2Require((1...19).contains(`sequence`.utf8.count))
-        try v2Require(`sequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `sequence`.startIndex..<`sequence`.endIndex)
+        try v2Require(
+            `sequence`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `sequence`
+                .startIndex..<`sequence`.endIndex)
         try v2Require(Int64(`sequence`) != nil)
     }
 }
@@ -1254,7 +1463,10 @@ public struct V2HelperHandoff: V2Wire, Equatable {
     public let `nonce`: String?
     public let `expiresAfterMs`: Int64
     public let `descriptor`: Int64?
-    public init(`type`: String = "helperHandoff", `version`: Int64, `operation`: V2HelperOperation, `nonce`: String? = nil, `expiresAfterMs`: Int64, `descriptor`: Int64? = nil) throws {
+    public init(
+        `type`: String = "helperHandoff", `version`: Int64, `operation`: V2HelperOperation, `nonce`: String? = nil,
+        `expiresAfterMs`: Int64, `descriptor`: Int64? = nil
+    ) throws {
         self.type = `type`
         self.version = `version`
         self.operation = `operation`
@@ -1263,7 +1475,9 @@ public struct V2HelperHandoff: V2Wire, Equatable {
         self.descriptor = `descriptor`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `type`, `version`, `operation`, `nonce`, `expiresAfterMs`, `descriptor` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `version`, `operation`, `nonce`, `expiresAfterMs`, `descriptor`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -1277,7 +1491,12 @@ public struct V2HelperHandoff: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "helperHandoff")
         try v2Require((2...2).contains(`version`))
-        if let `nonce` { try v2Require((64...64).contains(`nonce`.utf8.count)); try v2Require(`nonce`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `nonce`.startIndex..<`nonce`.endIndex) }
+        if let `nonce` {
+            try v2Require((64...64).contains(`nonce`.utf8.count))
+            try v2Require(
+                `nonce`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `nonce`
+                    .startIndex..<`nonce`.endIndex)
+        }
         try v2Require((1000...5000).contains(`expiresAfterMs`))
         if let `descriptor` { try v2Require((3...1024).contains(`descriptor`)) }
         try v2Require((nonce == nil) != (descriptor == nil))
@@ -1296,7 +1515,12 @@ public struct V2Provisioning: V2Wire, Equatable, CustomStringConvertible, Custom
     public let `macID`: String?
     public let `macName`: String?
     public let `localOnly`: Bool?
-    public init(`type`: String = "provisioning", `version`: Int64, `pairingID`: String, `expectedDeviceID`: String, `channelID`: String, `relayURL`: String, `bearer`: String, `psk`: String, `macID`: String? = nil, `macName`: String? = nil, `localOnly`: Bool? = nil) throws {
+    public let `fallbackRelayURL`: String?
+    public init(
+        `type`: String = "provisioning", `version`: Int64, `pairingID`: String, `expectedDeviceID`: String,
+        `channelID`: String, `relayURL`: String, `bearer`: String, `psk`: String, `macID`: String? = nil,
+        `macName`: String? = nil, `localOnly`: Bool? = nil, `fallbackRelayURL`: String? = nil
+    ) throws {
         self.type = `type`
         self.version = `version`
         self.pairingID = `pairingID`
@@ -1308,11 +1532,15 @@ public struct V2Provisioning: V2Wire, Equatable, CustomStringConvertible, Custom
         self.macID = `macID`
         self.macName = `macName`
         self.localOnly = `localOnly`
+        self.fallbackRelayURL = `fallbackRelayURL`
         try validate()
     }
     public var description: String { "V2Provisioning([redacted])" }
     public var debugDescription: String { description }
-    private enum CodingKeys: String, CodingKey { case `type`, `version`, `pairingID`, `expectedDeviceID`, `channelID`, `relayURL`, `bearer`, `psk`, `macID`, `macName`, `localOnly` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `version`, `pairingID`, `expectedDeviceID`, `channelID`, `relayURL`, `bearer`, `psk`, `macID`,
+            `macName`, `localOnly`, `fallbackRelayURL`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -1326,23 +1554,39 @@ public struct V2Provisioning: V2Wire, Equatable, CustomStringConvertible, Custom
         self.macID = try c.decodeIfPresent(String.self, forKey: .macID)
         self.macName = try c.decodeIfPresent(String.self, forKey: .macName)
         self.localOnly = try c.decodeIfPresent(Bool.self, forKey: .localOnly)
+        self.fallbackRelayURL = try c.decodeIfPresent(String.self, forKey: .fallbackRelayURL)
         try validate()
     }
     public func validate() throws {
         try v2Require(`type` == "provisioning")
         try v2Require((2...2).contains(`version`))
         try v2Require((36...36).contains(`pairingID`.utf8.count))
-        try v2Require(`pairingID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `pairingID`.startIndex..<`pairingID`.endIndex)
+        try v2Require(
+            `pairingID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `pairingID`.startIndex..<`pairingID`.endIndex)
         try v2Require((1...128).contains(`expectedDeviceID`.utf8.count))
         try v2Require((16...128).contains(`channelID`.utf8.count))
-        try v2Require(`channelID`.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) == `channelID`.startIndex..<`channelID`.endIndex)
+        try v2Require(
+            `channelID`.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) == `channelID`
+                .startIndex..<`channelID`.endIndex)
         try v2Require((1...2048).contains(`relayURL`.utf8.count))
         try v2Require((43...43).contains(`bearer`.utf8.count))
-        try v2Require(`bearer`.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) == `bearer`.startIndex..<`bearer`.endIndex)
+        try v2Require(
+            `bearer`.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) == `bearer`
+                .startIndex..<`bearer`.endIndex)
         try v2Require((64...64).contains(`psk`.utf8.count))
-        try v2Require(`psk`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `psk`.startIndex..<`psk`.endIndex)
-        if let `macID` { try v2Require((36...36).contains(`macID`.utf8.count)); try v2Require(`macID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `macID`.startIndex..<`macID`.endIndex) }
+        try v2Require(
+            `psk`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `psk`.startIndex..<`psk`.endIndex)
+        if let `macID` {
+            try v2Require((36...36).contains(`macID`.utf8.count))
+            try v2Require(
+                `macID`.range(
+                    of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                    == `macID`.startIndex..<`macID`.endIndex)
+        }
         if let `macName` { try v2Require((1...256).contains(`macName`.utf8.count)) }
+        if let `fallbackRelayURL` { try v2Require((1...2048).contains(`fallbackRelayURL`.utf8.count)) }
     }
 }
 
@@ -1352,7 +1596,10 @@ public struct V2ProvisioningResult: V2Wire, Equatable {
     public let `deviceID`: String
     public let `stored`: Bool
     public let `code`: V2ErrorCode?
-    public init(`type`: String = "provisioningResult", `pairingID`: String, `deviceID`: String, `stored`: Bool, `code`: V2ErrorCode? = nil) throws {
+    public init(
+        `type`: String = "provisioningResult", `pairingID`: String, `deviceID`: String, `stored`: Bool,
+        `code`: V2ErrorCode? = nil
+    ) throws {
         self.type = `type`
         self.pairingID = `pairingID`
         self.deviceID = `deviceID`
@@ -1373,7 +1620,10 @@ public struct V2ProvisioningResult: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "provisioningResult")
         try v2Require((36...36).contains(`pairingID`.utf8.count))
-        try v2Require(`pairingID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `pairingID`.startIndex..<`pairingID`.endIndex)
+        try v2Require(
+            `pairingID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `pairingID`.startIndex..<`pairingID`.endIndex)
         try v2Require((1...128).contains(`deviceID`.utf8.count))
         try v2Require(stored == (code == nil))
     }
@@ -1400,7 +1650,8 @@ public struct V2HelperAuthenticate: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "helperAuthenticate")
         try v2Require((64...64).contains(`nonce`.utf8.count))
-        try v2Require(`nonce`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `nonce`.startIndex..<`nonce`.endIndex)
+        try v2Require(
+            `nonce`.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) == `nonce`.startIndex..<`nonce`.endIndex)
     }
 }
 
@@ -1434,7 +1685,10 @@ public struct V2GatewayOperation: V2Wire, Equatable {
     public let `operation`: V2HelperOperation
     public let `resourceID`: String?
     public let `parameters`: [String: V2JSONValue]
-    public init(`type`: String = "gatewayOperation", `requestID`: String, `operation`: V2HelperOperation, `resourceID`: String? = nil, `parameters`: [String: V2JSONValue]) throws {
+    public init(
+        `type`: String = "gatewayOperation", `requestID`: String, `operation`: V2HelperOperation,
+        `resourceID`: String? = nil, `parameters`: [String: V2JSONValue]
+    ) throws {
         self.type = `type`
         self.requestID = `requestID`
         self.operation = `operation`
@@ -1455,8 +1709,16 @@ public struct V2GatewayOperation: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "gatewayOperation")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
-        if let `resourceID` { try v2Require((32...32).contains(`resourceID`.utf8.count)); try v2Require(`resourceID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `resourceID`.startIndex..<`resourceID`.endIndex) }
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
+        if let `resourceID` {
+            try v2Require((32...32).contains(`resourceID`.utf8.count))
+            try v2Require(
+                `resourceID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `resourceID`
+                    .startIndex..<`resourceID`.endIndex)
+        }
         try v2Require(`parameters`.count <= 256)
     }
 }
@@ -1481,7 +1743,13 @@ public struct V2GatewayResult: V2Wire, Equatable {
     public let `inputCommit`: V2InputCommitState?
     public let `inputFocusEpoch`: Int64?
     public let `independentTiming`: String?
-    public init(`type`: String = "gatewayResult", `requestID`: String, `ok`: Bool, `resourceID`: String? = nil, `code`: V2ErrorCode? = nil, `guardPhase`: V2GuardPhase? = nil, `guardReason`: String? = nil, `guardPowerOutcome`: V2GuardPowerOutcome? = nil, `bitRate`: Int64? = nil, `backpressureMs`: Int64? = nil, `admittedMaxSize`: Int64? = nil, `inputCommit`: V2InputCommitState? = nil, `inputFocusEpoch`: Int64? = nil, `independentTiming`: String? = nil) throws {
+    public init(
+        `type`: String = "gatewayResult", `requestID`: String, `ok`: Bool, `resourceID`: String? = nil,
+        `code`: V2ErrorCode? = nil, `guardPhase`: V2GuardPhase? = nil, `guardReason`: String? = nil,
+        `guardPowerOutcome`: V2GuardPowerOutcome? = nil, `bitRate`: Int64? = nil, `backpressureMs`: Int64? = nil,
+        `admittedMaxSize`: Int64? = nil, `inputCommit`: V2InputCommitState? = nil, `inputFocusEpoch`: Int64? = nil,
+        `independentTiming`: String? = nil
+    ) throws {
         self.type = `type`
         self.requestID = `requestID`
         self.ok = `ok`
@@ -1498,7 +1766,10 @@ public struct V2GatewayResult: V2Wire, Equatable {
         self.independentTiming = `independentTiming`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `type`, `requestID`, `ok`, `resourceID`, `code`, `guardPhase`, `guardReason`, `guardPowerOutcome`, `bitRate`, `backpressureMs`, `admittedMaxSize`, `inputCommit`, `inputFocusEpoch`, `independentTiming` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `requestID`, `ok`, `resourceID`, `code`, `guardPhase`, `guardReason`, `guardPowerOutcome`,
+            `bitRate`, `backpressureMs`, `admittedMaxSize`, `inputCommit`, `inputFocusEpoch`, `independentTiming`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -1520,13 +1791,26 @@ public struct V2GatewayResult: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "gatewayResult")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
-        if let `resourceID` { try v2Require((32...32).contains(`resourceID`.utf8.count)); try v2Require(`resourceID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `resourceID`.startIndex..<`resourceID`.endIndex) }
-        if let `guardReason` { try v2Require((1...64).contains(`guardReason`.utf8.count)); try v2Require(`guardReason`.range(of: #"^[a-z_]+$"#, options: .regularExpression) == `guardReason`.startIndex..<`guardReason`.endIndex) }
-        if let `bitRate` { try v2Require((64000...20000000).contains(`bitRate`)) }
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
+        if let `resourceID` {
+            try v2Require((32...32).contains(`resourceID`.utf8.count))
+            try v2Require(
+                `resourceID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `resourceID`
+                    .startIndex..<`resourceID`.endIndex)
+        }
+        if let `guardReason` {
+            try v2Require((1...64).contains(`guardReason`.utf8.count))
+            try v2Require(
+                `guardReason`.range(of: #"^[a-z_]+$"#, options: .regularExpression) == `guardReason`
+                    .startIndex..<`guardReason`.endIndex)
+        }
+        if let `bitRate` { try v2Require((64000...20_000_000).contains(`bitRate`)) }
         if let `backpressureMs` { try v2Require((0...60000).contains(`backpressureMs`)) }
         if let `admittedMaxSize` { try v2Require((320...2560).contains(`admittedMaxSize`)) }
-        if let `inputFocusEpoch` { try v2Require((1...2147483647).contains(`inputFocusEpoch`)) }
+        if let `inputFocusEpoch` { try v2Require((1...2_147_483_647).contains(`inputFocusEpoch`)) }
         if let `independentTiming` { try v2Require((32...5836).contains(`independentTiming`.utf8.count)) }
         try v2Require(ok == (code == nil))
         try v2Require((inputCommit == nil) == (inputFocusEpoch == nil))
@@ -1545,7 +1829,10 @@ public struct V2Diagnostic: V2Wire, Equatable {
     public let `lane`: Int64
     public let `byteCount`: Int64
     public let `lastFailureAgeSeconds`: Int64
-    public init(`type`: String = "diagnostic", `category`: V2DiagnosticCategory, `event`: V2DiagnosticEvent, `code`: Int64, `count`: Int64, `lane`: Int64, `byteCount`: Int64, `lastFailureAgeSeconds`: Int64) throws {
+    public init(
+        `type`: String = "diagnostic", `category`: V2DiagnosticCategory, `event`: V2DiagnosticEvent, `code`: Int64,
+        `count`: Int64, `lane`: Int64, `byteCount`: Int64, `lastFailureAgeSeconds`: Int64
+    ) throws {
         self.type = `type`
         self.category = `category`
         self.event = `event`
@@ -1556,7 +1843,9 @@ public struct V2Diagnostic: V2Wire, Equatable {
         self.lastFailureAgeSeconds = `lastFailureAgeSeconds`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `type`, `category`, `event`, `code`, `count`, `lane`, `byteCount`, `lastFailureAgeSeconds` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `category`, `event`, `code`, `count`, `lane`, `byteCount`, `lastFailureAgeSeconds`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -1571,10 +1860,10 @@ public struct V2Diagnostic: V2Wire, Equatable {
     }
     public func validate() throws {
         try v2Require(`type` == "diagnostic")
-        try v2Require((-2147483648...2147483647).contains(`code`))
-        try v2Require((0...2147483647).contains(`count`))
+        try v2Require((-2_147_483_648...2_147_483_647).contains(`code`))
+        try v2Require((0...2_147_483_647).contains(`count`))
         try v2Require((-1...3).contains(`lane`))
-        try v2Require((0...16777216).contains(`byteCount`))
+        try v2Require((0...16_777_216).contains(`byteCount`))
         try v2Require((0...604800).contains(`lastFailureAgeSeconds`))
     }
 }
@@ -1637,7 +1926,12 @@ public struct V2BluetoothTransition: V2Wire, Equatable {
     public let `owner`: V2BluetoothOwner
     public let `attempts`: Int64
     public let `nativeCode`: Int64
-    public init(`phase`: V2BluetoothPhase, `reason`: V2BluetoothReason, `elapsedMs`: Int64, `callAgeMs`: Int64, `profileAgeMs`: Int64, `readiness`: V2BluetoothReadiness, `hfpCount`: Int64, `a2dpCount`: Int64, `leCount`: Int64, `selfPresent`: Bool, `externalPresent`: Bool, `sharedPresent`: Bool, `hfpConnected`: Bool, `scoConnected`: Bool, `owner`: V2BluetoothOwner, `attempts`: Int64, `nativeCode`: Int64) throws {
+    public init(
+        `phase`: V2BluetoothPhase, `reason`: V2BluetoothReason, `elapsedMs`: Int64, `callAgeMs`: Int64,
+        `profileAgeMs`: Int64, `readiness`: V2BluetoothReadiness, `hfpCount`: Int64, `a2dpCount`: Int64,
+        `leCount`: Int64, `selfPresent`: Bool, `externalPresent`: Bool, `sharedPresent`: Bool, `hfpConnected`: Bool,
+        `scoConnected`: Bool, `owner`: V2BluetoothOwner, `attempts`: Int64, `nativeCode`: Int64
+    ) throws {
         self.phase = `phase`
         self.reason = `reason`
         self.elapsedMs = `elapsedMs`
@@ -1657,7 +1951,11 @@ public struct V2BluetoothTransition: V2Wire, Equatable {
         self.nativeCode = `nativeCode`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `phase`, `reason`, `elapsedMs`, `callAgeMs`, `profileAgeMs`, `readiness`, `hfpCount`, `a2dpCount`, `leCount`, `selfPresent`, `externalPresent`, `sharedPresent`, `hfpConnected`, `scoConnected`, `owner`, `attempts`, `nativeCode` }
+    private enum CodingKeys: String, CodingKey {
+        case `phase`, `reason`, `elapsedMs`, `callAgeMs`, `profileAgeMs`, `readiness`, `hfpCount`, `a2dpCount`,
+            `leCount`, `selfPresent`, `externalPresent`, `sharedPresent`, `hfpConnected`, `scoConnected`, `owner`,
+            `attempts`, `nativeCode`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.phase = try c.decode(V2BluetoothPhase.self, forKey: .phase)
@@ -1680,14 +1978,14 @@ public struct V2BluetoothTransition: V2Wire, Equatable {
         try validate()
     }
     public func validate() throws {
-        try v2Require((0...604800000).contains(`elapsedMs`))
-        try v2Require((-1...604800000).contains(`callAgeMs`))
-        try v2Require((-1...604800000).contains(`profileAgeMs`))
+        try v2Require((0...604_800_000).contains(`elapsedMs`))
+        try v2Require((-1...604_800_000).contains(`callAgeMs`))
+        try v2Require((-1...604_800_000).contains(`profileAgeMs`))
         try v2Require((0...64).contains(`hfpCount`))
         try v2Require((0...64).contains(`a2dpCount`))
         try v2Require((0...64).contains(`leCount`))
         try v2Require((0...3).contains(`attempts`))
-        try v2Require((-2147483648...2147483647).contains(`nativeCode`))
+        try v2Require((-2_147_483_648...2_147_483_647).contains(`nativeCode`))
     }
 }
 
@@ -1713,7 +2011,10 @@ public struct V2DiagnosticExport: V2Wire, Equatable {
         try v2Require((2...2).contains(`version`))
         try v2Require((0...256).contains(`events`.count))
         for item in `events` { try item.validate() }
-        if let `bluetooth` { try v2Require((0...96).contains(`bluetooth`.count)); for item in `bluetooth` { try item.validate() } }
+        if let `bluetooth` {
+            try v2Require((0...96).contains(`bluetooth`.count))
+            for item in `bluetooth` { try item.validate() }
+        }
     }
 }
 
@@ -1738,9 +2039,14 @@ public struct V2CleanupRequest: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "cleanupRequest")
         try v2Require((32...32).contains(`deviceNamespace`.utf8.count))
-        try v2Require(`deviceNamespace`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `deviceNamespace`.startIndex..<`deviceNamespace`.endIndex)
+        try v2Require(
+            `deviceNamespace`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `deviceNamespace`
+                .startIndex..<`deviceNamespace`.endIndex)
         try v2Require((36...36).contains(`generation`.utf8.count))
-        try v2Require(`generation`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `generation`.startIndex..<`generation`.endIndex)
+        try v2Require(
+            `generation`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `generation`.startIndex..<`generation`.endIndex)
     }
 }
 
@@ -1750,7 +2056,10 @@ public struct V2CleanupReceipt: V2Wire, Equatable {
     public let `owner`: V2CleanupOwner
     public let `result`: V2CleanupResult
     public let `removedCount`: Int64
-    public init(`type`: String = "cleanupReceipt", `generation`: String, `owner`: V2CleanupOwner, `result`: V2CleanupResult, `removedCount`: Int64) throws {
+    public init(
+        `type`: String = "cleanupReceipt", `generation`: String, `owner`: V2CleanupOwner, `result`: V2CleanupResult,
+        `removedCount`: Int64
+    ) throws {
         self.type = `type`
         self.generation = `generation`
         self.owner = `owner`
@@ -1771,8 +2080,11 @@ public struct V2CleanupReceipt: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "cleanupReceipt")
         try v2Require((36...36).contains(`generation`.utf8.count))
-        try v2Require(`generation`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `generation`.startIndex..<`generation`.endIndex)
-        try v2Require((0...1000000).contains(`removedCount`))
+        try v2Require(
+            `generation`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `generation`.startIndex..<`generation`.endIndex)
+        try v2Require((0...1_000_000).contains(`removedCount`))
     }
 }
 
@@ -1797,7 +2109,12 @@ public struct V2PhoneNumberIdentity: V2Wire, Equatable {
     public func validate() throws {
         try v2Require((1...320).contains(`number`.utf8.count))
         try v2Require((0...2).contains(`countryISO`.utf8.count))
-        if let `e164` { try v2Require((4...16).contains(`e164`.utf8.count)); try v2Require(`e164`.range(of: #"^[+][0-9]{3,15}$"#, options: .regularExpression) == `e164`.startIndex..<`e164`.endIndex) }
+        if let `e164` {
+            try v2Require((4...16).contains(`e164`.utf8.count))
+            try v2Require(
+                `e164`.range(of: #"^[+][0-9]{3,15}$"#, options: .regularExpression) == `e164`
+                    .startIndex..<`e164`.endIndex)
+        }
     }
 }
 
@@ -1806,7 +2123,10 @@ public struct V2Participant: V2Wire, Equatable {
     public let `displayName`: String?
     public let `isSelf`: Bool
     public let `phoneNumberIdentity`: V2PhoneNumberIdentity?
-    public init(`address`: String, `displayName`: String? = nil, `isSelf`: Bool, `phoneNumberIdentity`: V2PhoneNumberIdentity? = nil) throws {
+    public init(
+        `address`: String, `displayName`: String? = nil, `isSelf`: Bool,
+        `phoneNumberIdentity`: V2PhoneNumberIdentity? = nil
+    ) throws {
         self.address = `address`
         self.displayName = `displayName`
         self.isSelf = `isSelf`
@@ -1836,7 +2156,10 @@ public struct V2MessageFields: V2Wire, Equatable {
     public let `group`: Bool
     public let `providerID`: String
     public let `subscriptionID`: Int64?
-    public init(`box`: V2MessageBox, `status`: V2MessageStatus, `participants`: [V2Participant], `group`: Bool, `providerID`: String, `subscriptionID`: Int64? = nil) throws {
+    public init(
+        `box`: V2MessageBox, `status`: V2MessageStatus, `participants`: [V2Participant], `group`: Bool,
+        `providerID`: String, `subscriptionID`: Int64? = nil
+    ) throws {
         self.box = `box`
         self.status = `status`
         self.participants = `participants`
@@ -1845,7 +2168,9 @@ public struct V2MessageFields: V2Wire, Equatable {
         self.subscriptionID = `subscriptionID`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `box`, `status`, `participants`, `group`, `providerID`, `subscriptionID` }
+    private enum CodingKeys: String, CodingKey {
+        case `box`, `status`, `participants`, `group`, `providerID`, `subscriptionID`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.box = try c.decode(V2MessageBox.self, forKey: .box)
@@ -1860,7 +2185,7 @@ public struct V2MessageFields: V2Wire, Equatable {
         try v2Require((1...100).contains(`participants`.count))
         for item in `participants` { try item.validate() }
         try v2Require((1...128).contains(`providerID`.utf8.count))
-        if let `subscriptionID` { try v2Require((0...2147483647).contains(`subscriptionID`)) }
+        if let `subscriptionID` { try v2Require((0...2_147_483_647).contains(`subscriptionID`)) }
     }
 }
 
@@ -1873,7 +2198,11 @@ public struct V2MessageReceipt: V2Wire, Equatable {
     public let `partsTotal`: Int64
     public let `partsSent`: Int64
     public let `partsDelivered`: Int64
-    public init(`type`: String = "messageReceipt", `requestID`: String, `state`: V2ReceiptState, `actualSubscriptionID`: Int64? = nil, `providerID`: String? = nil, `partsTotal`: Int64, `partsSent`: Int64, `partsDelivered`: Int64) throws {
+    public init(
+        `type`: String = "messageReceipt", `requestID`: String, `state`: V2ReceiptState,
+        `actualSubscriptionID`: Int64? = nil, `providerID`: String? = nil, `partsTotal`: Int64, `partsSent`: Int64,
+        `partsDelivered`: Int64
+    ) throws {
         self.type = `type`
         self.requestID = `requestID`
         self.state = `state`
@@ -1884,7 +2213,10 @@ public struct V2MessageReceipt: V2Wire, Equatable {
         self.partsDelivered = `partsDelivered`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `type`, `requestID`, `state`, `actualSubscriptionID`, `providerID`, `partsTotal`, `partsSent`, `partsDelivered` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `requestID`, `state`, `actualSubscriptionID`, `providerID`, `partsTotal`, `partsSent`,
+            `partsDelivered`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -1900,8 +2232,11 @@ public struct V2MessageReceipt: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "messageReceipt")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
-        if let `actualSubscriptionID` { try v2Require((0...2147483647).contains(`actualSubscriptionID`)) }
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
+        if let `actualSubscriptionID` { try v2Require((0...2_147_483_647).contains(`actualSubscriptionID`)) }
         if let `providerID` { try v2Require((1...128).contains(`providerID`.utf8.count)) }
         try v2Require((1...255).contains(`partsTotal`))
         try v2Require((0...255).contains(`partsSent`))
@@ -1932,7 +2267,9 @@ public struct V2ContactsRevision: V2Wire, Equatable {
         try v2Require(`type` == "contactsRevision")
         try `observation`.validate()
         try v2Require((1...19).contains(`revision`.utf8.count))
-        try v2Require(`revision`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `revision`.startIndex..<`revision`.endIndex)
+        try v2Require(
+            `revision`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `revision`
+                .startIndex..<`revision`.endIndex)
         try v2Require(Int64(`revision`) != nil)
     }
 }
@@ -1944,7 +2281,10 @@ public struct V2MmsLimit: V2Wire, Equatable {
     public let `maxWidth`: Int64
     public let `maxHeight`: Int64
     public let `known`: Bool
-    public init(`subscriptionID`: Int64, `maxMessageBytes`: Int64, `maxAttachmentBytes`: Int64, `maxWidth`: Int64, `maxHeight`: Int64, `known`: Bool) throws {
+    public init(
+        `subscriptionID`: Int64, `maxMessageBytes`: Int64, `maxAttachmentBytes`: Int64, `maxWidth`: Int64,
+        `maxHeight`: Int64, `known`: Bool
+    ) throws {
         self.subscriptionID = `subscriptionID`
         self.maxMessageBytes = `maxMessageBytes`
         self.maxAttachmentBytes = `maxAttachmentBytes`
@@ -1953,7 +2293,9 @@ public struct V2MmsLimit: V2Wire, Equatable {
         self.known = `known`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `subscriptionID`, `maxMessageBytes`, `maxAttachmentBytes`, `maxWidth`, `maxHeight`, `known` }
+    private enum CodingKeys: String, CodingKey {
+        case `subscriptionID`, `maxMessageBytes`, `maxAttachmentBytes`, `maxWidth`, `maxHeight`, `known`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.subscriptionID = try c.decode(Int64.self, forKey: .subscriptionID)
@@ -1965,9 +2307,9 @@ public struct V2MmsLimit: V2Wire, Equatable {
         try validate()
     }
     public func validate() throws {
-        try v2Require((0...2147483647).contains(`subscriptionID`))
-        try v2Require((1...20971520).contains(`maxMessageBytes`))
-        try v2Require((1...20971520).contains(`maxAttachmentBytes`))
+        try v2Require((0...2_147_483_647).contains(`subscriptionID`))
+        try v2Require((1...20_971_520).contains(`maxMessageBytes`))
+        try v2Require((1...20_971_520).contains(`maxAttachmentBytes`))
         try v2Require((1...8192).contains(`maxWidth`))
         try v2Require((1...8192).contains(`maxHeight`))
         try v2Require(maxAttachmentBytes <= maxMessageBytes)
@@ -1995,7 +2337,9 @@ public struct V2MmsLimits: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "mmsLimits")
         try v2Require((1...19).contains(`revision`.utf8.count))
-        try v2Require(`revision`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `revision`.startIndex..<`revision`.endIndex)
+        try v2Require(
+            `revision`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `revision`
+                .startIndex..<`revision`.endIndex)
         try v2Require(Int64(`revision`) != nil)
         try v2Require((0...8).contains(`limits`.count))
         for item in `limits` { try item.validate() }
@@ -2032,7 +2376,11 @@ public struct V2NotificationFields: V2Wire, Equatable {
     public let `alertOnce`: Bool
     public let `logicalRevision`: String
     public let `imageStatus`: V2ImageStatus
-    public init(`visibility`: V2Visibility, `localOnly`: Bool, `publicVersion`: V2PublicNotification? = nil, `groupKey`: String? = nil, `groupSummary`: Bool, `alertOnce`: Bool, `logicalRevision`: String, `imageStatus`: V2ImageStatus) throws {
+    public init(
+        `visibility`: V2Visibility, `localOnly`: Bool, `publicVersion`: V2PublicNotification? = nil,
+        `groupKey`: String? = nil, `groupSummary`: Bool, `alertOnce`: Bool, `logicalRevision`: String,
+        `imageStatus`: V2ImageStatus
+    ) throws {
         self.visibility = `visibility`
         self.localOnly = `localOnly`
         self.publicVersion = `publicVersion`
@@ -2043,7 +2391,10 @@ public struct V2NotificationFields: V2Wire, Equatable {
         self.imageStatus = `imageStatus`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `visibility`, `localOnly`, `publicVersion`, `groupKey`, `groupSummary`, `alertOnce`, `logicalRevision`, `imageStatus` }
+    private enum CodingKeys: String, CodingKey {
+        case `visibility`, `localOnly`, `publicVersion`, `groupKey`, `groupSummary`, `alertOnce`, `logicalRevision`,
+            `imageStatus`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.visibility = try c.decode(V2Visibility.self, forKey: .visibility)
@@ -2060,7 +2411,9 @@ public struct V2NotificationFields: V2Wire, Equatable {
         if let `publicVersion` { try `publicVersion`.validate() }
         if let `groupKey` { try v2Require((1...256).contains(`groupKey`.utf8.count)) }
         try v2Require((1...19).contains(`logicalRevision`.utf8.count))
-        try v2Require(`logicalRevision`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `logicalRevision`.startIndex..<`logicalRevision`.endIndex)
+        try v2Require(
+            `logicalRevision`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `logicalRevision`
+                .startIndex..<`logicalRevision`.endIndex)
         try v2Require(Int64(`logicalRevision`) != nil)
     }
 }
@@ -2083,7 +2436,9 @@ public struct V2ClearItem: V2Wire, Equatable {
     public func validate() throws {
         try v2Require((1...256).contains(`id`.utf8.count))
         try v2Require((1...19).contains(`logicalRevision`.utf8.count))
-        try v2Require(`logicalRevision`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `logicalRevision`.startIndex..<`logicalRevision`.endIndex)
+        try v2Require(
+            `logicalRevision`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `logicalRevision`
+                .startIndex..<`logicalRevision`.endIndex)
         try v2Require(Int64(`logicalRevision`) != nil)
     }
 }
@@ -2109,7 +2464,10 @@ public struct V2ClearAllRequest: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "clearAllRequest")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
         try v2Require((1...200).contains(`items`.count))
         for item in `items` { try item.validate() }
     }
@@ -2156,7 +2514,10 @@ public struct V2ClearAllResult: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "clearAllResult")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
         try v2Require((1...200).contains(`results`.count))
         for item in `results` { try item.validate() }
     }
@@ -2175,7 +2536,10 @@ public struct V2NotificationActionReceipt: V2Wire, Equatable {
     public let `notificationID`: String
     public let `logicalRevision`: String
     public let `state`: V2ActionReceiptState
-    public init(`type`: String = "notificationActionReceipt", `requestID`: String, `notificationID`: String, `logicalRevision`: String, `state`: V2ActionReceiptState) throws {
+    public init(
+        `type`: String = "notificationActionReceipt", `requestID`: String, `notificationID`: String,
+        `logicalRevision`: String, `state`: V2ActionReceiptState
+    ) throws {
         self.type = `type`
         self.requestID = `requestID`
         self.notificationID = `notificationID`
@@ -2183,7 +2547,9 @@ public struct V2NotificationActionReceipt: V2Wire, Equatable {
         self.state = `state`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `type`, `requestID`, `notificationID`, `logicalRevision`, `state` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `requestID`, `notificationID`, `logicalRevision`, `state`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -2196,10 +2562,15 @@ public struct V2NotificationActionReceipt: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "notificationActionReceipt")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
         try v2Require((1...256).contains(`notificationID`.utf8.count))
         try v2Require((1...19).contains(`logicalRevision`.utf8.count))
-        try v2Require(`logicalRevision`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `logicalRevision`.startIndex..<`logicalRevision`.endIndex)
+        try v2Require(
+            `logicalRevision`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `logicalRevision`
+                .startIndex..<`logicalRevision`.endIndex)
         try v2Require(Int64(`logicalRevision`) != nil)
     }
 }
@@ -2210,7 +2581,10 @@ public struct V2ClipboardResult: V2Wire, Equatable {
     public let `revision`: String
     public let `outcome`: V2ClipboardOutcome
     public let `reason`: V2ErrorCode?
-    public init(`type`: String = "clipboardResult", `requestID`: String, `revision`: String, `outcome`: V2ClipboardOutcome, `reason`: V2ErrorCode? = nil) throws {
+    public init(
+        `type`: String = "clipboardResult", `requestID`: String, `revision`: String, `outcome`: V2ClipboardOutcome,
+        `reason`: V2ErrorCode? = nil
+    ) throws {
         self.type = `type`
         self.requestID = `requestID`
         self.revision = `revision`
@@ -2231,9 +2605,14 @@ public struct V2ClipboardResult: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "clipboardResult")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
         try v2Require((1...19).contains(`revision`.utf8.count))
-        try v2Require(`revision`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `revision`.startIndex..<`revision`.endIndex)
+        try v2Require(
+            `revision`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `revision`
+                .startIndex..<`revision`.endIndex)
         try v2Require(Int64(`revision`) != nil)
         try v2Require(reason == nil || outcome == .rejected)
     }
@@ -2245,7 +2624,10 @@ public struct V2CallFields: V2Wire, Equatable {
     public let `waiting`: Bool
     public let `identityKnown`: Bool
     public let `subscriptionID`: Int64?
-    public init(`generation`: String, `disposition`: V2CallDisposition, `waiting`: Bool, `identityKnown`: Bool, `subscriptionID`: Int64? = nil) throws {
+    public init(
+        `generation`: String, `disposition`: V2CallDisposition, `waiting`: Bool, `identityKnown`: Bool,
+        `subscriptionID`: Int64? = nil
+    ) throws {
         self.generation = `generation`
         self.disposition = `disposition`
         self.waiting = `waiting`
@@ -2253,7 +2635,9 @@ public struct V2CallFields: V2Wire, Equatable {
         self.subscriptionID = `subscriptionID`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `generation`, `disposition`, `waiting`, `identityKnown`, `subscriptionID` }
+    private enum CodingKeys: String, CodingKey {
+        case `generation`, `disposition`, `waiting`, `identityKnown`, `subscriptionID`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.generation = try c.decode(String.self, forKey: .generation)
@@ -2265,9 +2649,11 @@ public struct V2CallFields: V2Wire, Equatable {
     }
     public func validate() throws {
         try v2Require((1...19).contains(`generation`.utf8.count))
-        try v2Require(`generation`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `generation`.startIndex..<`generation`.endIndex)
+        try v2Require(
+            `generation`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `generation`
+                .startIndex..<`generation`.endIndex)
         try v2Require(Int64(`generation`) != nil)
-        if let `subscriptionID` { try v2Require((0...2147483647).contains(`subscriptionID`)) }
+        if let `subscriptionID` { try v2Require((0...2_147_483_647).contains(`subscriptionID`)) }
     }
 }
 
@@ -2279,7 +2665,10 @@ public struct V2CallActionRequest: V2Wire, Equatable {
     public let `expectedGeneration`: String
     public let `leaseID`: String
     public let `number`: String?
-    public init(`type`: String = "callActionRequest", `requestID`: String, `action`: V2CallAction, `sourceEpoch`: String, `expectedGeneration`: String, `leaseID`: String, `number`: String? = nil) throws {
+    public init(
+        `type`: String = "callActionRequest", `requestID`: String, `action`: V2CallAction, `sourceEpoch`: String,
+        `expectedGeneration`: String, `leaseID`: String, `number`: String? = nil
+    ) throws {
         self.type = `type`
         self.requestID = `requestID`
         self.action = `action`
@@ -2289,7 +2678,9 @@ public struct V2CallActionRequest: V2Wire, Equatable {
         self.number = `number`
         try validate()
     }
-    private enum CodingKeys: String, CodingKey { case `type`, `requestID`, `action`, `sourceEpoch`, `expectedGeneration`, `leaseID`, `number` }
+    private enum CodingKeys: String, CodingKey {
+        case `type`, `requestID`, `action`, `sourceEpoch`, `expectedGeneration`, `leaseID`, `number`
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.type = try c.decode(String.self, forKey: .type)
@@ -2304,15 +2695,29 @@ public struct V2CallActionRequest: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "callActionRequest")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
         try v2Require((32...32).contains(`sourceEpoch`.utf8.count))
-        try v2Require(`sourceEpoch`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `sourceEpoch`.startIndex..<`sourceEpoch`.endIndex)
+        try v2Require(
+            `sourceEpoch`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `sourceEpoch`
+                .startIndex..<`sourceEpoch`.endIndex)
         try v2Require((1...19).contains(`expectedGeneration`.utf8.count))
-        try v2Require(`expectedGeneration`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `expectedGeneration`.startIndex..<`expectedGeneration`.endIndex)
+        try v2Require(
+            `expectedGeneration`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression)
+                == `expectedGeneration`.startIndex..<`expectedGeneration`.endIndex)
         try v2Require(Int64(`expectedGeneration`) != nil)
         try v2Require((32...32).contains(`leaseID`.utf8.count))
-        try v2Require(`leaseID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `leaseID`.startIndex..<`leaseID`.endIndex)
-        if let `number` { try v2Require((1...64).contains(`number`.utf8.count)); try v2Require(`number`.range(of: #"^[+0-9*#]+$"#, options: .regularExpression) == `number`.startIndex..<`number`.endIndex) }
+        try v2Require(
+            `leaseID`.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == `leaseID`
+                .startIndex..<`leaseID`.endIndex)
+        if let `number` {
+            try v2Require((1...64).contains(`number`.utf8.count))
+            try v2Require(
+                `number`.range(of: #"^[+0-9*#]+$"#, options: .regularExpression) == `number`
+                    .startIndex..<`number`.endIndex)
+        }
         try v2Require((action == .dial) == (number != nil))
     }
 }
@@ -2323,7 +2728,10 @@ public struct V2CallActionResult: V2Wire, Equatable {
     public let `generation`: String
     public let `disposition`: V2CallDisposition
     public let `confirmed`: Bool
-    public init(`type`: String = "callActionResult", `requestID`: String, `generation`: String, `disposition`: V2CallDisposition, `confirmed`: Bool) throws {
+    public init(
+        `type`: String = "callActionResult", `requestID`: String, `generation`: String,
+        `disposition`: V2CallDisposition, `confirmed`: Bool
+    ) throws {
         self.type = `type`
         self.requestID = `requestID`
         self.generation = `generation`
@@ -2344,9 +2752,14 @@ public struct V2CallActionResult: V2Wire, Equatable {
     public func validate() throws {
         try v2Require(`type` == "callActionResult")
         try v2Require((36...36).contains(`requestID`.utf8.count))
-        try v2Require(`requestID`.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) == `requestID`.startIndex..<`requestID`.endIndex)
+        try v2Require(
+            `requestID`.range(
+                of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression)
+                == `requestID`.startIndex..<`requestID`.endIndex)
         try v2Require((1...19).contains(`generation`.utf8.count))
-        try v2Require(`generation`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `generation`.startIndex..<`generation`.endIndex)
+        try v2Require(
+            `generation`.range(of: #"^(0|[1-9][0-9]{0,18})$"#, options: .regularExpression) == `generation`
+                .startIndex..<`generation`.endIndex)
         try v2Require(Int64(`generation`) != nil)
     }
 }

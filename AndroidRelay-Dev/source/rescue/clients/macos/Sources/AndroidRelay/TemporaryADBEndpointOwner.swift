@@ -36,8 +36,10 @@ struct TemporaryADBEndpointLease: Equatable, Sendable {
         if claims[lease.endpoint.description] == lease { revoked.insert(lease.ownerUUID) }
     }
 
-    func connect(_ lease: TemporaryADBEndpointLease, currentGeneration: @escaping @MainActor () -> Bool,
-                 operation: @escaping @MainActor () async throws -> Void) async throws {
+    func connect(
+        _ lease: TemporaryADBEndpointLease, currentGeneration: @escaping @MainActor () -> Bool,
+        operation: @escaping @MainActor () async throws -> Void
+    ) async throws {
         try await serialized(lease.endpoint.description, cancelWithCaller: true) { [self] in
             try Task.checkCancellation()
             guard owns(lease), currentGeneration() else { throw CancellationError() }
@@ -47,9 +49,14 @@ struct TemporaryADBEndpointLease: Equatable, Sendable {
         }
     }
 
-    func disconnect(_ lease: TemporaryADBEndpointLease,
-                    operation: @escaping @MainActor (@escaping @MainActor () -> Bool) async -> Void) async {
-        guard claims[lease.endpoint.description] == lease else { revoked.remove(lease.ownerUUID); return }
+    func disconnect(
+        _ lease: TemporaryADBEndpointLease,
+        operation: @escaping @MainActor (@escaping @MainActor () -> Bool) async -> Void
+    ) async {
+        guard claims[lease.endpoint.description] == lease else {
+            revoked.remove(lease.ownerUUID)
+            return
+        }
         revoke(lease)
         try? await serialized(lease.endpoint.description, cancelWithCaller: false) { [self] in
             guard claims[lease.endpoint.description] == lease else { return }
@@ -59,18 +66,29 @@ struct TemporaryADBEndpointLease: Equatable, Sendable {
         }
     }
 
-    private func serialized(_ address: String, cancelWithCaller: Bool,
-                            operation: @escaping @MainActor () async throws -> Void) async throws {
-        let earlier = lanes[address]?.task, id = UUID()
+    private func serialized(
+        _ address: String, cancelWithCaller: Bool,
+        operation: @escaping @MainActor () async throws -> Void
+    ) async throws {
+        let earlier = lanes[address]?.task
+        let id = UUID()
         let task = Task { @MainActor in
             if let earlier { _ = await earlier.value }
-            do { try await operation(); return Result<Void, Error>.success(()) }
-            catch { return Result<Void, Error>.failure(error) }
+            do {
+                try await operation()
+                return Result<Void, Error>.success(())
+            } catch { return Result<Void, Error>.failure(error) }
         }
         lanes[address] = (id, task)
         defer { if lanes[address]?.id == id { lanes[address] = nil } }
         if cancelWithCaller {
-            try await withTaskCancellationHandler { try await task.value.get() } onCancel: { task.cancel() }
-        } else { try await task.value.get() }
+            try await withTaskCancellationHandler {
+                try await task.value.get()
+            } onCancel: {
+                task.cancel()
+            }
+        } else {
+            try await task.value.get()
+        }
     }
 }

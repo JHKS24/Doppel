@@ -3,7 +3,8 @@ import Foundation
 public enum ADBDeviceParser {
     public static func parse(_ output: String) -> [AndroidDevice] {
         var seen = Set<String>()
-        return output
+        return
+            output
             .split(whereSeparator: \Character.isNewline)
             .drop(while: { $0.trimmingCharacters(in: .whitespaces).isEmpty })
             .compactMap(parseLine)
@@ -42,14 +43,17 @@ public enum ADBDeviceParser {
         guard serial.hasSuffix(suffix) else { return nil }
         let instance = String(serial.dropLast(suffix.count))
         guard !instance.isEmpty, instance.utf8.count <= 200,
-              instance.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return nil }
+            instance.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
+        else { return nil }
         return instance
     }
 
     private static func transport(serial: String, metadata: [String: String]) -> DeviceTransport {
         if serial.hasPrefix("emulator-") { return .emulator }
         if metadata["usb"] != nil { return .usb }
-        if (serial.contains(":") && NetworkEndpoint.parse(serial) != nil) || tlsConnectInstance(serial) != nil { return .network }
+        if (serial.contains(":") && NetworkEndpoint.parse(serial) != nil) || tlsConnectInstance(serial) != nil {
+            return .network
+        }
         return .unknown
     }
 }

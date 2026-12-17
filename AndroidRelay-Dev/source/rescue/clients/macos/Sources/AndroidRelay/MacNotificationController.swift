@@ -1,5 +1,5 @@
-import Foundation
 import AndroidRelayCore
+import Foundation
 
 actor MacNotificationController {
     private nonisolated let consentAccess = MacNotificationConsentAccess()
@@ -9,14 +9,21 @@ actor MacNotificationController {
     private var revisions = MacNotificationRevisionStore()
     private var busy = false
     private var lastLease: MacNotificationGrantStore.Lease?
-    init(grants: MacNotificationGrantStore, source: any MacNotificationSourceReading, unlocked: @escaping @Sendable () -> Bool) {
-        self.grants = grants; self.source = source; self.unlocked = unlocked
+    init(
+        grants: MacNotificationGrantStore, source: any MacNotificationSourceReading,
+        unlocked: @escaping @Sendable () -> Bool
+    ) {
+        self.grants = grants
+        self.source = source
+        self.unlocked = unlocked
     }
     @discardableResult
     nonisolated func allow(_ principal: String, preview: Bool) -> Result<Void, any Error> {
         grants.allow(principal, preview: preview)
     }
-    func setGrant(_ principal: String, preview: Bool = false, scope: MacNotificationGrantStore.Scope = .connection) throws {
+    func setGrant(_ principal: String, preview: Bool = false, scope: MacNotificationGrantStore.Scope = .connection)
+        throws
+    {
         let ticket = consentAccess.generation
         do {
             try grants.setGrant(principal, preview: preview, scope: scope)
@@ -65,16 +72,25 @@ actor MacNotificationController {
         try result.get()
     }
     private func clearRevoked() {
-        if let lastLease, !grants.current(lastLease) { revisions.clear(); self.lastLease = nil }
+        if let lastLease, !grants.current(lastLease) {
+            revisions.clear()
+            self.lastLease = nil
+        }
     }
-    func execute(_ input: MacNotificationInput, owner: MacNotificationOwner, authorized: @escaping @Sendable () -> Bool) async throws -> MacNotificationSnapshot {
+    func execute(_ input: MacNotificationInput, owner: MacNotificationOwner, authorized: @escaping @Sendable () -> Bool)
+        async throws -> MacNotificationSnapshot
+    {
         try input.validate()
         let generation = consentAccess.generation
         guard authorized() else { throw MacControlErrorCode.stale }
         guard consentAccess.permits(generation) else { throw MacControlErrorCode.permissionDenied }
         let lease = try grants.acquire(owner)
-        guard !busy else { throw MacControlErrorCode.leaseBusy }; busy = true; defer { busy = false }
-        let current: @Sendable () -> Bool = { authorized() && self.consentAccess.permits(generation) && self.grants.current(lease) }
+        guard !busy else { throw MacControlErrorCode.leaseBusy }
+        busy = true
+        defer { busy = false }
+        let current: @Sendable () -> Bool = {
+            authorized() && self.consentAccess.permits(generation) && self.grants.current(lease)
+        }
         var dismissed: String?
         if input.operation == .dismiss {
             guard unlocked() else { throw MacControlErrorCode.locked }
@@ -83,10 +99,14 @@ actor MacNotificationController {
             dismissed = expected.id
         }
         let values = try await source.read()
-        guard current() else { revisions.clear(); throw MacControlErrorCode.stale }
+        guard current() else {
+            revisions.clear()
+            throw MacControlErrorCode.stale
+        }
         let value = revisions.snapshot(values, lease: lease, locked: !unlocked(), dismissedID: dismissed)
         lastLease = lease
-        try value.validate(); return value
+        try value.validate()
+        return value
     }
     func release(route: String) {
         if let principal = grants.release(route: route) { consentAccess.invalidate(principal) }
@@ -119,11 +139,16 @@ private final class MacNotificationConsentAccess: @unchecked Sendable {
         }
     }
     func invalidate(_ principal: String) {
-        lock.withLock { values.removeValue(forKey: principal); refreshing.remove(principal) }
+        lock.withLock {
+            values.removeValue(forKey: principal)
+            refreshing.remove(principal)
+        }
     }
     func beginRevocation() -> UUID {
         lock.withLock {
-            epoch = UUID(); pendingRevocation = true; refreshing.removeAll()
+            epoch = UUID()
+            pendingRevocation = true
+            refreshing.removeAll()
             values = values.mapValues { _ in .failure(Failure.pending) }
             return epoch
         }

@@ -1,6 +1,6 @@
-@preconcurrency import WebRTC
 import CoreVideo
 import Foundation
+@preconcurrency import WebRTC
 
 struct GoogleI420Color: Sendable, Equatable {
     enum Matrix: UInt8, Sendable {
@@ -19,7 +19,8 @@ struct GoogleI420Color: Sendable, Equatable {
 
     static func from(_ buffer: CVPixelBuffer) -> Self {
         let format = CVPixelBufferGetPixelFormatType(buffer)
-        let fullRange = format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        let fullRange =
+            format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             || format == kCVPixelFormatType_420YpCbCr8PlanarFullRange
         let attachment = CVBufferCopyAttachment(buffer, kCVImageBufferYCbCrMatrixKey, nil)
         let matrix: Matrix

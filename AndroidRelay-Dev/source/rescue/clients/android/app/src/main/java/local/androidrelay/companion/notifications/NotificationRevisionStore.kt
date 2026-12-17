@@ -8,6 +8,7 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import local.androidrelay.companion.protocolv2.V2Bytes
 import java.security.MessageDigest
 
 internal class NotificationRevisionStore(private val file: File,
@@ -123,8 +124,7 @@ internal class NotificationRevisionStore(private val file: File,
     companion object {
         private const val MAX_ENTRIES = 10_000
         private const val MAX_BYTES = 4 * 1024 * 1024
-        fun hash(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+        fun hash(value: String): String = V2Bytes.hex(MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)))
         private fun isHash(value: String) = value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
     }
 }

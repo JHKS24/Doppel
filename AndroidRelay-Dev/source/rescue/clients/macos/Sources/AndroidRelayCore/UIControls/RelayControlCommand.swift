@@ -54,25 +54,35 @@ public struct PhoneControlWireState: Codable, Equatable, Sendable {
         }
         return accidentalTouchProtection
     }
-    public init(availability: [String: String],
-                interactive: Bool? = nil, revision: String? = nil, rotationGuard: Bool? = nil, keyguardLocked: Bool? = nil,
-                unlockReadbackCapabilities: [String]? = nil, accidentalTouchProtection: Bool? = nil,
-                accidentalTouchProtectionSupported: Bool? = nil,
-                volume: Int? = nil, volumeMin: Int? = nil, volumeMax: Int? = nil, muted: Bool? = nil,
-                mediaOutputs: [PhoneMediaOutputDevice]? = nil, mediaRouting: String? = nil,
-                keyboardLanguageTag: String? = nil, keyboardHasKorean: Bool? = nil,
-                rotation: Int? = nil, unlockDisplayWidth: Int? = nil, unlockDisplayHeight: Int? = nil) {
+    public init(
+        availability: [String: String],
+        interactive: Bool? = nil, revision: String? = nil, rotationGuard: Bool? = nil, keyguardLocked: Bool? = nil,
+        unlockReadbackCapabilities: [String]? = nil, accidentalTouchProtection: Bool? = nil,
+        accidentalTouchProtectionSupported: Bool? = nil,
+        volume: Int? = nil, volumeMin: Int? = nil, volumeMax: Int? = nil, muted: Bool? = nil,
+        mediaOutputs: [PhoneMediaOutputDevice]? = nil, mediaRouting: String? = nil,
+        keyboardLanguageTag: String? = nil, keyboardHasKorean: Bool? = nil,
+        rotation: Int? = nil, unlockDisplayWidth: Int? = nil, unlockDisplayHeight: Int? = nil
+    ) {
         self.availability = availability
         self.interactive = interactive
         self.revision = revision
         self.rotationGuard = rotationGuard
-        self.rotation = rotation; self.unlockDisplayWidth = unlockDisplayWidth; self.unlockDisplayHeight = unlockDisplayHeight
-        self.keyguardLocked = keyguardLocked; self.unlockReadbackCapabilities = unlockReadbackCapabilities
+        self.rotation = rotation
+        self.unlockDisplayWidth = unlockDisplayWidth
+        self.unlockDisplayHeight = unlockDisplayHeight
+        self.keyguardLocked = keyguardLocked
+        self.unlockReadbackCapabilities = unlockReadbackCapabilities
         self.accidentalTouchProtection = accidentalTouchProtection
         self.accidentalTouchProtectionSupported = accidentalTouchProtectionSupported
-        self.volume = volume; self.volumeMin = volumeMin; self.volumeMax = volumeMax; self.muted = muted
-        self.mediaOutputs = mediaOutputs; self.mediaRouting = mediaRouting
-        self.keyboardLanguageTag = keyboardLanguageTag; self.keyboardHasKorean = keyboardHasKorean
+        self.volume = volume
+        self.volumeMin = volumeMin
+        self.volumeMax = volumeMax
+        self.muted = muted
+        self.mediaOutputs = mediaOutputs
+        self.mediaRouting = mediaRouting
+        self.keyboardLanguageTag = keyboardLanguageTag
+        self.keyboardHasKorean = keyboardHasKorean
     }
 }
 
@@ -84,9 +94,11 @@ public struct PhoneControlWireReceipt: Codable, Equatable, Sendable {
     public let requestID: String?
     public let state: PhoneControlWireState?
 
-    public init(command: String, outcome: String, availability: String? = nil,
-                interactive: Bool? = nil,
-                requestID: String? = nil, state: PhoneControlWireState? = nil) {
+    public init(
+        command: String, outcome: String, availability: String? = nil,
+        interactive: Bool? = nil,
+        requestID: String? = nil, state: PhoneControlWireState? = nil
+    ) {
         self.command = command
         self.outcome = outcome
         self.availability = availability
@@ -119,7 +131,9 @@ public struct RelayAdditionalStream: Equatable, Identifiable, Sendable {
     public let title: String
     public let availability: RelayControlAvailability
     public init(id: String, title: String, availability: RelayControlAvailability) {
-        self.id = id; self.title = title; self.availability = availability
+        self.id = id
+        self.title = title
+        self.availability = availability
     }
 }
 
@@ -137,9 +151,11 @@ public struct RelayControlPortSnapshot: Equatable, Sendable {
     public var forwardingPhoneAudio: Bool?
     public var phoneMuted: Bool?
 
-    public init(controls: RelayControlSnapshot,
-                additionalStreams: [RelayAdditionalStream] = [], forwardingPhoneAudio: Bool? = nil,
-                phoneMuted: Bool? = nil) {
+    public init(
+        controls: RelayControlSnapshot,
+        additionalStreams: [RelayAdditionalStream] = [], forwardingPhoneAudio: Bool? = nil,
+        phoneMuted: Bool? = nil
+    ) {
         self.controls = controls
         self.additionalStreams = additionalStreams
         self.forwardingPhoneAudio = forwardingPhoneAudio
@@ -147,13 +163,14 @@ public struct RelayControlPortSnapshot: Equatable, Sendable {
     }
 }
 
-public extension RelayControlPort {
-    func currentSnapshot() async -> RelayControlPortSnapshot {
+extension RelayControlPort {
+    public func currentSnapshot() async -> RelayControlPortSnapshot {
         var value = RelayControlSnapshot.unsupported()
         for command in RelayControlCommand.allCases {
             value = value.updating(command, availability: await availability(of: command))
         }
-        return RelayControlPortSnapshot(controls: value,
+        return RelayControlPortSnapshot(
+            controls: value,
             additionalStreams: await additionalStreams(), forwardingPhoneAudio: await isForwardingPhoneAudio())
     }
 }
@@ -163,7 +180,9 @@ public struct RelayControlState: Equatable, Sendable {
     public var availability: RelayControlAvailability
     public var isPending: Bool
     public init(command: RelayControlCommand, availability: RelayControlAvailability, isPending: Bool = false) {
-        self.command = command; self.availability = availability; self.isPending = isPending
+        self.command = command
+        self.availability = availability
+        self.isPending = isPending
     }
     public var isEnabled: Bool { availability.isAvailable && !isPending }
 }
@@ -173,16 +192,20 @@ public struct RelayControlSnapshot: Equatable, Sendable {
     public init(states: [RelayControlCommand: RelayControlState] = [:]) { self.states = states }
 
     public static func unsupported() -> RelayControlSnapshot {
-        RelayControlSnapshot(states: Dictionary(uniqueKeysWithValues: RelayControlCommand.allCases.map {
-            ($0, RelayControlState(command: $0, availability: .unsupported))
-        }))
+        RelayControlSnapshot(
+            states: Dictionary(
+                uniqueKeysWithValues: RelayControlCommand.allCases.map {
+                    ($0, RelayControlState(command: $0, availability: .unsupported))
+                }))
     }
 
     public func state(of command: RelayControlCommand) -> RelayControlState {
         states[command] ?? RelayControlState(command: command, availability: .unsupported)
     }
 
-    public func updating(_ command: RelayControlCommand, availability: RelayControlAvailability, pending: Bool = false) -> RelayControlSnapshot {
+    public func updating(_ command: RelayControlCommand, availability: RelayControlAvailability, pending: Bool = false)
+        -> RelayControlSnapshot
+    {
         var copy = self
         copy.states[command] = RelayControlState(command: command, availability: availability, isPending: pending)
         return copy
@@ -192,7 +215,8 @@ public struct RelayControlSnapshot: Equatable, Sendable {
         var copy = self
         for command in RelayControlCommand.allCases {
             let current = state(of: command)
-            guard current.availability != .unsupported, let override = condition.blockingAvailability(for: command) else { continue }
+            guard current.availability != .unsupported, let override = condition.blockingAvailability(for: command)
+            else { continue }
             copy.states[command] = RelayControlState(command: command, availability: override)
         }
         return copy

@@ -1,7 +1,9 @@
 import Foundation
 
 public struct RelayActionReceipt: Decodable, Sendable {
-    public enum State: String, Decodable, Sendable { case inFlight = "in_flight", replyAvailable = "reply_available", unknown }
+    public enum State: String, Decodable, Sendable {
+        case inFlight = "in_flight", replyAvailable = "reply_available", unknown
+    }
     public let requestID: String
     public let action: String
     public let state: State

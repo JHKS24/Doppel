@@ -17,42 +17,56 @@ public enum RelayEnrollmentMigrationCommand {
     }
 
     public static func runIfRequested(_ arguments: [String]) async -> Int32? {
-        await run(arguments, persistence: RelayConfigurationKeychain(), lockURL:
-            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        await run(
+            arguments, persistence: RelayConfigurationKeychain(),
+            lockURL:
+                FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appending(path: "\(RelayIdentity.current.storageName)/Runtime/main-app.lock"))
     }
 
-    static func run(_ arguments: [String], persistence: any PairedDevicePersistence, lockURL: URL,
-                    standardOutput: FileHandle = .standardOutput, standardError: FileHandle = .standardError) async -> Int32? {
+    static func run(
+        _ arguments: [String], persistence: any PairedDevicePersistence, lockURL: URL,
+        standardOutput: FileHandle = .standardOutput, standardError: FileHandle = .standardError
+    ) async -> Int32? {
         guard isRequested(arguments) else { return nil }
         return await Task.detached {
             do {
                 let destination: URL?
-                if arguments.count == 2, arguments[1] == argument { destination = nil }
-                else if arguments.count == 4, arguments[1] == argument, arguments[2] == "--output",
-                        arguments[3].hasPrefix("/"), !arguments[3].utf8.contains(0) {
+                if arguments.count == 2, arguments[1] == argument {
+                    destination = nil
+                } else if arguments.count == 4, arguments[1] == argument, arguments[2] == "--output",
+                    arguments[3].hasPrefix("/"), !arguments[3].utf8.contains(0)
+                {
                     destination = URL(fileURLWithPath: arguments[3])
-                } else { throw Failure.invalidArguments }
+                } else {
+                    throw Failure.invalidArguments
+                }
                 let lease: ApplicationInstanceLock
                 do {
-                    guard let acquired = try ApplicationInstanceLock.acquire(at: lockURL) else { throw Failure.appRunning }
+                    guard let acquired = try ApplicationInstanceLock.acquire(at: lockURL) else {
+                        throw Failure.appRunning
+                    }
                     lease = acquired
-                } catch let failure as Failure { throw failure }
-                catch { throw Failure.lockUnavailable }
+                } catch let failure as Failure { throw failure } catch { throw Failure.lockUnavailable }
                 try withExtendedLifetime(lease) {
                     let saved: PairedDevices
                     do {
-                        if let aggregate = try persistence.loadDevices(allowAuthenticationUI: true) { saved = aggregate }
-                        else if let legacy = try persistence.load(allowAuthenticationUI: true) { saved = PairedDevices(legacy: legacy) }
-                        else { throw Failure.invalidStore }
-                    } catch let failure as Failure { throw failure }
-                    catch { throw Failure.storeUnreadable }
+                        if let aggregate = try persistence.loadDevices(allowAuthenticationUI: true) {
+                            saved = aggregate
+                        } else if let legacy = try persistence.load(allowAuthenticationUI: true) {
+                            saved = PairedDevices(legacy: legacy)
+                        } else {
+                            throw Failure.invalidStore
+                        }
+                    } catch let failure as Failure { throw failure } catch { throw Failure.storeUnreadable }
                     let json: Data
-                    do { json = try RelayAdmissionClient.migration(saved) }
-                    catch { throw Failure.invalidStore }
+                    do { json = try RelayAdmissionClient.migration(saved) } catch { throw Failure.invalidStore }
                     do {
-                        if let destination { try writePrivate(json, to: destination) }
-                        else { try standardOutput.write(contentsOf: json) }
+                        if let destination {
+                            try writePrivate(json, to: destination)
+                        } else {
+                            try standardOutput.write(contentsOf: json)
+                        }
                     } catch { throw Failure.outputFailed }
                 }
                 return 0
@@ -74,7 +88,10 @@ public enum RelayEnrollmentMigrationCommand {
         defer {
             var current = stat()
             if !complete, lstat(url.path, &current) == 0,
-               current.st_dev == original.st_dev, current.st_ino == original.st_ino { _ = unlink(url.path) }
+                current.st_dev == original.st_dev, current.st_ino == original.st_ino
+            {
+                _ = unlink(url.path)
+            }
         }
         guard fchmod(fd, 0o600) == 0 else { throw Failure.outputFailed }
         try data.withUnsafeBytes { bytes in

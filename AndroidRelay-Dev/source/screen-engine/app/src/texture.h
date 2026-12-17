@@ -30,8 +30,6 @@ struct sc_texture {
     bool mipmaps;
     uint32_t texture_id; // only set if mipmaps is enabled
 
-    // Zero-copy drawing: the hardware frame whose CVPixelBuffer backs the
-    // current texture, held so the decoder cannot reuse it while it is shown.
     AVFrame *pinned_frame;
 };
 
@@ -51,9 +49,6 @@ void
 sc_texture_reset(struct sc_texture *tex);
 
 #ifdef __APPLE__
-// Draw a VideoToolbox frame without a copy (Metal renderer, 8-bit NV12
-// IOSurface buffer). On false, *reason names why, the texture is unchanged
-// and the caller uses sc_texture_set_from_frame with a downloaded frame.
 bool
 sc_texture_set_from_pixel_buffer(struct sc_texture *tex, const AVFrame *frame,
                                  const char **reason);

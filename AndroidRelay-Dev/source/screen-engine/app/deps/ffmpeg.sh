@@ -23,8 +23,6 @@ fi
 mkdir -p "$BUILD_DIR/$PROJECT_DIR"
 cd "$BUILD_DIR/$PROJECT_DIR"
 
-# Reconfigure the old macOS cache in place: VideoToolbox itself can be enabled
-# while --disable-everything has excluded both decoder hardware accelerators.
 if [[ -d "$DIRNAME" ]] && { [[ "$HOST" != macos ]] || {
     grep -q '^#define CONFIG_H264_VIDEOTOOLBOX_HWACCEL 1$' "$DIRNAME/config_components.h" 2>/dev/null &&
     grep -q '^#define CONFIG_HEVC_VIDEOTOOLBOX_HWACCEL 1$' "$DIRNAME/config_components.h" 2>/dev/null;

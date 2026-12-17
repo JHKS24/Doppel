@@ -67,7 +67,6 @@ public class PointersState {
         return pointers.size() - 1;
     }
 
-    /** Cancel the entire touch gesture; update() includes its final coordinates then clears it. */
     public void cancel() {
         for (Pointer pointer : pointers) {
             pointer.setUp(true);

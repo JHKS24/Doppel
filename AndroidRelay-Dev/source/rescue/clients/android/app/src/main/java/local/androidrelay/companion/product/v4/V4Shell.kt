@@ -166,7 +166,6 @@ internal class V4Shell(
         worker.shutdown()
     }
 
-
     override fun open(target: String, askPermission: Boolean) {
         when (val route = V4Route.resolve(target)) {
             V4Route.MacSheet -> showMacSheet()
@@ -196,7 +195,6 @@ internal class V4Shell(
         render(force = true)
         return true
     }
-
 
     override fun refresh() {
         refreshers.forEach { it() }
@@ -283,7 +281,7 @@ internal class V4Shell(
 
     private fun helperButton(destination: String) = FrameLayout(activity).apply {
         isClickable = true; isFocusable = true
-        contentDescription = UiText.text("도우미에게 묻기")
+        contentDescription = UiText.text("Dopp에게 묻기")
         tooltipText = contentDescription
         background = theme.ripple(Color.TRANSPARENT, 24, stroke = null)
         addView(ProductGlyphView(activity, "helper", theme.label), FrameLayout.LayoutParams(theme.dp(24), theme.dp(24), Gravity.CENTER))
@@ -362,7 +360,6 @@ internal class V4Shell(
             else -> homePage()
         }
     }
-
 
     private fun title(text: String, size: Float) = TextView(activity).apply {
         this.text = text
@@ -449,7 +446,6 @@ internal class V4Shell(
         }
     }
 
-
     private fun connectionFrame(now: Long = System.currentTimeMillis()): ProductConnectionActions.Frame {
         val seen = ProductRuntime.lastMacSeen
         val direct = RelayRuntimeState.isConnected
@@ -491,7 +487,6 @@ internal class V4Shell(
         else snack(ProductConnectionActions.result(action))
         refresh()
     }
-
 
     private fun homePage(): LinearLayout = ui.column().apply {
         val battery = TextView(activity).apply {
@@ -678,8 +673,15 @@ internal class V4Shell(
         }
         var tree: android.view.ViewTreeObserver? = null
         observation = V4VisibleObservation(
-            addWindowListener = { tree = view.viewTreeObserver.also { it.addOnWindowVisibilityChangeListener(windowListener) } },
-            removeWindowListener = { tree?.takeIf { it.isAlive }?.removeOnWindowVisibilityChangeListener(windowListener); tree = null },
+            addWindowListener = {
+                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    tree = view.viewTreeObserver.also { it.addOnWindowVisibilityChangeListener(windowListener) }
+                }
+            },
+            removeWindowListener = {
+                if (android.os.Build.VERSION.SDK_INT >= 34) tree?.takeIf { it.isAlive }?.removeOnWindowVisibilityChangeListener(windowListener)
+                tree = null
+            },
             subscribe = subscribe,
             unsubscribe = unsubscribe,
         )
@@ -716,7 +718,6 @@ internal class V4Shell(
         val percent = snapshot.batteryPercent ?: return null
         return if (snapshot.isCharging) UiText.format("{0}%, 충전 중", percent) else "$percent%"
     }
-
 
     private fun sendBox(): View = card().apply {
         background = theme.rounded(palette.surface, 24, stroke = palette.line)
@@ -943,7 +944,6 @@ internal class V4Shell(
         }.orEmpty()
     }.getOrDefault(emptyList())
 
-
     private fun featureStatus(feature: String): V4Features.Status = when {
         !settings.enabled(feature) -> V4Features.Status.OFF
         feature == "notifications" && !ProductPermissions.hasNotificationAccess(activity) -> V4Features.Status.NEEDS_PERMISSION
@@ -1129,7 +1129,6 @@ internal class V4Shell(
         else -> emptyList()
     }
 
-
     private fun settingsPage(): LinearLayout = ui.column().apply {
         addView(pageHeader("", UiText.text("설정")))
         V4SettingsLayout.groups.forEach { section ->
@@ -1174,7 +1173,6 @@ internal class V4Shell(
     private fun settingsSubPage(id: String): LinearLayout =
         if (V4HelperPages.owns(id)) helperPages.page(id)
         else pages.settingsSub(id, { callbacks.copyDiagnostics(); snack(UiText.text("진단 정보를 복사했어요.")) })
-
 
     private fun primaryProfile(): RelayPairingProfile? = runCatching {
         val primary = RelayConfigurationStore.primaryPairingID(activity)

@@ -7,7 +7,8 @@ extension ProductRoot {
             .appending(path: "\(RelayIdentity.current.storageName)/Runtime")
     }
     func installCallAudioOwner() {
-        guard !isPhone, callAudioOwner == nil, !ProductDiagnostics.isTestExecutable(CommandLine.arguments.first ?? "") else { return }
+        guard !isPhone, callAudioOwner == nil, !ProductDiagnostics.isTestExecutable(CommandLine.arguments.first ?? "")
+        else { return }
         do {
             callAudioOwner = try CallAudioOwnerIPC(directory: callAudioDirectory) { [weak self] request in
                 await self?.handleCallAudioOwnerRequest(request) ?? .unavailable
@@ -19,9 +20,11 @@ extension ProductRoot {
         guard !isPhone, service.allows(.calls), phone.callState.identity == request.call else { return .staleCall }
         if request.action == .moveToPhone {
             bluetooth?.routeAudioToPhone()
-        } else { await moveCallAudioToMac {
-            !Task.isCancelled && request.expiresAtUptime > ProcessInfo.processInfo.systemUptime
-        } }
+        } else {
+            await moveCallAudioToMac {
+                !Task.isCancelled && request.expiresAtUptime > ProcessInfo.processInfo.systemUptime
+            }
+        }
         for _ in 0..<100 {
             guard !Task.isCancelled, request.expiresAtUptime > ProcessInfo.processInfo.systemUptime else {
                 return .unknown
@@ -38,7 +41,8 @@ extension ProductRoot {
         return .unknown
     }
     func forwardCallAudioToOwner(_ call: CallIdentity) async -> BluetoothCallController.AudioState {
-        let reply = await CallAudioOwnerIPC.request(CallAudioOwnerRequest(action: .moveToMac, call: call), directory: callAudioDirectory)
+        let reply = await CallAudioOwnerIPC.request(
+            CallAudioOwnerRequest(action: .moveToMac, call: call), directory: callAudioDirectory)
         phone.callAudioOwnerResult = reply
         return switch reply {
         case .macConfirmed: .macConfirmed
@@ -47,7 +51,8 @@ extension ProductRoot {
     }
     func forwardCallAudioReleaseToOwner() async {
         guard let call = phone.callState.identity else { return }
-        let reply = await CallAudioOwnerIPC.request(CallAudioOwnerRequest(action: .moveToPhone, call: call), directory: callAudioDirectory)
+        let reply = await CallAudioOwnerIPC.request(
+            CallAudioOwnerRequest(action: .moveToPhone, call: call), directory: callAudioDirectory)
         phone.callAudioOwnerResult = reply
         phone.callAudioOutcome = reply == .phoneControlled ? .phoneControlled : .returnUnconfirmed
     }

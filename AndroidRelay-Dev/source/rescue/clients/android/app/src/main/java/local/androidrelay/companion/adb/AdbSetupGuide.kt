@@ -29,11 +29,11 @@ internal object AdbSetupGuide {
             !input.developer -> View(Step.DEVELOPER, 1, "개발자 옵션을 켜 주세요", "휴대전화 정보 → 소프트웨어 정보 → 빌드번호를 7번 눌러 주세요. 잠금 확인은 휴대폰에서 직접 진행해 주세요. 켜지면 다음 단계로 넘어가요.", "휴대전화 정보 바로가기")
             input.paired && !untrusted && input.canStartWireless && !input.wireless -> View(Step.RECOVER, 4, "ADB 연결 확인 필요", "무선 디버깅 인증이 저장돼 있어요. 다시 연결해도 실패하면 앱의 연결 진단을 확인해 주세요.", "ADB 다시 연결")
             !input.wireless -> View(Step.WIRELESS, 2, "무선 디버깅을 켜 주세요", "‘무선 디버깅’을 켜고 이 Wi-Fi에서 디버깅을 허용해 주세요. 켜지면 페어링 단계로 넘어가요.", "무선 디버깅 바로가기")
-            input.failure == "pairing" -> View(Step.CODE, 3, "새 코드를 입력해 주세요", "페어링 화면을 다시 열고 새 6자리 코드를 입력해 주세요. 설정 화면은 닫지 마세요.", "무선 디버깅 바로가기")
+            input.failure == "pairing" -> View(Step.CODE, 3, "새 코드를 입력해 주세요", "‘페어링 코드로 기기 페어링’을 다시 눌러 새 6자리 코드를 입력해 주세요. 설정 화면은 닫지 마세요.", "무선 디버깅 바로가기")
             untrusted && !input.portReady -> View(Step.CODE, 3, "다시 페어링해 주세요", "휴대폰 무선 디버깅에서 이 앱의 페어링이 풀렸어요. ‘무선 디버깅 바로가기’를 누른 뒤 ‘페어링 코드로 기기 페어링’을 눌러 주세요. 입력 창이 자동으로 준비돼요.", "무선 디버깅 바로가기")
             input.paired && !untrusted && input.macApproved -> View(Step.RECOVER, 4, "ADB 연결 확인 필요", "무선 디버깅 인증이 저장돼 있어요. 다시 연결해도 실패하면 앱의 연결 진단을 확인해 주세요.", "ADB 다시 연결")
             input.portReady -> View(Step.CODE, 3, "6자리 코드를 입력해 주세요", "설정 화면에 보이는 코드를 아래에 입력해 주세요. 알림의 ‘코드 입력’도 쓸 수 있어요.", "코드 입력")
-            input.paired -> View(Step.CODE, 3, "이 Mac은 따로 승인해야 해요", "휴대폰의 ADB 인증은 저장돼 있지만 Mac마다 한 번씩 승인해야 해요. 무선 디버깅에서 새 페어링 코드를 입력하면 이 Mac이 승인돼요.", "무선 디버깅 바로가기")
+            input.paired -> View(Step.CODE, 3, "이 Mac은 따로 승인해야 해요", "휴대폰의 ADB 인증은 저장돼 있지만 Mac마다 한 번씩 승인해야 해요. ‘무선 디버깅 바로가기’를 누른 뒤 ‘페어링 코드로 기기 페어링’을 눌러 주세요.", "무선 디버깅 바로가기")
             else -> View(Step.CODE, 3, "페어링 코드 화면을 열어 주세요", "‘무선 디버깅 바로가기’를 누른 뒤 ‘페어링 코드로 기기 페어링’을 눌러 주세요. 입력 창이 자동으로 준비돼요.", "무선 디버깅 바로가기")
         }
     }
@@ -50,5 +50,5 @@ internal object AdbSetupGuide {
     }
     fun pairFailedHint(paired: Boolean, failure: String): String =
         if (paired && failure != "pairing" && failure != UNTRUSTED_FAILURE) "페어링이 저장돼 있어요. 무선 디버깅을 켠 상태에서 다시 연결해 주세요."
-        else "연결하지 못했어요. 페어링 화면을 다시 열고 새 6자리 코드를 입력해 주세요."
+        else "연결하지 못했어요. ‘페어링 코드로 기기 페어링’을 다시 눌러 새 6자리 코드를 입력해 주세요."
 }

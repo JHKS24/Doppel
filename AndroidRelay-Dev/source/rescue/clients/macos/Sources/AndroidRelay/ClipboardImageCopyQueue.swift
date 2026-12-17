@@ -20,7 +20,8 @@ import Foundation
 
     func begin() -> UUID {
         sequence &+= 1
-        let ticket = UUID(); requests[ticket] = sequence
+        let ticket = UUID()
+        requests[ticket] = sequence
         return ticket
     }
     func isCurrent(_ ticket: UUID) -> Bool { requests[ticket].map { $0 >= committedSequence } ?? false }
@@ -29,11 +30,13 @@ import Foundation
         requests.removeValue(forKey: ticket)
         if running?.ticket == ticket {
             running?.worker.cancel()
-            let continuation = running?.continuation; running?.continuation = nil
+            let continuation = running?.continuation
+            running?.continuation = nil
             continuation?.resume(throwing: CancellationError())
         }
         if pending?.ticket == ticket {
-            let continuation = pending?.continuation; pending = nil
+            let continuation = pending?.continuation
+            pending = nil
             continuation?.resume(throwing: CancellationError())
         }
     }
@@ -42,15 +45,20 @@ import Foundation
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard isCurrent(ticket), !Task.isCancelled else {
-                    continuation.resume(throwing: CancellationError()); return
+                    continuation.resume(throwing: CancellationError())
+                    return
                 }
                 let request = Pending(ticket: ticket, decode: operation, continuation: continuation)
-                if running == nil { launch(request) }
-                else {
+                if running == nil {
+                    launch(request)
+                } else {
                     if let previous = pending {
-                        guard let order = requests[ticket], let previousOrder = requests[previous.ticket], order > previousOrder else {
+                        guard let order = requests[ticket], let previousOrder = requests[previous.ticket],
+                            order > previousOrder
+                        else {
                             requests.removeValue(forKey: ticket)
-                            continuation.resume(throwing: CancellationError()); return
+                            continuation.resume(throwing: CancellationError())
+                            return
                         }
                         cancel(previous.ticket)
                     }
@@ -64,7 +72,8 @@ import Foundation
 
     private func launch(_ request: Pending) {
         guard isCurrent(request.ticket) else {
-            request.continuation.resume(throwing: CancellationError()); return
+            request.continuation.resume(throwing: CancellationError())
+            return
         }
         let worker = Task.detached(priority: .utility) {
             try Task.checkCancellation()
@@ -88,8 +97,13 @@ import Foundation
                     for older in requests.filter({ $0.value < order }).map(\.key) { cancel(older) }
                 }
                 continuation.resume(with: result)
-            } else { continuation.resume(throwing: CancellationError()) }
+            } else {
+                continuation.resume(throwing: CancellationError())
+            }
         }
-        if let next = pending { pending = nil; launch(next) }
+        if let next = pending {
+            pending = nil
+            launch(next)
+        }
     }
 }

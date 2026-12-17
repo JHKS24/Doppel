@@ -1,7 +1,7 @@
 import AndroidRelayCore
-import Foundation
 import CryptoKit
 import Darwin
+import Foundation
 
 struct ReceivedFileReceipt: Codable, Sendable {
     let deviceID: String
@@ -29,7 +29,8 @@ struct ReceivedFileMetadata: Codable, Equatable, Sendable {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         guard value.st_mode & S_IFMT == S_IFREG else { throw BulkTransferError.sourceChanged }
-        return Self(device: Int64(value.st_dev), inode: UInt64(value.st_ino), size: value.st_size,
+        return Self(
+            device: Int64(value.st_dev), inode: UInt64(value.st_ino), size: value.st_size,
             modifiedSeconds: Int64(value.st_mtimespec.tv_sec), modifiedNanos: Int64(value.st_mtimespec.tv_nsec),
             changedSeconds: Int64(value.st_ctimespec.tv_sec), changedNanos: Int64(value.st_ctimespec.tv_nsec))
     }
@@ -44,7 +45,8 @@ actor ReceivedFileReceiptStore {
     private var access: DeviceStoreAccess { DeviceStoreAccess(root: root) }
     private var renamedRoot: URL? {
         guard root.lastPathComponent == "Received Files",
-              root.deletingLastPathComponent().lastPathComponent == RelayIdentity.clone.storageName else { return nil }
+            root.deletingLastPathComponent().lastPathComponent == RelayIdentity.clone.storageName
+        else { return nil }
         return root.deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Doppel/Received Files", isDirectory: true)
     }
@@ -73,22 +75,32 @@ actor ReceivedFileReceiptStore {
             try check(deviceID)
             guard !revision.isEmpty else { throw BulkTransferError.sourceChanged }
             let metadata = try verifiedMetadata(url, sha256: sha256)
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let receipt = ReceivedFileReceipt(deviceID: deviceID, itemID: itemID, revision: revision, sha256: sha256, url: url, recorded: Date(), metadata: metadata)
+            try FileManager.default.createDirectory(
+                at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let receipt = ReceivedFileReceipt(
+                deviceID: deviceID, itemID: itemID, revision: revision, sha256: sha256, url: url, recorded: Date(),
+                metadata: metadata)
             try FileTransferJournal.atomic(JSONEncoder().encode(receipt), to: path(deviceID, itemID))
             if let renamedRoot {
                 let old = renamedRoot.appendingPathComponent(path(deviceID, itemID).lastPathComponent)
                 if FileManager.default.fileExists(atPath: old.path) { try FileManager.default.removeItem(at: old) }
             }
-            let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])
-                .filter { $0.pathExtension == "json" }.sorted { (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast < (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }
+            let files = try FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: [.contentModificationDateKey]
+            )
+            .filter { $0.pathExtension == "json" }.sorted {
+                (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    < (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                    ?? .distantPast
+            }
             for file in files.dropLast(4096) { try FileManager.default.removeItem(at: file) }
         }
     }
-    func lookup(deviceID: String, itemID: String, revision: String, sha256: String? = nil) throws -> ReceivedFileReceiptState {
+    func lookup(deviceID: String, itemID: String, revision: String, sha256: String? = nil) throws
+        -> ReceivedFileReceiptState
+    {
         try locked {
-            do { try check(deviceID) }
-            catch DeviceStoreAccessError.removed { return .absent }
+            do { try check(deviceID) } catch DeviceStoreAccessError.removed { return .absent }
             let file = path(deviceID, itemID)
             var selected: (URL, ReceivedFileReceipt)?
             for directory in roots {
@@ -109,7 +121,8 @@ actor ReceivedFileReceiptStore {
                     persist = true
                 }
                 if persist {
-                    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                    try FileManager.default.createDirectory(
+                        at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                     try FileTransferJournal.atomic(JSONEncoder().encode(value), to: file)
                     if source != file { try FileManager.default.removeItem(at: source) }
                 }
@@ -127,17 +140,21 @@ actor ReceivedFileReceiptStore {
         try locked {
             var count: Int64 = 0
             for directory in roots where FileManager.default.fileExists(atPath: directory.path) {
-              for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) where file.pathExtension == "json" {
-                if try JSONDecoder().decode(ReceivedFileReceipt.self, from: Data(contentsOf: file)).deviceID == deviceID {
-                    try FileManager.default.removeItem(at: file); count += 1
+                for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                where file.pathExtension == "json" {
+                    if try JSONDecoder().decode(ReceivedFileReceipt.self, from: Data(contentsOf: file)).deviceID
+                        == deviceID
+                    {
+                        try FileManager.default.removeItem(at: file)
+                        count += 1
+                    }
                 }
-              }
             }
             return count
         }
     }
     private func path(_ device: String, _ item: String) -> URL {
-        let hash = SHA256.hash(data: Data((device + "\u{0}" + item).utf8)).map { String(format: "%02x", $0) }.joined()
+        let hash = V2Bytes.hex(Data(SHA256.hash(data: Data((device + "\u{0}" + item).utf8))))
         return root.appendingPathComponent(hash + ".json")
     }
 }

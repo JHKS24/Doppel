@@ -52,9 +52,10 @@ object RecentShareCatalog {
         val createdAtMilliseconds: Long? = null,
     )
 
-    fun saveFileTree(context: Context, uri: Uri) = synchronized(scopeLock) {
+    fun saveFileTree(context: Context, uri: Uri, flags: Int = Intent.FLAG_GRANT_READ_URI_PERMISSION) = synchronized(scopeLock) {
         require(uri.scheme == "content" && DocumentsContract.isTreeUri(uri))
-        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val granted = flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        context.contentResolver.takePersistableUriPermission(uri, granted)
         check(context.getSharedPreferences("product.v1", Context.MODE_PRIVATE).edit()
             .putString(FILE_TREE_KEY, uri.toString()).putString(SCOPE_KEY, "folder")
             .putString(EPOCH_KEY, java.util.UUID.randomUUID().toString()).commit())
@@ -147,7 +148,7 @@ object RecentShareCatalog {
         val uri = authorized()
         val store = OutgoingFileStore(context)
         val value = if (uri.scheme == "file") store.stageFile(approvedFile(uri), kind) { authorized(); Unit }
-            else store.stage(uri, kind, authorize = { authorized(); Unit })
+            else store.stage(uri, kind, authorize = { authorized(); Unit }, requested = true)
         try { authorized() } catch (error: Exception) { store.acknowledge(value.transferID); throw error }
         return JSONObject().put("id", value.transferID).put("name", value.name).put("size", value.byteCount)
             .put("sha256", value.sha256).put("mime", value.mimeType)
@@ -280,20 +281,76 @@ object RecentShareCatalog {
         result
     }
 
+    private fun directoryID(context: Context, tree: Uri, folder: String, read: RelayPageRead?): String {
+        var parent = DocumentsContract.getTreeDocumentId(tree)
+        for (name in folder.split('/').filter { it.isNotEmpty() }) {
+            var match: Uri? = null
+            RecentDocumentChildren.forEach(context, tree, parent, read) { row ->
+                if (row.name == name && row.mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    if (match != null) throw RecentFolderFailure(RecentFolderFailure.Reason.PROVIDER_ERROR)
+                    match = row.uri
+                }
+            }
+            parent = DocumentsContract.getDocumentId(match ?: throw RecentFolderFailure(RecentFolderFailure.Reason.FOLDER_MISSING))
+        }
+        return parent
+    }
+
+    fun writableFolder(context: Context, folder: String, album: Boolean): String? = synchronized(scopeLock) {
+        PhoneFolderNames.validatePath(folder)
+        val uri = when (fileAccess(context)) {
+            RecentFileAccess.ALL_FILES -> {
+                val root = Environment.getExternalStorageDirectory()
+                val dir = RecentFileContainment.resolve(root, File(root, folder), directory = true)
+                if (!dir.canWrite()) return null
+                Uri.fromFile(dir)
+            }
+            RecentFileAccess.SELECTED_FOLDER -> {
+                val tree = fileTree(context) ?: return null
+                if (context.contentResolver.persistedUriPermissions.none { it.uri == tree && it.isWritePermission }) return null
+                val relative = if (album) {
+                    if (tree.authority != "com.android.externalstorage.documents") return null
+                    PhoneFolderNames.albumInTree(DocumentsContract.getTreeDocumentId(tree), folder) ?: return null
+                } else folder
+                val doc = DocumentsContract.buildDocumentUriUsingTree(tree, directoryID(context, tree, relative, null))
+                val flags = context.contentResolver.query(doc, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getInt(0) else 0 } ?: 0
+                if (flags and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE == 0) return null
+                doc
+            }
+            RecentFileAccess.PERMISSION_REQUIRED -> return null
+        }
+        RecentScopeToken.issue(uri.toString(), "writeFolder", scopeEpoch(context), secret(context))
+    }
+
+    fun writeTarget(context: Context, token: String): Uri = synchronized(scopeLock) {
+        val uri = Uri.parse(RecentScopeToken.verify(token, "writeFolder", scopeEpoch(context), secret(context)))
+        when (requireFileAccess(context)) {
+            RecentFileAccess.ALL_FILES -> {
+                require(uri.scheme == "file") { "permission" }
+                val root = Environment.getExternalStorageDirectory()
+                val dir = RecentFileContainment.resolve(root, File(requireNotNull(uri.path)), directory = true)
+                require(Uri.fromFile(dir) == uri) { "permission" }
+            }
+            RecentFileAccess.SELECTED_FOLDER -> {
+                val tree = fileTree(context) ?: error("permission")
+                check(uri.scheme == "content" && uri.authority == tree.authority &&
+                    DocumentsContract.getTreeDocumentId(uri) == DocumentsContract.getTreeDocumentId(tree) &&
+                    context.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }) { "permission" }
+            }
+            RecentFileAccess.PERMISSION_REQUIRED -> error("permission")
+        }
+        uri
+    }
+
     private fun browseSelectedFolder(context: Context, range: String, folder: String, read: RelayPageRead? = null): List<Item> = RecentFolderFailure.read({ read?.check() }) {
         val tree = fileTree(context) ?: throw RecentFolderFailure(RecentFolderFailure.Reason.PERMISSION_LOST)
-        var documentID = DocumentsContract.getTreeDocumentId(tree)
+        val documentID = directoryID(context, tree, folder, read)
         fun children(parentID: String): List<Item> = Items().apply {
             RecentDocumentChildren.forEach(context, tree, parentID, read) { row ->
                 add(Item(row.uri, row.name ?: UiText.text("파일"), row.size,
                     row.mime ?: "application/octet-stream", row.modified, folder))
             }
-        }
-        for (component in folder.split('/').filter { it.isNotEmpty() }) {
-            val directory = children(documentID).firstOrNull {
-                it.name == component && it.mime == DocumentsContract.Document.MIME_TYPE_DIR
-            } ?: throw RecentFolderFailure(RecentFolderFailure.Reason.FOLDER_MISSING)
-            documentID = DocumentsContract.getDocumentId(directory.uri)
         }
         val now = System.currentTimeMillis()
         children(documentID).filter {

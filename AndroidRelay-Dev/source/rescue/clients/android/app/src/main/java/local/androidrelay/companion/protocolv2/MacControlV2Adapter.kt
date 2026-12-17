@@ -26,7 +26,7 @@ object MacControlV2Adapter {
             V2RecordKind.MAC_CONTROL_REQUEST -> {
                 require(envelope.kind == RelayMessageKind.MAC_CONTROL_REQUEST && envelope.replyTo == null) { "invalid" }
                 val request = v2Object(payload["request"])
-                require(request.keys.all { it in setOf("action", "sequence", "session", "expiresAtEpochMilliseconds", "value", "muted", "outputID", "outputRevision", "findToken", "input", "media", "notifications", "permission", "helper") }) { "invalid" }
+                require(request.keys.all { it in setOf("action", "sequence", "session", "expiresAtEpochMilliseconds", "value", "muted", "outputID", "outputRevision", "findToken", "input", "media", "notifications", "permission", "helper", "dopp") }) { "invalid" }
                 val action = MacControlAction.fromWire(v2String(request["action"])) ?: error("invalid")
                 require(v2Long(request["sequence"]) > 0 &&
                     v2String(request["session"]).matches(Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))) { "invalid" }
@@ -49,7 +49,11 @@ object MacControlV2Adapter {
                     request["outputRevision"]?.let(::v2String), request["findToken"]?.let(::v2String), input, media,
                     request["notifications"]?.let { MacNotificationJson.input(v2Object(it)) },
                     request["permission"]?.let { local.androidrelay.companion.permissions.PermissionRequestInput.fromMap(v2Object(it)) },
-                    request["helper"]?.let { local.androidrelay.companion.helper.HelperWireRequest(RelayEnvelopeCodec.payload(envelope).getJSONObject("request").getJSONObject("helper")) })) != null) { "invalid" }
+                    request["helper"]?.let { local.androidrelay.companion.helper.HelperWireRequest(RelayEnvelopeCodec.payload(envelope).getJSONObject("request").getJSONObject("helper")) },
+                    request["dopp"]?.let {
+                        val q = v2Object(it)
+                        DoppChatQuery(q["cursor"]?.let(::v2String), q["question"]?.let(::v2String))
+                    })) != null) { "invalid" }
             }
             V2RecordKind.MAC_CONTROL_REPLY -> {
                 require(envelope.kind == RelayMessageKind.MAC_CONTROL_REPLY && envelope.replyTo != null) { "invalid" }

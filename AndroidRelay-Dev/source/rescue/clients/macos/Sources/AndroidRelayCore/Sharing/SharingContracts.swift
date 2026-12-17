@@ -12,8 +12,8 @@ public enum SharingContract {
 
     public static func validateName(_ name: String) throws {
         guard !name.isEmpty, name != ".", name != "..", name.utf8.count <= 240,
-              !name.contains("/"), !name.contains("\\"), !name.contains(":"),
-              !name.unicodeScalars.contains(where: { $0.value < 32 || (127...159).contains($0.value) })
+            !name.contains("/"), !name.contains("\\"), !name.contains(":"),
+            !name.unicodeScalars.contains(where: { $0.value < 32 || (127...159).contains($0.value) })
         else { throw SharingError.invalidFileName }
     }
 }
@@ -48,8 +48,10 @@ public struct SharedFileManifest: Codable, Equatable, Sendable, Identifiable {
     public let mimeType: String
     public var id: String { transferID }
 
-    public init(transferID: String, name: String, byteCount: Int64, sha256: String,
-                mimeType: String = "application/octet-stream") throws {
+    public init(
+        transferID: String, name: String, byteCount: Int64, sha256: String,
+        mimeType: String = "application/octet-stream"
+    ) throws {
         self.schemaVersion = SharingContract.schemaVersion
         self.transferID = transferID
         self.name = name
@@ -62,12 +64,12 @@ public struct SharedFileManifest: Codable, Equatable, Sendable, Identifiable {
     public func validate() throws {
         try SharingContract.validateName(name)
         guard schemaVersion == SharingContract.schemaVersion,
-              UUID(uuidString: transferID)?.uuidString.caseInsensitiveCompare(transferID) == .orderedSame,
-              byteCount >= 0, byteCount <= TransferContract.maximumFileBytes,
-              sha256.utf8.count == 64,
-              sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-              !mimeType.isEmpty, mimeType.utf8.count <= 255,
-              !mimeType.contains("\n"), !mimeType.contains("\r")
+            UUID(uuidString: transferID)?.uuidString.caseInsensitiveCompare(transferID) == .orderedSame,
+            byteCount >= 0,
+            sha256.utf8.count == 64,
+            sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+            !mimeType.isEmpty, mimeType.utf8.count <= 255,
+            !mimeType.contains("\n"), !mimeType.contains("\r")
         else { throw SharingError.invalidManifest }
     }
 }
@@ -91,8 +93,10 @@ public struct SharedClipboard: Codable, Sendable {
     }
 
     public func validate() throws {
-        guard schemaVersion == SharingContract.schemaVersion, UUID(uuidString: eventID)?.uuidString.caseInsensitiveCompare(eventID) == .orderedSame,
-              createdAtMilliseconds > 0 else { throw SharingError.invalidManifest }
+        guard schemaVersion == SharingContract.schemaVersion,
+            UUID(uuidString: eventID)?.uuidString.caseInsensitiveCompare(eventID) == .orderedSame,
+            createdAtMilliseconds > 0
+        else { throw SharingError.invalidManifest }
         guard text.utf8.count <= SharingContract.maximumClipboardBytes else {
             throw SharingError.clipboardTooLarge
         }

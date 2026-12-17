@@ -16,8 +16,14 @@ extension RelayADBTunnel: SharedADBBootstrapBridge {}
     struct Bridge: Sendable {
         fileprivate let lifecycle: any SharedADBBootstrapBridge
         fileprivate let screenBridge: RelayADBTunnel?
-        init(_ tunnel: RelayADBTunnel) { lifecycle = tunnel; screenBridge = tunnel }
-        init(testLifecycle: any SharedADBBootstrapBridge) { lifecycle = testLifecycle; screenBridge = nil }
+        init(_ tunnel: RelayADBTunnel) {
+            lifecycle = tunnel
+            screenBridge = tunnel
+        }
+        init(testLifecycle: any SharedADBBootstrapBridge) {
+            lifecycle = testLifecycle
+            screenBridge = nil
+        }
     }
     struct Lease: Sendable {
         fileprivate let resource: Bridge
@@ -44,13 +50,18 @@ extension RelayADBTunnel: SharedADBBootstrapBridge {}
     var stopped: (@MainActor (String) async -> Void)?
     var isEmpty: Bool { leases.isEmpty }
 
-    init(acquire: @escaping @MainActor (NetworkEndpoint) -> TemporaryADBEndpointLease = {
-             .init(endpoint: $0, ownerUUID: UUID(), mainGeneration: UUID())
-         }, revoke: @escaping @MainActor (TemporaryADBEndpointLease) -> Void = { _ in },
-         connect: @escaping @MainActor (TemporaryADBEndpointLease) async throws -> Void,
-         disconnect: @escaping @MainActor (TemporaryADBEndpointLease) async -> Void,
-         now: @escaping @MainActor () -> Date = Date.init) {
-        self.acquire = acquire; self.revoke = revoke; self.connect = connect; self.disconnect = disconnect
+    init(
+        acquire: @escaping @MainActor (NetworkEndpoint) -> TemporaryADBEndpointLease = {
+            .init(endpoint: $0, ownerUUID: UUID(), mainGeneration: UUID())
+        }, revoke: @escaping @MainActor (TemporaryADBEndpointLease) -> Void = { _ in },
+        connect: @escaping @MainActor (TemporaryADBEndpointLease) async throws -> Void,
+        disconnect: @escaping @MainActor (TemporaryADBEndpointLease) async -> Void,
+        now: @escaping @MainActor () -> Date = Date.init
+    ) {
+        self.acquire = acquire
+        self.revoke = revoke
+        self.connect = connect
+        self.disconnect = disconnect
         self.now = now
     }
 
@@ -58,9 +69,11 @@ extension RelayADBTunnel: SharedADBBootstrapBridge {}
 
     func owns(_ id: String) -> Bool { currentIDs.values.contains(id) && leases[id] != nil }
 
-    func borrow(kind: Kind = .screen, scope: MobileConnectionScope, isCurrent: @escaping @MainActor () -> Bool,
-                preparePeer: @escaping @MainActor () async throws -> Void,
-                makeBridge: @escaping @MainActor (@escaping @Sendable (String) async -> Void) -> Bridge) async throws -> Lease {
+    func borrow(
+        kind: Kind = .screen, scope: MobileConnectionScope, isCurrent: @escaping @MainActor () -> Bool,
+        preparePeer: @escaping @MainActor () async throws -> Void,
+        makeBridge: @escaping @MainActor (@escaping @Sendable (String) async -> Void) -> Bridge
+    ) async throws -> Lease {
         guard isCurrent() else { throw MobileDataError.notConnected }
         guard scopes.values.allSatisfy({ $0 == scope }) else { throw ProductError.changedDevice }
         if bootstraps[kind] == nil {
@@ -73,7 +86,9 @@ extension RelayADBTunnel: SharedADBBootstrapBridge {}
             bootstraps[kind] = Task { @MainActor [weak self] in
                 guard let self else { throw CancellationError() }
                 await ProductDiagnostics.shared.record("screen.bootstrapRequested")
-                let resource = makeBridge { [weak self] id in await self?.bridgeStopped(id, kind: kind, scope: scope, attempt: token) }
+                let resource = makeBridge { [weak self] id in
+                    await self?.bridgeStopped(id, kind: kind, scope: scope, attempt: token)
+                }
                 do {
                     try await preparePeer()
                     try Task.checkCancellation()
@@ -82,22 +97,31 @@ extension RelayADBTunnel: SharedADBBootstrapBridge {}
                     try Task.checkCancellation()
                     guard self.attempts[kind] == token, isCurrent() else { throw ProductError.changedDevice }
                     let lease = Lease(resource: resource, endpointLease: self.acquire(endpoint))
-                    self.currentIDs[kind] = lease.id; self.leases[lease.id] = lease
+                    self.currentIDs[kind] = lease.id
+                    self.leases[lease.id] = lease
                     try await self.connect(lease.endpointLease)
                     let alive = await lease.isAlive
                     try Task.checkCancellation()
-                    guard alive, self.scopes[kind] == scope, self.attempts[kind] == token, self.owns(lease), isCurrent() else { throw MobileDataError.notConnected }
+                    guard alive, self.scopes[kind] == scope, self.attempts[kind] == token, self.owns(lease), isCurrent()
+                    else { throw MobileDataError.notConnected }
                     self.failures[kind] = nil
                     await ProductDiagnostics.shared.record("screen.bootstrapReady")
                     try Task.checkCancellation()
-                    guard self.scopes[kind] == scope, self.attempts[kind] == token, self.owns(lease), isCurrent() else { throw ProductError.changedDevice }
+                    guard self.scopes[kind] == scope, self.attempts[kind] == token, self.owns(lease), isCurrent() else {
+                        throw ProductError.changedDevice
+                    }
                     self.readyIDs.insert(lease.id)
                     return lease
                 } catch {
                     self.recordFailure(kind: kind, scope: scope, attempt: token)
                     let peerError = await resource.lifecycle.terminalError
                     await resource.lifecycle.stop(reason: "screen closed", notifyPeer: false)
-                    if self.attempts[kind] == token { self.attempts[kind] = nil; self.bootstraps[kind] = nil; self.currentIDs[kind] = nil; self.scopes[kind] = nil }
+                    if self.attempts[kind] == token {
+                        self.attempts[kind] = nil
+                        self.bootstraps[kind] = nil
+                        self.currentIDs[kind] = nil
+                        self.scopes[kind] = nil
+                    }
                     throw peerError ?? error
                 }
             }
@@ -106,13 +130,20 @@ extension RelayADBTunnel: SharedADBBootstrapBridge {}
         let lease = try await bootstraps[kind]!.value
         let alive = await lease.isAlive
         try Task.checkCancellation()
-        guard alive, self.scopes[kind] == scope, attempts[kind] == token, owns(lease), isCurrent() else { throw ProductError.changedDevice }
+        guard alive, self.scopes[kind] == scope, attempts[kind] == token, owns(lease), isCurrent() else {
+            throw ProductError.changedDevice
+        }
         return lease
     }
 
     func retire() -> Retirement {
         let pending = bootstraps.values
-        attempts = [:]; bootstraps = [:]; currentIDs = [:]; readyIDs = []; scopes = [:]; failures = [:]
+        attempts = [:]
+        bootstraps = [:]
+        currentIDs = [:]
+        readyIDs = []
+        scopes = [:]
+        failures = [:]
         pending.forEach { $0.cancel() }
         let retirement = Retirement(id: UUID())
         if !leases.isEmpty {
@@ -141,8 +172,10 @@ extension RelayADBTunnel: SharedADBBootstrapBridge {}
         if readyIDs.remove(id) == nil { recordFailure(kind: kind, scope: scope, attempt: attempt) }
         let lease = leases.removeValue(forKey: id)
         if let lease { revoke(lease.endpointLease) }
-        attempts[kind] = nil; bootstraps.removeValue(forKey: kind)?.cancel()
-        currentIDs[kind] = nil; scopes[kind] = nil
+        attempts[kind] = nil
+        bootstraps.removeValue(forKey: kind)?.cancel()
+        currentIDs[kind] = nil
+        scopes[kind] = nil
         await stopped?(id)
         if let lease { await disconnect(lease.endpointLease) }
     }

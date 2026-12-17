@@ -49,7 +49,6 @@ internal object ProductGlyphs {
         canvas.restore()
     }
 
-
     private class Builder {
         val path = Path()
         fun rect(x: Float, y: Float, w: Float, h: Float, r: Float) { path.addRoundRect(RectF(x, y, x + w, y + h), r, r, Path.Direction.CW) }

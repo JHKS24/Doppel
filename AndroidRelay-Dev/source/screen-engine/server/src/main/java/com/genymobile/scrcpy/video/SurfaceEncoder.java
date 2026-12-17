@@ -111,8 +111,6 @@ public class SurfaceEncoder implements AsyncProcessor {
 
             int appliedGatewaySize = maxSize;
             do {
-                // The previous iteration stopped capture and reset the codec
-                // before waiting. All session sockets remain open.
                 int resetReasons = captureControl.awaitCapture();
                 if ((resetReasons & CaptureControl.RESET_REASON_TERMINATED) != 0) {
                     break;
@@ -151,8 +149,6 @@ public class SurfaceEncoder implements AsyncProcessor {
                     mediaCodec.start();
                     mediaCodecStarted = true;
                     if (!GatewayBitrate.attach(mediaCodec, configuredBitrate)) {
-                        // Only the dynamic bitrate update failed. Configure the
-                        // accepted target on the next pass, keeping this size.
                         captureControl.reset(CaptureControl.RESET_REASON_CLIENT_RESET);
                         alive = true;
                         continue;
@@ -163,7 +159,6 @@ public class SurfaceEncoder implements AsyncProcessor {
                         try {
                             mediaCodec.signalEndOfInputStream();
                         } catch (IllegalStateException e) {
-                            // Already stopping/resetting.
                         }
                     });
 

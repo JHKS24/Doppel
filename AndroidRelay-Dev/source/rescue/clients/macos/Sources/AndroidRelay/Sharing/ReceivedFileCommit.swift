@@ -1,17 +1,22 @@
 import AndroidRelayCore
-import Foundation
 import Darwin
+import Foundation
 
 final class ReceivedDestinationProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var successes: [String: (stamp: [Int64], at: TimeInterval)] = [:]
-    func check(_ directory: URL, now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-               probe: () throws -> Void) throws {
+    func check(
+        _ directory: URL, now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        probe: () throws -> Void
+    ) throws {
         try lock.withLock {
             let path = directory.standardizedFileURL.path
             let before = try stamp(path)
             if let previous = successes[path], previous.stamp == before,
-               now >= previous.at, now - previous.at < 30 { return }
+                now >= previous.at, now - previous.at < 30
+            {
+                return
+            }
             successes[path] = nil
             try probe()
             if successes.count >= 32 { successes.removeAll() }
@@ -19,12 +24,16 @@ final class ReceivedDestinationProbe: @unchecked Sendable {
         }
     }
     private func stamp(_ path: String) throws -> [Int64] {
-        var info = stat(), volume = statfs()
+        var info = stat()
+        var volume = statfs()
         guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
-              statfs(path, &volume) == 0 else { throw POSIXError(.EIO) }
-        return [Int64(info.st_dev), Int64(bitPattern: info.st_ino), Int64(info.st_mode),
+            statfs(path, &volume) == 0
+        else { throw POSIXError(.EIO) }
+        return [
+            Int64(info.st_dev), Int64(bitPattern: info.st_ino), Int64(info.st_mode),
             Int64(info.st_uid), Int64(info.st_gid), Int64(info.st_flags), Int64(volume.f_flags),
-            Int64(info.st_ctimespec.tv_sec), Int64(info.st_ctimespec.tv_nsec)]
+            Int64(info.st_ctimespec.tv_sec), Int64(info.st_ctimespec.tv_nsec),
+        ]
     }
 }
 
@@ -45,9 +54,10 @@ enum ReceivedFileCommit {
         let target = directory.appendingPathComponent(intent.name)
         var info = stat()
         guard lstat(target.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
-              info.st_dev == intent.device, info.st_ino == intent.inode,
-              info.st_size == intent.size, Int64(info.st_birthtimespec.tv_sec) == intent.birthSeconds,
-              Int64(info.st_birthtimespec.tv_nsec) == intent.birthNanoseconds else { return nil }
+            info.st_dev == intent.device, info.st_ino == intent.inode,
+            info.st_size == intent.size, Int64(info.st_birthtimespec.tv_sec) == intent.birthSeconds,
+            Int64(info.st_birthtimespec.tv_nsec) == intent.birthNanoseconds
+        else { return nil }
         return target
     }
     private static let destinationProbe = ReceivedDestinationProbe()
@@ -57,9 +67,15 @@ enum ReceivedFileCommit {
     private static func durableProbe(directory: URL) throws {
         let source = directory.appendingPathComponent(".relay-probe-\(UUID().uuidString)")
         let target = directory.appendingPathComponent(".relay-probe-\(UUID().uuidString)")
-        guard FileManager.default.createFile(atPath: source.path, contents: Data(),
-                                            attributes: [.posixPermissions: 0o600]) else { throw CocoaError(.fileWriteUnknown) }
-        defer { try? FileManager.default.removeItem(at: source); try? FileManager.default.removeItem(at: target) }
+        guard
+            FileManager.default.createFile(
+                atPath: source.path, contents: Data(),
+                attributes: [.posixPermissions: 0o600])
+        else { throw CocoaError(.fileWriteUnknown) }
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: target)
+        }
         try quarantine(source)
         try publishInode(source, target)
         try syncDirectory(directory)
@@ -67,7 +83,8 @@ enum ReceivedFileCommit {
 
     private static func syncDirectory(_ directory: URL) throws {
         let fd = open(directory.path, O_RDONLY)
-        guard fd >= 0 else { throw POSIXError(.EIO) }; defer { close(fd) }
+        guard fd >= 0 else { throw POSIXError(.EIO) }
+        defer { close(fd) }
         guard fsync(fd) == 0 else { throw POSIXError(.EIO) }
     }
 
@@ -75,7 +92,8 @@ enum ReceivedFileCommit {
         let fd = open(file.path, O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { throw POSIXError(.EIO) }
         defer { close(fd) }
-        let value = Data(String(format: "0081;%08llx;%@;", UInt64(Date().timeIntervalSince1970), RelayIdentity.current.name).utf8)
+        let value = Data(
+            String(format: "0081;%08llx;%@;", UInt64(Date().timeIntervalSince1970), RelayIdentity.current.name).utf8)
         let result = value.withUnsafeBytes { fsetxattr(fd, "com.apple.quarantine", $0.baseAddress, $0.count, 0, 0) }
         guard result == 0, fsync(fd) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
@@ -96,7 +114,9 @@ enum ReceivedFileCommit {
 
     static func publish(staged: URL, directory: URL, name: String) throws -> URL {
         try SharingContract.validateName(name)
-        let journaled = staged.lastPathComponent == "body.part" && staged.deletingLastPathComponent().lastPathComponent.hasPrefix(".android-relay-")
+        let journaled =
+            staged.lastPathComponent == "body.part"
+            && staged.deletingLastPathComponent().lastPathComponent.hasPrefix(".android-relay-")
         if journaled, let recovered = try recover(staged: staged, directory: directory) { return recovered }
         try quarantine(staged)
         var info = stat()
@@ -110,16 +130,19 @@ enum ReceivedFileCommit {
             let proposed = suffix == 0 ? name : "\(stem) (\(suffix))" + (ext.isEmpty ? "" : ".\(ext)")
             let target = directory.appendingPathComponent(proposed)
             if journaled {
-                let intent = Intent(name: proposed, device: info.st_dev, inode: info.st_ino, size: info.st_size,
-                    birthSeconds: Int64(info.st_birthtimespec.tv_sec), birthNanoseconds: Int64(info.st_birthtimespec.tv_nsec))
-                try FileTransferJournal.atomic(JSONEncoder().encode(intent), to: staged.deletingLastPathComponent().appendingPathComponent("publication.json"))
+                let intent = Intent(
+                    name: proposed, device: info.st_dev, inode: info.st_ino, size: info.st_size,
+                    birthSeconds: Int64(info.st_birthtimespec.tv_sec),
+                    birthNanoseconds: Int64(info.st_birthtimespec.tv_nsec))
+                try FileTransferJournal.atomic(
+                    JSONEncoder().encode(intent),
+                    to: staged.deletingLastPathComponent().appendingPathComponent("publication.json"))
             }
             do {
                 try publishInode(staged, target)
                 try syncDirectory(directory)
                 return target
-            }
-            catch let error as POSIXError where error.code == .EEXIST { suffix += 1 }
+            } catch let error as POSIXError where error.code == .EEXIST { suffix += 1 }
         }
     }
 }

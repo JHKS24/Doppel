@@ -218,7 +218,7 @@ internal class NativeLANSocketListener(private val factory: NativeLANEndpointFac
                         if (!stopped.get()) try { checkNotNull(endpoint).accept(frame) }
                         catch (error: Exception) { close(NativeLANFailure.C2_ENDPOINT_ERROR); throw error }
                     }
-                } catch (_: Exception) { close(NativeLANFailure.SOCKET_IO)  }
+                } catch (_: Exception) { close(NativeLANFailure.SOCKET_IO) }
                 finally { close(NativeLANFailure.PEER_EOF) }
             }, "native-lan-read").apply { isDaemon = true; start() }
         }

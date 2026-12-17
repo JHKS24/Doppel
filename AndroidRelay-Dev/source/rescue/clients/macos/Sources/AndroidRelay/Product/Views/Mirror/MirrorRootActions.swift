@@ -41,12 +41,14 @@ extension ProductRoot {
         screenAttempt = Task { [weak self] in
             guard let self else { return }
             guard !Task.isCancelled, screenGeneration == generation,
-                  screenAttemptID == attempt, mirror.requestID == request,
-                  mirror.wantsScreen, pairings.main?.deviceID == deviceID else { return }
+                screenAttemptID == attempt, mirror.requestID == request,
+                mirror.wantsScreen, pairings.main?.deviceID == deviceID
+            else { return }
             await mobileData.closeScreen()
             guard !Task.isCancelled, screenGeneration == generation,
-                  screenAttemptID == attempt, mirror.requestID == request,
-                  mirror.wantsScreen, pairings.main?.deviceID == deviceID else {
+                screenAttemptID == attempt, mirror.requestID == request,
+                mirror.wantsScreen, pairings.main?.deviceID == deviceID
+            else {
                 if screenAttemptID == attempt { screenAttempt = nil }
                 return
             }

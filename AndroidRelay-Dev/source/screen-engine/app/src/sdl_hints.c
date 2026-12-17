@@ -5,8 +5,6 @@
 void
 sc_sdl_set_hints(const char *render_driver, bool disable_screensaver) {
 #ifdef __APPLE__
-    // Our pinned SDL Cocoa backend preserves the location on each native
-    // absolute-input event, including remote clicks/drags with a stale cursor.
     if (!SDL_SetHint("SDL_ANDROID_RELAY_EVENT_COORDINATES", "1")) {
         LOGW("Could not enable window-local input coordinates");
     }

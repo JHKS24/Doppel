@@ -21,6 +21,7 @@ public enum RelayConfigurationError: LocalizedError, Sendable {
 public struct RelayConnectionConfiguration: Codable, Equatable, Sendable {
     public static let localOnlyServerURL = URL(string: "wss://local-only.invalid")!
     public let serverURL: URL
+    public let fallbackServerURL: URL?
     public let localOnly: Bool
     public let channelID: String
     public let authorizationToken: String
@@ -33,9 +34,17 @@ public struct RelayConnectionConfiguration: Codable, Equatable, Sendable {
         authorizationToken: String,
         encryptionKey: String,
         screenADBPort: UInt16 = 5_555,
-        localOnly: Bool = false
+        localOnly: Bool = false,
+        fallbackServerURL: URL? = nil
     ) throws {
         guard Self.isValidServerURL(serverURL) else { throw RelayConfigurationError.invalidServerURL }
+        if let fallbackServerURL {
+            guard !localOnly, Self.isValidServerURL(fallbackServerURL),
+                fallbackServerURL.host?.lowercased() != Self.localOnlyServerURL.host
+            else {
+                throw RelayConfigurationError.invalidServerURL
+            }
+        }
         if localOnly {
             guard serverURL == Self.localOnlyServerURL else { throw RelayConfigurationError.invalidServerURL }
         } else {
@@ -52,6 +61,7 @@ public struct RelayConnectionConfiguration: Codable, Equatable, Sendable {
         }
         guard screenADBPort > 0 else { throw RelayConfigurationError.invalidScreenPort }
         self.serverURL = serverURL
+        self.fallbackServerURL = fallbackServerURL
         self.localOnly = localOnly
         self.channelID = channelID
         self.authorizationToken = authorizationToken
@@ -64,7 +74,7 @@ public struct RelayConnectionConfiguration: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case serverURL, channelID, authorizationToken, encryptionKey, screenADBPort, localOnly
+        case serverURL, channelID, authorizationToken, encryptionKey, screenADBPort, localOnly, fallbackServerURL
     }
 
     public init(from decoder: Decoder) throws {
@@ -75,13 +85,15 @@ public struct RelayConnectionConfiguration: Codable, Equatable, Sendable {
             authorizationToken: values.decode(String.self, forKey: .authorizationToken),
             encryptionKey: values.decode(String.self, forKey: .encryptionKey),
             screenADBPort: values.decodeIfPresent(UInt16.self, forKey: .screenADBPort) ?? 5_555,
-            localOnly: values.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
+            localOnly: values.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false,
+            fallbackServerURL: values.decodeIfPresent(URL.self, forKey: .fallbackServerURL)
         )
     }
 
     private static func isValidServerURL(_ value: URL) -> Bool {
         guard value.user == nil, value.password == nil, value.query == nil, value.fragment == nil,
-              let scheme = value.scheme?.lowercased(), let host = value.host?.lowercased() else { return false }
+            let scheme = value.scheme?.lowercased(), let host = value.host?.lowercased()
+        else { return false }
         if scheme == "wss" { return true }
         return scheme == "ws" && ["127.0.0.1", "localhost", "::1"].contains(host)
     }

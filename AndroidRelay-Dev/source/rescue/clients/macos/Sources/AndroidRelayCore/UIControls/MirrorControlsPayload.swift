@@ -23,15 +23,22 @@ public struct MirrorControlsPresentation: Codable, Equatable, Sendable {
     public var commands: [String: String]
     public var mouse: [String: Mouse]
 
-    public init(layout: MirrorToolbarLayout = .standard, snapshot: RelayControlSnapshot = .unsupported(),
-                mapping: MouseButtonMapping = .standard) {
+    public init(
+        layout: MirrorToolbarLayout = .standard, snapshot: RelayControlSnapshot = .unsupported(),
+        mapping: MouseButtonMapping = .standard
+    ) {
         toolbar = layout.wire
-        commands = Dictionary(uniqueKeysWithValues: RelayControlCommand.allCases.map {
-            ($0.rawValue, snapshot.state(of: $0).isPending ? "pending" : snapshot.state(of: $0).availability.wireName)
-        })
-        mouse = Dictionary(uniqueKeysWithValues: MouseSideRole.allCases.map {
-            let binding = mapping.binding(for: $0)
-            return ($0.rawValue, Mouse(button: binding.buttonNumber, action: binding.action.rawValue))
-        })
+        commands = Dictionary(
+            uniqueKeysWithValues: RelayControlCommand.allCases.map {
+                (
+                    $0.rawValue,
+                    snapshot.state(of: $0).isPending ? "pending" : snapshot.state(of: $0).availability.wireName
+                )
+            })
+        mouse = Dictionary(
+            uniqueKeysWithValues: MouseSideRole.allCases.map {
+                let binding = mapping.binding(for: $0)
+                return ($0.rawValue, Mouse(button: binding.buttonNumber, action: binding.action.rawValue))
+            })
     }
 }

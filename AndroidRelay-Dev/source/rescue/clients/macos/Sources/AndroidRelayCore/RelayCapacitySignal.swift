@@ -31,28 +31,57 @@ public final class RelayCapacitySignal: @unchecked Sendable {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
-                if Task.isCancelled { lock.unlock(); continuation.resume(throwing: CancellationError()) }
-                else if closed { lock.unlock(); continuation.resume(throwing: RelayWebSocketError.peerUnavailable) }
-                else if revisions[lane, default: 0] != revision { lock.unlock(); continuation.resume() }
-                else if V2MonotonicClock.now() - started >= budget { lock.unlock(); continuation.resume(throwing: CommandRunnerError.timeout) }
-                else { waiters[id] = (lane, continuation); lock.unlock() }
+                if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                } else if closed {
+                    lock.unlock()
+                    continuation.resume(throwing: RelayWebSocketError.peerUnavailable)
+                } else if revisions[lane, default: 0] != revision {
+                    lock.unlock()
+                    continuation.resume()
+                } else if V2MonotonicClock.now() - started >= budget {
+                    lock.unlock()
+                    continuation.resume(throwing: CommandRunnerError.timeout)
+                } else {
+                    waiters[id] = (lane, continuation)
+                    lock.unlock()
+                }
             }
-        } onCancel: { self.fail(id, error: CancellationError()) }
+        } onCancel: {
+            self.fail(id, error: CancellationError())
+        }
     }
     func waitForChange(lane: Int32, after revision: UInt64) async throws {
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
-                if Task.isCancelled { lock.unlock(); continuation.resume(throwing: CancellationError()) }
-                else if closed { lock.unlock(); continuation.resume(throwing: RelayWebSocketError.peerUnavailable) }
-                else if revisions[lane, default: 0] != revision { lock.unlock(); continuation.resume() }
-                else { waiters[id] = (lane, continuation); lock.unlock() }
+                if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                } else if closed {
+                    lock.unlock()
+                    continuation.resume(throwing: RelayWebSocketError.peerUnavailable)
+                } else if revisions[lane, default: 0] != revision {
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    waiters[id] = (lane, continuation)
+                    lock.unlock()
+                }
             }
-        } onCancel: { self.fail(id, error: CancellationError()) }
+        } onCancel: {
+            self.fail(id, error: CancellationError())
+        }
     }
     public func close() {
-        let pending = lock.withLock { closed = true; let old = waiters; waiters.removeAll(); return old }
+        let pending = lock.withLock {
+            closed = true
+            let old = waiters
+            waiters.removeAll()
+            return old
+        }
         pending.values.forEach { $0.1.resume(throwing: RelayWebSocketError.peerUnavailable) }
     }
 }
@@ -65,27 +94,40 @@ public actor RelaySendTurns {
     public func acquire(_ lane: Int32) async throws {
         try Task.checkCancellation()
         if let failure { throw failure }
-        if !active { active = true; return }
+        if !active {
+            active = true
+            return
+        }
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                if Task.isCancelled { continuation.resume(throwing: CancellationError()) }
-                else { waiters[lane, default: []].append((id, continuation)) }
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    waiters[lane, default: []].append((id, continuation))
+                }
             }
-        } onCancel: { Task { await self.cancel(lane, id: id, error: CancellationError()) } }
+        } onCancel: {
+            Task { await self.cancel(lane, id: id, error: CancellationError()) }
+        }
     }
     private func cancel(_ lane: Int32, id: UUID, error: Error) {
         guard let index = waiters[lane]?.firstIndex(where: { $0.0 == id }) else { return }
         waiters[lane]?.remove(at: index).1.resume(throwing: error)
+        if waiters[lane]?.isEmpty == true { waiters[lane] = nil }
     }
     public func release(_ lane: Int32) {
-        if let next = waiters.keys.sorted().first(where: { waiters[$0]?.isEmpty == false }) {
+        if let next = waiters.keys.min() {
             waiters[next]?.removeFirst().1.resume()
-        } else { active = false }
+            if waiters[next]?.isEmpty == true { waiters[next] = nil }
+        } else {
+            active = false
+        }
     }
     func close(_ error: Error) {
         failure = error
-        let old = waiters; waiters.removeAll()
+        let old = waiters
+        waiters.removeAll()
         old.values.flatMap { $0 }.forEach { $0.1.resume(throwing: error) }
     }
 }
@@ -104,7 +146,8 @@ enum RelayTrafficLane: Int32, CaseIterable, Sendable {
 
     static func frame(_ bytes: Data) -> Self {
         guard bytes.count >= 8, bytes.starts(with: [65, 82, 86, 50]),
-              let kind = V2RecordKind(rawValue: bytes[bytes.startIndex + 7]) else { return .inputControl }
+            let kind = V2RecordKind(rawValue: bytes[bytes.startIndex + 7])
+        else { return .inputControl }
         return Self(kind)
     }
 }
@@ -113,17 +156,20 @@ final class RelayLaneWorkers: @unchecked Sendable {
     private let lock = NSLock()
     private let capacity = RelayCapacitySignal()
     private let maximumCount: Int, maximumBytes: Int
-    private var queues: [RelayTrafficLane: [(Int, @Sendable () async -> Void)]] = [:]
+    private var queues: [RelayTrafficLane: RelayFIFO<(Int, @Sendable () async -> Void)>] = [:]
     private var bytes: [RelayTrafficLane: Int] = [:]
     private var workers: [RelayTrafficLane: Task<Void, Never>] = [:]
     private var closed = false
     init(maximumCount: Int = 64, maximumBytes: Int = 2 * 1024 * 1024) {
         precondition(maximumCount > 0 && maximumBytes > 0)
-        self.maximumCount = maximumCount; self.maximumBytes = maximumBytes
+        self.maximumCount = maximumCount
+        self.maximumBytes = maximumBytes
     }
     func queuedCount(_ lane: RelayTrafficLane) -> Int { lock.withLock { queues[lane]?.count ?? 0 } }
-    func enqueue(_ lane: RelayTrafficLane, bytes size: Int = 1024,
-                 _ operation: @escaping @Sendable () async -> Void) async throws {
+    func enqueue(
+        _ lane: RelayTrafficLane, bytes size: Int = 1024,
+        _ operation: @escaping @Sendable () async -> Void
+    ) async throws {
         guard size >= 0, size <= maximumBytes else { throw V2Error.size }
         while true {
             try Task.checkCancellation()
@@ -131,8 +177,10 @@ final class RelayLaneWorkers: @unchecked Sendable {
             let accepted = try lock.withLock {
                 if closed { throw RelayWebSocketError.notConnected }
                 guard (queues[lane]?.count ?? 0) < maximumCount,
-                      bytes[lane, default: 0] <= maximumBytes - size else { return false }
-                queues[lane, default: []].append((size, operation)); bytes[lane, default: 0] += size
+                    bytes[lane, default: 0] <= maximumBytes - size
+                else { return false }
+                queues[lane, default: .init()].append((size, operation))
+                bytes[lane, default: 0] += size
                 if workers[lane] == nil {
                     workers[lane] = Task { [weak self] in
                         while !Task.isCancelled, let operation = self?.take(lane) { await operation() }
@@ -146,8 +194,12 @@ final class RelayLaneWorkers: @unchecked Sendable {
     }
     private func take(_ lane: RelayTrafficLane) -> (@Sendable () async -> Void)? {
         let next = lock.withLock { () -> (@Sendable () async -> Void)? in
-            guard !closed, queues[lane]?.isEmpty == false else { workers[lane] = nil; return nil }
-            let next = queues[lane]!.removeFirst(); bytes[lane, default: 0] -= next.0
+            guard !closed, queues[lane]?.isEmpty == false else {
+                workers[lane] = nil
+                return nil
+            }
+            let next = queues[lane]!.removeFirst()
+            bytes[lane, default: 0] -= next.0
             return next.1
         }
         capacity.signal(lane.rawValue)
@@ -155,8 +207,12 @@ final class RelayLaneWorkers: @unchecked Sendable {
     }
     func close() {
         let old = lock.withLock {
-            closed = true; queues.removeAll(); bytes.removeAll()
-            let old = workers; workers.removeAll(); return old
+            closed = true
+            queues.removeAll()
+            bytes.removeAll()
+            let old = workers
+            workers.removeAll()
+            return old
         }
         capacity.close()
         old.values.forEach { $0.cancel() }
@@ -165,8 +221,10 @@ final class RelayLaneWorkers: @unchecked Sendable {
 
 final class RelayPriorityWriter: Sendable {
     private let turns = RelaySendTurns()
-    func write<T: Sendable>(_ lane: RelayTrafficLane,
-                           _ operation: @Sendable () async throws -> T) async throws -> T {
+    func write<T: Sendable>(
+        _ lane: RelayTrafficLane,
+        _ operation: @Sendable () async throws -> T
+    ) async throws -> T {
         try await turns.acquire(lane.rawValue)
         do {
             try Task.checkCancellation()
@@ -183,7 +241,7 @@ final class RelayPriorityWriter: Sendable {
 
 final class RelayDeliveryQueue<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var queues: [RelayTrafficLane: [Value]] = [:]
+    private var queues: [RelayTrafficLane: RelayFIFO<Value>] = [:]
     private var waiters: [(UUID, CheckedContinuation<Value, Error>)] = []
     private var failure: Error?
     var isFinished: Bool { lock.withLock { failure != nil } }
@@ -191,7 +249,8 @@ final class RelayDeliveryQueue<Value: Sendable>: @unchecked Sendable {
         let waiter = lock.withLock { () -> CheckedContinuation<Value, Error>? in
             guard failure == nil else { return nil }
             if !waiters.isEmpty { return waiters.removeFirst().1 }
-            queues[lane, default: []].append(value); return nil
+            queues[lane, default: .init()].append(value)
+            return nil
         }
         waiter?.resume(returning: value)
     }
@@ -200,13 +259,25 @@ final class RelayDeliveryQueue<Value: Sendable>: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 lock.lock()
-                if Task.isCancelled { lock.unlock(); continuation.resume(throwing: CancellationError()) }
-                else if let lane = RelayTrafficLane.allCases.first(where: { queues[$0]?.isEmpty == false }),
-                        let value = queues[lane]?.removeFirst() { lock.unlock(); continuation.resume(returning: value) }
-                else if let failure { lock.unlock(); continuation.resume(throwing: failure) }
-                else { waiters.append((id, continuation)); lock.unlock() }
+                if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                } else if let lane = RelayTrafficLane.allCases.first(where: { queues[$0]?.isEmpty == false }),
+                    let value = queues[lane]?.removeFirst()
+                {
+                    lock.unlock()
+                    continuation.resume(returning: value)
+                } else if let failure {
+                    lock.unlock()
+                    continuation.resume(throwing: failure)
+                } else {
+                    waiters.append((id, continuation))
+                    lock.unlock()
+                }
             }
-        } onCancel: { self.cancel(id) }
+        } onCancel: {
+            self.cancel(id)
+        }
     }
     private func cancel(_ id: UUID) {
         let waiter = lock.withLock { () -> CheckedContinuation<Value, Error>? in
@@ -218,7 +289,9 @@ final class RelayDeliveryQueue<Value: Sendable>: @unchecked Sendable {
     func finish(_ error: Error) {
         let old = lock.withLock {
             if failure == nil { failure = error }
-            let old = waiters; waiters.removeAll(); return old
+            let old = waiters
+            waiters.removeAll()
+            return old
         }
         old.forEach { $0.1.resume(throwing: error) }
     }

@@ -12,8 +12,13 @@ public struct RelayControlSession: Sendable {
     private var keepaliveSentAt: TimeInterval?
     private var lastSent: TimeInterval
     private var started: TimeInterval
-    public init(now: TimeInterval = V2MonotonicClock.now()) { lastSent = now; started = now }
-    public mutating func receive(_ data: Data, now: TimeInterval = V2MonotonicClock.now()) throws -> (response: Data?, presenceChanged: Bool) {
+    public init(now: TimeInterval = V2MonotonicClock.now()) {
+        lastSent = now
+        started = now
+    }
+    public mutating func receive(_ data: Data, now: TimeInterval = V2MonotonicClock.now()) throws -> (
+        response: Data?, presenceChanged: Bool
+    ) {
         let result = try receiveControl(data)
         lastReceivedAt = now
         return result
@@ -26,7 +31,8 @@ public struct RelayControlSession: Sendable {
             let hello = try V2JSON.decode(V2RelayHello.self, from: data)
             guard !ready else { throw V2Error.invalid }
             if !offered {
-                offered = true; heartbeatSeconds = hello.heartbeatSeconds
+                offered = true
+                heartbeatSeconds = hello.heartbeatSeconds
                 presenceSequence = Int64(hello.presenceSequence)!
                 peerPresent = hello.peer == .present
                 return (try V2JSON.encode(V2RelayPolicy(heartbeatSeconds: heartbeatSeconds)), true)
@@ -44,7 +50,8 @@ public struct RelayControlSession: Sendable {
             guard presence.role == .phone else { throw V2Error.invalid }
             let sequence = Int64(presence.sequence)!
             guard sequence > presenceSequence else { return (nil, false) }
-            presenceSequence = sequence; peerPresent = presence.state == .present
+            presenceSequence = sequence
+            peerPresent = presence.state == .present
             return (nil, true)
         case "relayKeepaliveAck":
             let ack = try V2JSON.decode(V2RelayKeepaliveAck.self, from: data)
@@ -67,7 +74,10 @@ public struct RelayControlSession: Sendable {
     }
     public mutating func probe(now: TimeInterval = V2MonotonicClock.now()) throws -> Data? {
         guard ready, awaitingKeepalive == nil else { return nil }
-        keepaliveSequence += 1; awaitingKeepalive = String(keepaliveSequence); lastSent = now; keepaliveSentAt = now
+        keepaliveSequence += 1
+        awaitingKeepalive = String(keepaliveSequence)
+        lastSent = now
+        keepaliveSentAt = now
         return try V2JSON.encode(V2RelayKeepalive(sequence: String(keepaliveSequence)))
     }
 }

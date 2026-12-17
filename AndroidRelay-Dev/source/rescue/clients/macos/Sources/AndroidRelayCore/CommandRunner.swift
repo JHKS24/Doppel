@@ -1,9 +1,9 @@
 import Foundation
 
 #if canImport(Darwin)
-import Darwin
+    import Darwin
 #else
-import Glibc
+    import Glibc
 #endif
 
 public struct CommandResult: Equatable, Sendable {
@@ -60,16 +60,16 @@ public protocol CommandRunning: Sendable {
     ) async throws -> CommandResult
 }
 
-public extension CommandRunning {
-    func provision(executableURL: URL, arguments: [String], standardInput: Data) async throws -> CommandResult {
+extension CommandRunning {
+    public func provision(executableURL: URL, arguments: [String], standardInput: Data) async throws -> CommandResult {
         throw ConnectionEngineError.insecureProvisioning
     }
-    var adbServiceDiscovery: (any ADBServiceDiscovering)? { nil }
-    var localProductTransport: (any LocalProductRequestTransport)? { nil }
-    func run(executableURL: URL, arguments: [String], standardInput: Data) async throws -> CommandResult {
+    public var adbServiceDiscovery: (any ADBServiceDiscovering)? { nil }
+    public var localProductTransport: (any LocalProductRequestTransport)? { nil }
+    public func run(executableURL: URL, arguments: [String], standardInput: Data) async throws -> CommandResult {
         throw ConnectionEngineError.phoneUpdateRequired
     }
-    func run(
+    public func run(
         executableURL: URL,
         arguments: [String],
         standardOutputURL: URL
@@ -119,13 +119,19 @@ public struct LiveCommandRunner: CommandRunning {
         return try await runProcess(executableURL, arguments, destination: nil, deadline: timeout, input: standardInput)
     }
 
-    private func runProcess(_ url: URL, _ arguments: [String], destination: URL?, deadline: TimeInterval, input: Data? = nil) async throws -> CommandResult {
+    private func runProcess(
+        _ url: URL, _ arguments: [String], destination: URL?, deadline: TimeInterval, input: Data? = nil
+    ) async throws -> CommandResult {
         let run = AsyncCommandRun(limit: outputLimit, environment: environment)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                run.start(url: url, arguments: arguments, destination: destination, input: input, timeout: deadline, continuation: continuation)
+                run.start(
+                    url: url, arguments: arguments, destination: destination, input: input, timeout: deadline,
+                    continuation: continuation)
             }
-        } onCancel: { run.cancel() }
+        } onCancel: {
+            run.cancel()
+        }
     }
 
     private static func clamped(_ value: TimeInterval, fallback: TimeInterval, maximum: TimeInterval) -> TimeInterval {
@@ -152,20 +158,30 @@ private final class AsyncCommandRun: @unchecked Sendable {
     private var failure: Error?
     private var timer: DispatchWorkItem?
     private var preparation: Task<Void, Never>?
-    init(limit: Int, environment: [String: String]?) { self.limit = limit; self.environment = environment }
+    init(limit: Int, environment: [String: String]?) {
+        self.limit = limit
+        self.environment = environment
+    }
 
-    func start(url: URL, arguments: [String], destination: URL?, input: Data?, timeout: TimeInterval,
-               continuation: CheckedContinuation<CommandResult, Error>) {
+    func start(
+        url: URL, arguments: [String], destination: URL?, input: Data?, timeout: TimeInterval,
+        continuation: CheckedContinuation<CommandResult, Error>
+    ) {
         queue.async {
             self.continuation = continuation
-            guard !self.cancelled else { self.finish(throwing: CancellationError()); return }
+            guard !self.cancelled else {
+                self.finish(throwing: CancellationError())
+                return
+            }
             let timer = DispatchWorkItem { [weak self] in self?.abort(CommandRunnerError.timeout) }
             self.timer = timer
             self.queue.asyncAfter(deadline: .now() + timeout, execute: timer)
             self.preparation = Task {
                 let prepared: Result<Void, Error>
-                do { try await ADBServerStartupGate.prepare(executableURL: url); prepared = .success(()) }
-                catch { prepared = .failure(error) }
+                do {
+                    try await ADBServerStartupGate.prepare(executableURL: url)
+                    prepared = .success(())
+                } catch { prepared = .failure(error) }
                 self.queue.async {
                     guard self.continuation != nil, !self.cancelled else { return }
                     do {
@@ -176,7 +192,9 @@ private final class AsyncCommandRun: @unchecked Sendable {
                         self.inputWriter = inputPipe?.fileHandleForWriting
                         self.process.standardInput = inputPipe as Any? ?? FileHandle.nullDevice
                         #if canImport(Darwin)
-                        if let inputPipe { _ = fcntl(inputPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) }
+                            if let inputPipe {
+                                _ = fcntl(inputPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+                            }
                         #endif
                         defer {
                             try? inputPipe?.fileHandleForReading.close()
@@ -184,11 +202,18 @@ private final class AsyncCommandRun: @unchecked Sendable {
                         }
                         if let destination {
                             if !FileManager.default.fileExists(atPath: destination.path) {
-                                guard FileManager.default.createFile(atPath: destination.path, contents: nil,
-                                    attributes: [.posixPermissions: 0o600]) else { throw CocoaError(.fileWriteUnknown) }
+                                guard
+                                    FileManager.default.createFile(
+                                        atPath: destination.path, contents: nil,
+                                        attributes: [.posixPermissions: 0o600])
+                                else { throw CocoaError(.fileWriteUnknown) }
                             }
-                            let attributes = try destination.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
-                            guard attributes.isSymbolicLink != true, attributes.isRegularFile == true else { throw CocoaError(.fileWriteInvalidFileName) }
+                            let attributes = try destination.resourceValues(forKeys: [
+                                .isSymbolicLinkKey, .isRegularFileKey,
+                            ])
+                            guard attributes.isSymbolicLink != true, attributes.isRegularFile == true else {
+                                throw CocoaError(.fileWriteInvalidFileName)
+                            }
                             let handle = try FileHandle(forWritingTo: destination)
                             try handle.truncate(atOffset: 0)
                             self.destination = handle
@@ -199,15 +224,21 @@ private final class AsyncCommandRun: @unchecked Sendable {
                         self.process.standardError = self.pipe(isError: true)
                         self.process.terminationHandler = { [weak self] _ in
                             guard let self else { return }
-                            self.queue.async { self.exited = true; self.completeIfDrained() }
+                            self.queue.async {
+                                self.exited = true
+                                self.completeIfDrained()
+                            }
                         }
                         if let environment = self.environment {
                             self.process.environment = environment
                         } else if url.lastPathComponent == "adb" {
-                            self.process.environment = RelayIdentity.current.adbEnvironment(ProcessInfo.processInfo.environment)
+                            self.process.environment = RelayIdentity.current.adbEnvironment(
+                                ProcessInfo.processInfo.environment)
                         }
                         try self.process.run()
-                        if url.lastPathComponent == "adb" { self.clientToken = ADBClientLifetime.shared.insert(self.process) }
+                        if url.lastPathComponent == "adb" {
+                            self.clientToken = ADBClientLifetime.shared.insert(self.process)
+                        }
                         if let inputPipe, let input {
                             try? inputPipe.fileHandleForReading.close()
                             let handle = inputPipe.fileHandleForWriting
@@ -215,22 +246,28 @@ private final class AsyncCommandRun: @unchecked Sendable {
                             self.inputPending = true
                             DispatchQueue.global(qos: .utility).async {
                                 var writeFailure: Error?
-                                do { try handle.write(contentsOf: input); try handle.close() }
-                                catch { writeFailure = error; try? handle.close() }
+                                do {
+                                    try handle.write(contentsOf: input)
+                                    try handle.close()
+                                } catch {
+                                    writeFailure = error
+                                    try? handle.close()
+                                }
                                 let failure = writeFailure
                                 self.queue.async {
-                                    self.inputPending = false; self.inputFailure = failure
+                                    self.inputPending = false
+                                    self.inputFailure = failure
                                     self.completeIfDrained()
                                 }
                             }
                         }
-                        RelayRuntimeMetrics.shared.record(url.lastPathComponent == "adb" ? "process.command.adb" : "process.command.other")
+                        RelayRuntimeMetrics.shared.record(
+                            url.lastPathComponent == "adb" ? "process.command.adb" : "process.command.other")
                         (self.process.standardOutput as? Pipe)?.fileHandleForWriting.closeFile()
                         (self.process.standardError as? Pipe)?.fileHandleForWriting.closeFile()
                     } catch {
                         let failure = LiveCommandRunner.launchFailure(error)
-                        if self.process.isRunning { self.abort(failure) }
-                        else { self.finish(throwing: failure) }
+                        if self.process.isRunning { self.abort(failure) } else { self.finish(throwing: failure) }
                     }
                 }
             }
@@ -252,21 +289,27 @@ private final class AsyncCommandRun: @unchecked Sendable {
                     self.completeIfDrained()
                 } else if self.output.count + self.errorOutput.count + bytes.count > self.limit {
                     self.abort(CommandRunnerError.oversizedOutput)
-                } else if isError { self.errorOutput.append(bytes) }
-                else { self.output.append(bytes) }
+                } else if isError {
+                    self.errorOutput.append(bytes)
+                } else {
+                    self.output.append(bytes)
+                }
             }
         }
         return pipe
     }
 
     func cancel() {
-        queue.async { self.cancelled = true; self.abort(CancellationError()) }
+        queue.async {
+            self.cancelled = true
+            self.abort(CancellationError())
+        }
     }
     private func abort(_ error: Error) {
         if failure == nil { failure = error }
-        preparation?.cancel(); preparation = nil
-        if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
-        else { exited = true }
+        preparation?.cancel()
+        preparation = nil
+        if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) } else { exited = true }
         if exited { completeIfDrained() }
     }
     private func completeIfDrained() {
@@ -276,16 +319,28 @@ private final class AsyncCommandRun: @unchecked Sendable {
     private func finish(throwing error: Error?) {
         guard let continuation else { return }
         self.continuation = nil
-        ADBClientLifetime.shared.remove(clientToken); clientToken = nil
-        timer?.cancel(); timer = nil
+        ADBClientLifetime.shared.remove(clientToken)
+        clientToken = nil
+        timer?.cancel()
+        timer = nil
         process.terminationHandler = nil
-        readers.forEach { $0.readabilityHandler = nil; try? $0.close() }
+        readers.forEach {
+            $0.readabilityHandler = nil
+            try? $0.close()
+        }
         readers.removeAll()
-        try? destination?.close(); destination = nil
-        try? inputWriter?.close(); inputWriter = nil
-        if let error { continuation.resume(throwing: error) }
-        else { continuation.resume(returning: CommandResult(exitCode: process.terminationStatus,
-            standardOutput: String(decoding: output, as: UTF8.self),
-            standardError: String(decoding: errorOutput, as: UTF8.self), standardOutputBytes: output)) }
+        try? destination?.close()
+        destination = nil
+        try? inputWriter?.close()
+        inputWriter = nil
+        if let error {
+            continuation.resume(throwing: error)
+        } else {
+            continuation.resume(
+                returning: CommandResult(
+                    exitCode: process.terminationStatus,
+                    standardOutput: String(decoding: output, as: UTF8.self),
+                    standardError: String(decoding: errorOutput, as: UTF8.self), standardOutputBytes: output))
+        }
     }
 }

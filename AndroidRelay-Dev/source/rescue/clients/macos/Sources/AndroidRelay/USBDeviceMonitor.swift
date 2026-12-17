@@ -34,8 +34,10 @@ final class USBDeviceMonitor: USBDeviceObserving, @unchecked Sendable {
                 for serviceClass in ["IOUSBHostDevice", "IOUSBHostInterface"] {
                     for notification in [kIOFirstMatchNotification, kIOTerminatedNotification] {
                         var iterator: io_iterator_t = 0
-                        let result = IOServiceAddMatchingNotification(port, notification,
-                            IOServiceMatching(serviceClass), { context, iterator in
+                        let result = IOServiceAddMatchingNotification(
+                            port, notification,
+                            IOServiceMatching(serviceClass),
+                            { context, iterator in
                                 guard let context else { return }
                                 let owner = Unmanaged<USBDeviceMonitor>.fromOpaque(context).takeUnretainedValue()
                                 if owner.drain(iterator) { owner.onChange?() }
@@ -65,17 +67,30 @@ final class USBDeviceMonitor: USBDeviceObserving, @unchecked Sendable {
                 if IORegistryEntryGetRegistryEntryID(device, &id) == KERN_SUCCESS {
                     if attachedIterators.contains(iterator) {
                         func number(_ key: String) -> Int? {
-                            (IORegistryEntryCreateCFProperty(device, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber)?.intValue
+                            (IORegistryEntryCreateCFProperty(device, key as CFString, kCFAllocatorDefault, 0)?
+                                .takeRetainedValue() as? NSNumber)?.intValue
                         }
-                        if number("bInterfaceClass") == 255 && number("bInterfaceSubClass") == 66 && number("bInterfaceProtocol") == 1 {
+                        if number("bInterfaceClass") == 255 && number("bInterfaceSubClass") == 66
+                            && number("bInterfaceProtocol") == 1
+                        {
                             changed = adbInterfaces.insert(id).inserted || changed
-                            if let serial = IORegistryEntrySearchCFProperty(device, kIOServicePlane, "USB Serial Number" as CFString,
-                                kCFAllocatorDefault, IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) as? String,
-                               !serial.isEmpty { serials[id] = serial }
+                            if let serial = IORegistryEntrySearchCFProperty(
+                                device, kIOServicePlane, "USB Serial Number" as CFString,
+                                kCFAllocatorDefault,
+                                IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) as? String,
+                                !serial.isEmpty
+                            {
+                                serials[id] = serial
+                            }
                         }
-                    } else { changed = (adbInterfaces.remove(id) != nil) || changed; serials[id] = nil }
+                    } else {
+                        changed = (adbInterfaces.remove(id) != nil) || changed
+                        serials[id] = nil
+                    }
                 }
-            } else { changed = true }
+            } else {
+                changed = true
+            }
             IOObjectRelease(device)
         }
         return changed
@@ -84,7 +99,10 @@ final class USBDeviceMonitor: USBDeviceObserving, @unchecked Sendable {
     private func close() {
         onChange = nil
         for iterator in iterators { IOObjectRelease(iterator) }
-        iterators.removeAll(); attachedIterators.removeAll(); interfaceIterators.removeAll(); adbInterfaces.removeAll()
+        iterators.removeAll()
+        attachedIterators.removeAll()
+        interfaceIterators.removeAll()
+        adbInterfaces.removeAll()
         serials.removeAll()
         if let port { IONotificationPortDestroy(port) }
         port = nil

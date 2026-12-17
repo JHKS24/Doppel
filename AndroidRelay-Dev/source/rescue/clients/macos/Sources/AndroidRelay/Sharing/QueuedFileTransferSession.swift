@@ -6,19 +6,27 @@ struct QueuedFileTransferSession: Sendable {
     let endpoint: DirectFileTransferEndpoint
     let worker: DirectFileTransferWorker
 
-    func startNewUpload(source: URL) async throws {
-        try await worker.startNewUpload(source: source, peer: peer, endpoint: endpoint)
+    func startNewUpload(source: URL, folderToken: String? = nil) async throws {
+        try await worker.startNewUpload(source: source, folderToken: folderToken, peer: peer, endpoint: endpoint)
     }
-    func send(_ source: URL, progress: @escaping DirectFileTransferWorker.ProgressHandler = { _ in },
-              state: @escaping BulkFileTransferWorker.State = { _, _ in }) async throws {
-        _ = try await worker.sendFile(source, peer: peer, endpoint: observing(state), onProgress: progress)
+    func send(
+        _ source: URL, folderToken: String? = nil,
+        progress: @escaping DirectFileTransferWorker.ProgressHandler = { _ in },
+        state: @escaping BulkFileTransferWorker.State = { _, _ in }
+    ) async throws {
+        _ = try await worker.sendFile(
+            source, folderToken: folderToken, peer: peer, endpoint: observing(state), onProgress: progress)
     }
-    func receive(_ file: ProductFile, into directory: URL, feature: ProductFeature = .files,
-                 progress: @escaping DirectFileTransferWorker.ProgressHandler = { _ in },
-                 state: @escaping BulkFileTransferWorker.State = { _, _ in }) async throws -> DirectFileReceiveResult {
-        try await worker.receiveFile(file, into: directory, feature: feature, peer: peer, endpoint: observing(state), onProgress: progress)
+    func receive(
+        _ file: ProductFile, into directory: URL, feature: ProductFeature = .files,
+        progress: @escaping DirectFileTransferWorker.ProgressHandler = { _ in },
+        state: @escaping BulkFileTransferWorker.State = { _, _ in }
+    ) async throws -> DirectFileReceiveResult {
+        try await worker.receiveFile(
+            file, into: directory, feature: feature, peer: peer, endpoint: observing(state), onProgress: progress)
     }
-    func reconcile(id: String, cancel: Bool = false, feature: ProductFeature = .files) async throws -> FileTransferPhase {
+    func reconcile(id: String, cancel: Bool = false, feature: ProductFeature = .files) async throws -> FileTransferPhase
+    {
         try await worker.reconcileFileTransfer(id: id, cancel: cancel, feature: feature, peer: peer, endpoint: endpoint)
     }
     private func observing(_ state: @escaping BulkFileTransferWorker.State) -> DirectFileTransferEndpoint {

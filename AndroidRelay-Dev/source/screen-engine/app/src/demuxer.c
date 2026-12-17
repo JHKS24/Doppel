@@ -33,7 +33,7 @@ sc_demuxer_to_avcodec_id(uint32_t codec_id) {
 #define SC_CODEC_ID_AAC UINT32_C(0x00616163) // "aac" in ASCII
 #define SC_CODEC_ID_FLAC UINT32_C(0x666c6163) // "flac" in ASCII
 #define SC_CODEC_ID_RAW UINT32_C(0x00726177) // "raw" in ASCII
-#define SC_CODEC_ID_I420 UINT32_C(0x49343230) // "I420" in ASCII
+#define SC_CODEC_ID_I420 UINT32_C(0x49343230)
     switch (codec_id) {
         case SC_CODEC_ID_H264:
             return AV_CODEC_ID_H264;
@@ -146,9 +146,6 @@ sc_demuxer_parse_session(const uint8_t *header,
     session->video.client_resized = header[3] & 1;
 }
 
-// I420 session bytes 1/2 retain the native decoder's matrix and range.
-// This is private to the loopback raw-video codec; compressed streams retain
-// their own bitstream metadata.
 static void
 sc_demuxer_raw_color(AVCodecContext *ctx, const uint8_t *header) {
     switch (header[1]) {

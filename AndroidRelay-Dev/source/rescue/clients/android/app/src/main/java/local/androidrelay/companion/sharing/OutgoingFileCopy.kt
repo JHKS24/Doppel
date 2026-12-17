@@ -4,17 +4,14 @@ import java.io.File
 import java.io.InputStream
 import java.io.InterruptedIOException
 import java.security.MessageDigest
-import local.androidrelay.companion.product.TransferStagingBudget
 
 internal object OutgoingFileCopy {
     data class Result(val size: Long, val sha256: String)
-    fun copy(app: File, directory: File, authorize: () -> Unit, open: () -> InputStream,
-             limit: Long = TransferStagingBudget.LIMIT): Result {
+    fun copy(directory: File, authorize: () -> Unit, open: () -> InputStream): Result {
         val body = File(directory, "body")
         var copied = 0L
         val digest = MessageDigest.getInstance("SHA-256")
         try {
-            var reserved = TransferStagingBudget.reserveOutgoing(app, directory, 0, limit)
             authorize()
             open().use { input -> body.outputStream().use { output ->
                 val buffer = ByteArray(1024 * 1024)
@@ -23,8 +20,6 @@ internal object OutgoingFileCopy {
                     authorize()
                     val count = input.read(buffer)
                     if (count < 0) break
-                    if (copied + count > reserved) reserved = TransferStagingBudget.reserveOutgoing(
-                        app, directory, copied + count, limit, blockBytes = 16L * 1024 * 1024)
                     output.write(buffer, 0, count)
                     digest.update(buffer, 0, count)
                     copied += count
@@ -34,7 +29,6 @@ internal object OutgoingFileCopy {
             authorize()
             return Result(copied, digest.digest().joinToString("") { "%02x".format(it) })
         } catch (error: Exception) { directory.deleteRecursively(); throw error }
-        finally { TransferStagingBudget.releaseOutgoing(directory) }
     }
 }
 

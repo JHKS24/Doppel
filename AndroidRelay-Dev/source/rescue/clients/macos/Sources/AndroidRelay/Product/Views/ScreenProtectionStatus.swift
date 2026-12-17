@@ -10,33 +10,40 @@ struct ScreenProtectionStatus: View {
     private var route: ScreenProtectionRoute { .resolve(protection, internet: internet) }
     var body: some View {
         let status = ScreenProtectionStatusPresentation.resolve(protection, internet: internet)
-        VStack(alignment: .leading, spacing: compact ? RelayMetrics.Spacing.xs : RelayMetrics.Spacing.m) {
-            HStack {
-                Label(status.title, systemImage: status.tone == .protected ? "lock.shield" : "iphone")
-                if compact { Spacer() }
-                if status.tone == .progress {
-                    ProgressView().controlSize(.small).accessibilityLabel(status.title)
+        if protection.hasOwners || status.tone != .idle || status.dismissesStartFailure || status.needsPhoneUpdate
+            || protection.needsMacPermission || ScreenProtectionPresentation.release(protection.releaseAction) != nil
+        {
+            VStack(alignment: .leading, spacing: compact ? RelayMetrics.Spacing.xs : RelayMetrics.Spacing.m) {
+                HStack {
+                    Label(status.title, systemImage: status.tone == .protected ? "lock.shield" : "iphone")
+                    if compact { Spacer() }
+                    if status.tone == .progress {
+                        ProgressView().controlSize(.small).accessibilityLabel(status.title)
+                    }
+                }.foregroundStyle(.secondary)
+                if let detail = status.detail {
+                    Text(detail).font(compact ? .caption : .callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            }.foregroundStyle(.secondary)
-            if let detail = status.detail {
-                Text(detail).font(compact ? .caption : .callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let release = ScreenProtectionPresentation.release(protection.releaseAction) {
-                Label(release.text, systemImage: releaseSymbol(release.kind))
-                    .font(compact ? .caption : .callout)
-                    .foregroundStyle(release.kind == .problem ? RelayStatusColor.warning : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack { Spacer(minLength: 0); actions(status) }
-                VStack(alignment: .trailing, spacing: RelayMetrics.Spacing.s) { actions(status) }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }.controlSize(compact ? .small : .regular)
-            if let hint = status.settingsHint {
-                Text(hint).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }.accessibilityElement(children: .contain)
+                if let release = ScreenProtectionPresentation.release(protection.releaseAction) {
+                    Label(release.text, systemImage: releaseSymbol(release.kind))
+                        .font(compact ? .caption : .callout)
+                        .foregroundStyle(release.kind == .problem ? RelayStatusColor.warning : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        Spacer(minLength: 0)
+                        actions(status)
+                    }
+                    VStack(alignment: .trailing, spacing: RelayMetrics.Spacing.s) { actions(status) }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }.controlSize(compact ? .small : .regular)
+                if let hint = status.settingsHint {
+                    Text(hint).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }.accessibilityElement(children: .contain)
+        }
     }
     @ViewBuilder private func actions(_ status: ScreenProtectionStatusPresentation) -> some View {
         if protection.needsMacPermission {
@@ -48,9 +55,10 @@ struct ScreenProtectionStatus: View {
         } else if protection.phase == .protected {
             Button(L10n.render("가리기 해제")) { protection.releaseForLocalUse() }
         } else {
-            if !(protection.phase == .preparing && protection.openingFailure == nil) {
+            if protection.hasOwners && protection.enabled && protection.phase != .restoring
+                && !(protection.phase == .preparing && protection.openingFailure == nil)
+            {
                 Button(L10n.render("폰 화면 가리기")) { protection.retry() }
-                    .disabled(!protection.hasOwners || !protection.enabled || protection.phase == .restoring)
             }
             if protection.canCancelProtection {
                 Button(L10n.render("가리기 취소")) { protection.releaseForLocalUse() }

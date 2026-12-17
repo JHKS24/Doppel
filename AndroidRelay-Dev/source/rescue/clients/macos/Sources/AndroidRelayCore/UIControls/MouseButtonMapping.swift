@@ -31,7 +31,10 @@ public enum MouseSideRole: String, CaseIterable, Codable, Sendable { case back, 
 public struct MouseButtonBinding: Equatable, Codable, Sendable {
     public var buttonNumber: Int
     public var action: MouseButtonAction
-    public init(buttonNumber: Int, action: MouseButtonAction) { self.buttonNumber = buttonNumber; self.action = action }
+    public init(buttonNumber: Int, action: MouseButtonAction) {
+        self.buttonNumber = buttonNumber
+        self.action = action
+    }
 }
 
 public enum MouseButtonCaptureError: Error, Equatable, Sendable {
@@ -42,8 +45,9 @@ public enum MouseButtonCaptureError: Error, Equatable, Sendable {
 public struct MouseButtonMapping: Equatable, Sendable {
     public static let firstMappableButton = 3
     public static let lastMappableButton = 31
-    public static let standard = MouseButtonMapping(back: MouseButtonBinding(buttonNumber: 3, action: .back),
-                                                    forward: MouseButtonBinding(buttonNumber: 4, action: .forward))
+    public static let standard = MouseButtonMapping(
+        back: MouseButtonBinding(buttonNumber: 3, action: .back),
+        forward: MouseButtonBinding(buttonNumber: 4, action: .forward))
     public private(set) var back: MouseButtonBinding
     public private(set) var forward: MouseButtonBinding
 
@@ -78,7 +82,9 @@ public struct MouseButtonMapping: Equatable, Sendable {
         return copy
     }
 
-    public var conflict: Bool { back.buttonNumber == forward.buttonNumber && back.action != .none && forward.action != .none }
+    public var conflict: Bool {
+        back.buttonNumber == forward.buttonNumber && back.action != .none && forward.action != .none
+    }
 
     public func action(forButton number: Int, mirrorWindowFocused: Bool) -> MouseButtonAction {
         guard mirrorWindowFocused, number >= Self.firstMappableButton else { return .none }
@@ -97,15 +103,17 @@ public struct MouseButtonMappingStore {
         guard let saved = defaults.dictionary(forKey: Self.key) else { return .standard }
         func binding(_ role: MouseSideRole) -> MouseButtonBinding {
             guard let value = saved[role.rawValue] as? [String: Any], let number = value["button"] as? Int,
-                  let action = (value["action"] as? String).map({ MouseButtonAction(rawValue: $0) ?? .none }),
-                  (MouseButtonMapping.firstMappableButton...MouseButtonMapping.lastMappableButton).contains(number)
+                let action = (value["action"] as? String).map({ MouseButtonAction(rawValue: $0) ?? .none }),
+                (MouseButtonMapping.firstMappableButton...MouseButtonMapping.lastMappableButton).contains(number)
             else { return MouseButtonMapping.standard.binding(for: role) }
             return MouseButtonBinding(buttonNumber: number, action: action)
         }
         return MouseButtonMapping(back: binding(.back), forward: binding(.forward))
     }
     public func save(_ mapping: MouseButtonMapping) {
-        func value(_ b: MouseButtonBinding) -> [String: Any] { ["button": b.buttonNumber, "action": b.action.rawValue] }
+        func value(_ b: MouseButtonBinding) -> [String: Any] {
+            ["button": b.buttonNumber, "action": b.action.rawValue]
+        }
         defaults.set(["back": value(mapping.back), "forward": value(mapping.forward)], forKey: Self.key)
     }
     public func reset() { defaults.removeObject(forKey: Self.key) }

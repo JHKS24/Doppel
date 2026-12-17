@@ -17,15 +17,21 @@ import Foundation
         carrier.map { .init(carrier: $0, megabits: $0 == .local ? localMbps : internetMbps) }
     }
 
-    init(session: String, localMbps: Int, internetMbps: Int,
-         send: @escaping @MainActor (GoogleScreenMediaSignal) async throws -> Void) {
-        self.session = session; self.localMbps = localMbps; self.internetMbps = internetMbps; self.send = send
+    init(
+        session: String, localMbps: Int, internetMbps: Int,
+        send: @escaping @MainActor (GoogleScreenMediaSignal) async throws -> Void
+    ) {
+        self.session = session
+        self.localMbps = localMbps
+        self.internetMbps = internetMbps
+        self.send = send
     }
     func updateCarrier(_ value: MirrorVideoCarrier?) async {
         guard !stopped else { return }
         if carrier != value {
             carrier = value
-            pending?.reply.finish(); pending = nil
+            pending?.reply.finish()
+            pending = nil
             onChange()
         }
         if value != nil, pending == nil, applied != current { _ = await apply() }
@@ -43,7 +49,8 @@ import Foundation
     }
     private func apply() async -> Bool {
         guard let cap = current else { return false }
-        let request = GoogleScreenMediaSignal(session: session, type: .bitrate,
+        let request = GoogleScreenMediaSignal(
+            session: session, type: .bitrate,
             bitrate: cap.megabits * 1_000_000, requestID: UUID().uuidString.lowercased())
         let (responses, reply) = AsyncStream<GoogleScreenMediaSignal>.makeStream()
         pending?.reply.finish()
@@ -66,19 +73,26 @@ import Foundation
     }
     func receive(_ signal: GoogleScreenMediaSignal) {
         guard signal.type == .bitrateApplied, signal.session == session,
-              signal.requestID == pending?.id, signal.bitrate == pending?.bitrate else { return }
+            signal.requestID == pending?.id, signal.bitrate == pending?.bitrate
+        else { return }
         pending?.reply.yield(signal)
         pending?.reply.finish()
     }
     func stop() {
-        stopped = true; carrier = nil; applied = nil
-        pending?.reply.finish(); pending = nil
+        stopped = true
+        carrier = nil
+        applied = nil
+        pending?.reply.finish()
+        pending = nil
         onChange()
     }
 
-    nonisolated static func carrier(local: String, remote: String,
-        onLAN: (String) -> Bool = onAttachedLAN) -> MirrorVideoCarrier? {
-        let local = local.split(separator: " "), remote = remote.split(separator: " ")
+    nonisolated static func carrier(
+        local: String, remote: String,
+        onLAN: (String) -> Bool = onAttachedLAN
+    ) -> MirrorVideoCarrier? {
+        let local = local.split(separator: " ")
+        let remote = remote.split(separator: " ")
         guard local.count >= 8, remote.count >= 8, local[6] == "typ", remote[6] == "typ" else { return nil }
         if local[7] == "relay" || remote[7] == "relay" { return .internet }
         return onLAN(String(remote[4])) ? .local : .internet
@@ -91,35 +105,49 @@ import Foundation
         defer { freeifaddrs(interfaces) }
         func bytes(_ address: UnsafeMutablePointer<sockaddr>) -> [UInt8] {
             if family == AF_INET6 {
-                return withUnsafeBytes(of: UnsafeRawPointer(address).assumingMemoryBound(to: sockaddr_in6.self).pointee.sin6_addr) { Array($0) }
+                return withUnsafeBytes(
+                    of: UnsafeRawPointer(address).assumingMemoryBound(to: sockaddr_in6.self).pointee.sin6_addr
+                ) { Array($0) }
             }
-            return withUnsafeBytes(of: UnsafeRawPointer(address).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr) { Array($0) }
+            return withUnsafeBytes(
+                of: UnsafeRawPointer(address).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr
+            ) { Array($0) }
         }
         var current = interfaces
         while let item = current {
             defer { current = item.pointee.ifa_next }
             let info = item.pointee
             guard info.ifa_flags & UInt32(IFF_UP) != 0, info.ifa_flags & UInt32(IFF_LOOPBACK | IFF_POINTOPOINT) == 0,
-                  let address = info.ifa_addr, Int32(address.pointee.sa_family) == family, let mask = info.ifa_netmask else { continue }
+                let address = info.ifa_addr, Int32(address.pointee.sa_family) == family, let mask = info.ifa_netmask
+            else { continue }
             let name = String(cString: info.ifa_name)
-            if isAttachedSubnet(host, address: bytes(address), mask: bytes(mask),
-                interfaceName: name, interfaceIndex: if_nametoindex(info.ifa_name)) { return true }
+            if isAttachedSubnet(
+                host, address: bytes(address), mask: bytes(mask),
+                interfaceName: name, interfaceIndex: if_nametoindex(info.ifa_name))
+            {
+                return true
+            }
         }
         return false
     }
-    nonisolated static func isAttachedSubnet(_ host: String, address: [UInt8], mask: [UInt8],
-                                             interfaceName: String, interfaceIndex: UInt32) -> Bool {
+    nonisolated static func isAttachedSubnet(
+        _ host: String, address: [UInt8], mask: [UInt8],
+        interfaceName: String, interfaceIndex: UInt32
+    ) -> Bool {
         let parts = host.split(separator: "%", omittingEmptySubsequences: false)
         let family = host.contains(":") ? AF_INET6 : AF_INET
         guard parts.count == 1 || (parts.count == 2 && family == AF_INET6 && !parts[1].isEmpty) else { return false }
         if parts.count == 2 {
             let scope = String(parts[1])
-            guard scope == interfaceName || (interfaceIndex != 0 && UInt32(scope) == interfaceIndex) else { return false }
+            guard scope == interfaceName || (interfaceIndex != 0 && UInt32(scope) == interfaceIndex) else {
+                return false
+            }
         }
         var target = [UInt8](repeating: 0, count: family == AF_INET6 ? 16 : 4)
         guard inet_pton(family, String(parts[0]), &target) == 1,
-              target.count == address.count, target.count == mask.count,
-              mask.contains(where: { $0 != 0 }), target != address else { return false }
+            target.count == address.count, target.count == mask.count,
+            mask.contains(where: { $0 != 0 }), target != address
+        else { return false }
         return target.indices.allSatisfy { target[$0] & mask[$0] == address[$0] & mask[$0] }
     }
 

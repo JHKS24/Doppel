@@ -18,7 +18,9 @@ public struct NotificationAppPolicy: Equatable, Codable, Sendable {
     public var destination: NotificationDestination
     public var autoRead: Bool
     public init(packageName: String, destination: NotificationDestination = .both, autoRead: Bool = false) {
-        self.packageName = packageName; self.destination = destination; self.autoRead = autoRead
+        self.packageName = packageName
+        self.destination = destination
+        self.autoRead = autoRead
     }
 
     public func disablingIntegration() -> NotificationAppPolicy {
@@ -35,8 +37,12 @@ public struct NotificationAppPolicy: Equatable, Codable, Sendable {
 }
 
 extension NotificationPolicyPort {
-    public func applyDestination(_ policy: NotificationAppPolicy) async -> NotificationPolicyApplyResult { await apply(policy) }
-    public func reconcile(_ policy: NotificationAppPolicy) async -> NotificationPolicyApplyResult { await apply(policy) }
+    public func applyDestination(_ policy: NotificationAppPolicy) async -> NotificationPolicyApplyResult {
+        await apply(policy)
+    }
+    public func reconcile(_ policy: NotificationAppPolicy) async -> NotificationPolicyApplyResult {
+        await apply(policy)
+    }
 }
 
 public enum NotificationPolicyApplyResult: Equatable, Sendable {
@@ -83,13 +89,16 @@ public struct NotificationDestinationStore {
         var result: [String: NotificationAppPolicy] = [:]
         for (package, raw) in saved {
             guard let value = raw as? [String: Any], !package.isEmpty else { continue }
-            let destination = (value["destination"] as? String).flatMap(NotificationDestination.init(rawValue:)) ?? .both
-            result[package] = NotificationAppPolicy(packageName: package, destination: destination,
-                                                    autoRead: value["autoRead"] as? Bool == true)
+            let destination =
+                (value["destination"] as? String).flatMap(NotificationDestination.init(rawValue:)) ?? .both
+            result[package] = NotificationAppPolicy(
+                packageName: package, destination: destination,
+                autoRead: value["autoRead"] as? Bool == true)
         }
         return result
     }
     public func save(_ policies: [String: NotificationAppPolicy]) {
-        defaults.set(policies.mapValues { ["destination": $0.destination.rawValue, "autoRead": $0.autoRead] }, forKey: Self.key)
+        defaults.set(
+            policies.mapValues { ["destination": $0.destination.rawValue, "autoRead": $0.autoRead] }, forKey: Self.key)
     }
 }

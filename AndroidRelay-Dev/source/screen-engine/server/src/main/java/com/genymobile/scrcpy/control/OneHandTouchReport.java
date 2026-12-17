@@ -2,7 +2,6 @@ package com.genymobile.scrcpy.control;
 
 import com.genymobile.scrcpy.model.Point;
 
-/** A single contact in natural panel coordinates; no application-scale transform. */
 final class OneHandTouchReport {
     static byte[] encode(Point point, int width, int height, int rotation, boolean down) {
         if (width <= 1 || height <= 1 || rotation < 0 || rotation > 3) {

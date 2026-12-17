@@ -125,7 +125,7 @@ object MessageProviderReader {
                     val window = candidates.mapNotNull { (id, recipients) -> inventory[id]?.let { Candidate(id, recipients, it) } }
                     if (window.isEmpty()) continue
                     failureStage = MessageProviderDiagnostics.Stage.SMS_PREVIEW
-                    val bodies = MessageThreadInventoryReader.smsBodies(window.filter { it.state.smsWins }.map { it.state.sms!!.id },
+                    val previews = MessageThreadInventoryReader.smsPreviews(window.filter { it.state.smsWins }.map { it.state.sms!!.id },
                         provider, read, ::checkRead)
                     failureStage = MessageProviderDiagnostics.Stage.CANONICAL_ADDRESS
                     canonical.prepare(window.map { it.recipients })
@@ -134,21 +134,27 @@ object MessageProviderReader {
                         val state = candidate.state
                         candidateRows += (if (state.sms != null) 1 else 0) + (if (state.mms != null) 1 else 0)
                         failureStage = MessageProviderDiagnostics.Stage.MMS_PARTS
-                        val latest = if (!state.smsWins) {
+                        val sms = if (state.smsWins) previews.getValue(checkNotNull(state.sms).id) else null
+                        val latest = if (sms == null) {
                             val mms = checkNotNull(state.mms)
                             mms.date to MmsStoreReader.preview(context, MmsStoreReader.Latest(mms.id, mms.date), read, provider) { partRows++ }
-                        } else state.sms!!.date to bodies.getValue(state.sms!!.id).ifBlank { local.androidrelay.companion.UiText.text("메시지") }
+                        } else state.sms!!.date to sms.text.ifBlank { local.androidrelay.companion.UiText.text("메시지") }
                         failureStage = MessageProviderDiagnostics.Stage.CANONICAL_ADDRESS
                         val people = canonical.resolve(candidate.recipients)
                         val address = people?.joinToString(", ").orEmpty()
                         failureStage = MessageProviderDiagnostics.Stage.CONTACT_NAME
-                        val displayName = if (people == null) local.androidrelay.companion.UiText.text("참여자 확인 불가")
-                            else if (people.size == 1) name(context, people[0]) ?: address else address
+                        val displayName = when {
+                            people == null -> sms?.address?.let { name(context, it) ?: it }
+                                ?: local.androidrelay.companion.UiText.text("알 수 없는 발신자")
+                            people.size == 1 -> name(context, people[0]) ?: address
+                            else -> address
+                        }
                         failureStage = MessageProviderDiagnostics.Stage.THREAD_ENCODING
                         val item = JSONObject().put("id", candidate.id).put("displayName", displayName)
                             .put("address", address).put("lastMessage", latest.second)
                             .put("updatedAtEpochMilliseconds", latest.first).put("unreadCount", state.unread)
                             .put("newestIncomingAtEpochMilliseconds", state.incoming)
+                        if (state.outgoing > 0) item.put("newestOutgoingAtEpochMilliseconds", state.outgoing)
                         metadata(item, 0, -1, "thread-${candidate.id}", null, people)
                         val itemBytes = item.toString().toByteArray(Charsets.UTF_8).size
                         checkRead()

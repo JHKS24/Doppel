@@ -48,13 +48,24 @@ public struct ScreenGuardIdlePolicy: Sendable {
     private var idleSince: TimeInterval?
     private var sampledAt: TimeInterval?
     public init() {}
-    public mutating func reset() { lastActivity = nil; idleSince = nil; sampledAt = nil }
+    public mutating func reset() {
+        lastActivity = nil
+        idleSince = nil
+        sampledAt = nil
+    }
 
-    public mutating func shouldProtect(activity: ScreenGuardActivity?, now: TimeInterval, timeout: TimeInterval) -> Bool {
-        guard timeout > 0, now.isFinite else { reset(); return false }
+    public mutating func shouldProtect(activity: ScreenGuardActivity?, now: TimeInterval, timeout: TimeInterval) -> Bool
+    {
+        guard timeout > 0, now.isFinite else {
+            reset()
+            return false
+        }
         if let previous = sampledAt, now < previous || now - previous > 30 { reset() }
         guard let activity else { return false }
-        guard activity.awake else { reset(); return false }
+        guard activity.awake else {
+            reset()
+            return false
+        }
         if lastActivity != activity.lastActivityMilliseconds {
             lastActivity = activity.lastActivityMilliseconds
             idleSince = now

@@ -1,17 +1,25 @@
-@preconcurrency import WebRTC
 import AndroidRelayCore
 import Foundation
+import Network
+@preconcurrency import WebRTC
 
 struct GoogleControlRegistrationBuffer {
     private var pending: [Data] = []
     mutating func offer(_ frame: Data, registered: Bool) throws -> [Data] {
-        guard !frame.isEmpty, frame.count <= RelayGoogleControlContract.maximumFrameBytes else { throw GoogleScreenReceiverError.transportFailed }
+        guard !frame.isEmpty, frame.count <= RelayGoogleControlContract.maximumFrameBytes else {
+            throw GoogleScreenReceiverError.transportFailed
+        }
         if registered { return [frame] }
-        guard pending.count < 64, pending.reduce(0, { $0 + $1.count }) + frame.count <= 1_048_576 else { throw GoogleScreenReceiverError.transportFailed }
+        guard pending.count < 64, pending.reduce(0, { $0 + $1.count }) + frame.count <= 1_048_576 else {
+            throw GoogleScreenReceiverError.transportFailed
+        }
         pending.append(frame)
         return []
     }
-    mutating func registered() -> [Data] { defer { pending = [] }; return pending }
+    mutating func registered() -> [Data] {
+        defer { pending = [] }
+        return pending
+    }
 }
 
 @MainActor final class GoogleLocalCandidateQueue {
@@ -26,8 +34,10 @@ struct GoogleControlRegistrationBuffer {
         pending.append(candidate)
     }
 
-    func flush(mediaConnected: () -> Bool,
-               send: (GoogleScreenMediaSignal) async throws -> Void) async throws {
+    func flush(
+        mediaConnected: () -> Bool,
+        send: (GoogleScreenMediaSignal) async throws -> Void
+    ) async throws {
         guard !flushing else { return }
         flushing = true
         defer { flushing = false }
@@ -51,7 +61,6 @@ enum GoogleICEDisconnectionGrace {
         progressed || now - startedAt < 10
     }
 }
-import Network
 
 private struct GoogleUncheckedSendable<Value>: @unchecked Sendable {
     let value: Value
@@ -73,7 +82,7 @@ struct GatewayControlProgress: Codable, Sendable {
 
 enum GoogleWebRTCConfiguration {
     static let receiverFieldTrials = [
-        "WebRTC-ForcePlayoutDelay": "min_ms:0,max_ms:50",
+        "WebRTC-ForcePlayoutDelay": "min_ms:0,max_ms:50"
     ]
 }
 
@@ -134,11 +143,14 @@ enum GoogleScreenWire {
 
     static func frameHeader(_ frame: GooglePackedI420, includeSessionHeader: Bool) -> Data? {
         guard frame.width > 0, frame.height > 0,
-              frame.pixels.count > 0, frame.pixels.count <= maximumFrameBytes,
-              frame.pixels.count == expectedFrameBytes(width: frame.width, height: frame.height) else { return nil }
+            frame.pixels.count > 0, frame.pixels.count <= maximumFrameBytes,
+            frame.pixels.count == expectedFrameBytes(width: frame.width, height: frame.height)
+        else { return nil }
         var result = Data(capacity: includeSessionHeader ? 24 : 12)
         if includeSessionHeader {
-            guard let session = sessionHeader(width: frame.width, height: frame.height, color: frame.color) else { return nil }
+            guard let session = sessionHeader(width: frame.width, height: frame.height, color: frame.color) else {
+                return nil
+            }
             result.append(session)
         }
         let ptsMask = (UInt64(1) << 61) - 1
@@ -195,17 +207,25 @@ final class GoogleScreenFrameSink: @unchecked Sendable {
     private var firstFramePublished = false
     private var frameOrder = DecodedFrameOrder()
 
-    init(onFailure: @escaping @Sendable () -> Void, onFirstFrame: @escaping @Sendable () -> Void,
-         pack: @escaping @Sendable (RTCVideoFrame) -> GooglePackedI420? = GoogleScreenReceiver.pack) {
-        self.onFailure = onFailure; self.onFirstFrame = onFirstFrame; self.pack = pack
+    init(
+        onFailure: @escaping @Sendable () -> Void, onFirstFrame: @escaping @Sendable () -> Void,
+        pack: @escaping @Sendable (RTCVideoFrame) -> GooglePackedI420? = GoogleScreenReceiver.pack
+    ) {
+        self.onFailure = onFailure
+        self.onFirstFrame = onFirstFrame
+        self.pack = pack
     }
 
     func attach(_ value: NWConnection, alreadyStarted: Bool = false) {
         let accepted = lock.withLock { () -> Bool in
             guard !stopped, connection == nil, writer == nil else { return false }
-            connection = value; return true
+            connection = value
+            return true
         }
-        guard accepted else { value.cancel(); return }
+        guard accepted else {
+            value.cancel()
+            return
+        }
         value.stateUpdateHandler = { [weak self] state in
             if case .failed = state { self?.connectionFailed() }
         }
@@ -218,7 +238,9 @@ final class GoogleScreenFrameSink: @unchecked Sendable {
     func attachWriter(_ send: @escaping @Sendable (Data, @escaping @Sendable (Bool) -> Void) -> Void) {
         let accepted = lock.withLock { () -> Bool in
             guard !stopped, writer == nil else { return false }
-            writer = send; sending = true; return true
+            writer = send
+            sending = true
+            return true
         }
         if accepted { write(GoogleScreenWire.preamble(), frame: false) }
     }
@@ -232,34 +254,52 @@ final class GoogleScreenFrameSink: @unchecked Sendable {
             lastSourceRTPTimestamp = rtp
             guard let pts = frameOrder.admit(rtpTimestamp: rtp) else {
                 framesRejectedBySourceOrder &+= 1
-                framesDropped &+= 1; return false
+                framesDropped &+= 1
+                return false
             }
-            if pending != nil { framesDropped &+= 1; framesReplacedWhilePending &+= 1 }
+            if pending != nil {
+                framesDropped &+= 1
+                framesReplacedWhilePending &+= 1
+            }
             pending = (frame, pts)
             guard writer != nil, !sending else { return false }
-            sending = true; return true
+            sending = true
+            return true
         }
         if start { queue.async { [weak self] in self?.sendLatest() } }
     }
 
     private func sendLatest() {
         let source = lock.withLock { () -> (frame: RTCVideoFrame, presentationTimeMicroseconds: UInt64)? in
-            guard !stopped, let source = pending else { sending = false; return nil }
-            pending = nil; return source
+            guard !stopped, let source = pending else {
+                sending = false
+                return nil
+            }
+            pending = nil
+            return source
         }
         guard let source else { return }
-        guard let pixels = pack(source.frame) else { connectionFailed(); return }
-        let packed = GooglePackedI420(width: pixels.width, height: pixels.height,
+        guard let pixels = pack(source.frame) else {
+            connectionFailed()
+            return
+        }
+        let packed = GooglePackedI420(
+            width: pixels.width, height: pixels.height,
             presentationTimeMicroseconds: source.presentationTimeMicroseconds,
             pixels: pixels.pixels, color: pixels.color)
         let header = lock.withLock { () -> Data? in
             guard !stopped else { return nil }
             let changed = sentWidth != packed.width || sentHeight != packed.height || sentColor != packed.color
             guard let header = GoogleScreenWire.frameHeader(packed, includeSessionHeader: changed) else { return nil }
-            sentWidth = packed.width; sentHeight = packed.height; sentColor = packed.color
+            sentWidth = packed.width
+            sentHeight = packed.height
+            sentColor = packed.color
             return header
         }
-        guard let header else { connectionFailed(); return }
+        guard let header else {
+            connectionFailed()
+            return
+        }
         write(header, pixels: packed.pixels, frame: true)
     }
 
@@ -268,14 +308,18 @@ final class GoogleScreenFrameSink: @unchecked Sendable {
         send?(bytes) { [weak self, bytes] ok in
             defer { withExtendedLifetime(bytes) {} }
             guard let self else { return }
-            if !ok { connectionFailed(); return }
+            if !ok {
+                connectionFailed()
+                return
+            }
             if let pixels {
                 write(pixels, frame: true)
                 return
             }
             let first = lock.withLock { () -> Bool in
                 guard !stopped, frame, !firstFramePublished else { return false }
-                firstFramePublished = true; return true
+                firstFramePublished = true
+                return true
             }
             if first { onFirstFrame() }
             queue.async { [weak self] in self?.sendLatest() }
@@ -284,7 +328,8 @@ final class GoogleScreenFrameSink: @unchecked Sendable {
 
     func snapshot() -> GoogleFrameSinkSnapshot {
         lock.withLock {
-            GoogleFrameSinkSnapshot(framesDecoded: framesDecoded, framesDroppedBySink: framesDropped,
+            GoogleFrameSinkSnapshot(
+                framesDecoded: framesDecoded, framesDroppedBySink: framesDropped,
                 framesRejectedBySourceOrder: framesRejectedBySourceOrder,
                 framesReplacedWhilePending: framesReplacedWhilePending,
                 lastRenderTimestampNanoseconds: lastRenderTimestampNanoseconds,
@@ -294,15 +339,21 @@ final class GoogleScreenFrameSink: @unchecked Sendable {
     }
     func stop() {
         let connection = lock.withLock { () -> NWConnection? in
-            stopped = true; pending = nil; writer = nil
-            let result = self.connection; self.connection = nil; return result
+            stopped = true
+            pending = nil
+            writer = nil
+            let result = self.connection
+            self.connection = nil
+            return result
         }
-        connection?.stateUpdateHandler = nil; connection?.cancel()
+        connection?.stateUpdateHandler = nil
+        connection?.cancel()
     }
     private func connectionFailed() {
         let notify = lock.withLock { () -> Bool in
             guard !stopped, !failurePublished else { return false }
-            failurePublished = true; return true
+            failurePublished = true
+            return true
         }
         stop()
         if notify { onFailure() }
@@ -322,8 +373,10 @@ private final class GoogleScreenNativeRetirement: @unchecked Sendable {
     var controlChannel: RTCDataChannel?
     let renderer: RTCVideoRenderer
 
-    init(peer: RTCPeerConnection?, factory: RTCPeerConnectionFactory?, track: RTCVideoTrack?,
-         controlChannel: RTCDataChannel?, renderer: RTCVideoRenderer) {
+    init(
+        peer: RTCPeerConnection?, factory: RTCPeerConnectionFactory?, track: RTCVideoTrack?,
+        controlChannel: RTCDataChannel?, renderer: RTCVideoRenderer
+    ) {
         self.peer = peer
         self.factory = factory
         self.track = track
@@ -345,9 +398,11 @@ private final class GoogleScreenNativeRetirement: @unchecked Sendable {
 }
 
 actor GoogleScreenDiagnostics {
-    static let shared = GoogleScreenDiagnostics(url: ProductDiagnostics.isTestExecutable(CommandLine.arguments.first ?? "") ? nil :
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appending(path: "\(RelayIdentity.current.storageName)/Diagnostics/google-video.json"))
+    static let shared = GoogleScreenDiagnostics(
+        url: ProductDiagnostics.isTestExecutable(CommandLine.arguments.first ?? "")
+            ? nil
+            : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appending(path: "\(RelayIdentity.current.storageName)/Diagnostics/google-video.json"))
 
     struct Receiver: Codable, Sendable {
         var framesDecoded: UInt64 = 0
@@ -395,7 +450,9 @@ actor GoogleScreenDiagnostics {
         var status: String {
             guard let transportProtocol else { return L10n.render("실시간 영상, 경로 확인 중") }
             let relayed = localCandidateType == "relay" || remoteCandidateType == "relay"
-            var parts = [L10n.render("실시간 \(transportProtocol.uppercased()) \(relayed ? L10n.render("중계") : L10n.render("직결"))")]
+            var parts = [
+                L10n.render("실시간 \(transportProtocol.uppercased()) \(relayed ? L10n.render("중계") : L10n.render("직결"))")
+            ]
             if let seconds = selectedIceRoundTripTimeSeconds, seconds.isFinite, seconds >= 0 {
                 parts.append("RTT \(Int((seconds * 1_000).rounded())) ms")
             }
@@ -433,25 +490,39 @@ actor GoogleScreenDiagnostics {
     private let timestampFormatter = ISO8601DateFormatter()
 
     init(url: URL?, sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
-        self.url = url; self.sleep = sleep
+        self.url = url
+        self.sleep = sleep
     }
 
     func reset(session: String) {
-        pendingWrite?.cancel(); pendingWrite = nil; previousReceiver = nil; trafficObservation = nil
-        value = Snapshot(updatedAt: timestamp(), session: session); scheduleWrite()
+        pendingWrite?.cancel()
+        pendingWrite = nil
+        previousReceiver = nil
+        trafficObservation = nil
+        value = Snapshot(updatedAt: timestamp(), session: session)
+        scheduleWrite()
     }
     func stopped(session: String) {
         guard value.session == session else { return }
-        value.connected = false; value.controlConnected = false; dirty = true
+        value.connected = false
+        value.controlConnected = false
+        dirty = true
         _ = flush()
     }
     func failed(session: String, reason: GoogleScreenFailureReason) {
         guard value.session == session else { return }
-        value.failureReason = reason.rawValue; dirty = true
+        value.failureReason = reason.rawValue
+        dirty = true
         _ = flush()
     }
-    func connected() { value.connected = true; scheduleWrite() }
-    func controlConnected() { value.controlConnected = true; scheduleWrite() }
+    func connected() {
+        value.connected = true
+        scheduleWrite()
+    }
+    func controlConnected() {
+        value.controlConnected = true
+        scheduleWrite()
+    }
     func gatewayControl(_ progress: GatewayControlProgress, session: String) {
         guard value.session == session else { return }
         value.gatewayControl = progress
@@ -474,7 +545,10 @@ actor GoogleScreenDiagnostics {
         value.controlBytesReceived &+= UInt64(max(0, bytes))
         scheduleWrite()
     }
-    func firstDecoded() { value.firstDecoded = true; scheduleWrite() }
+    func firstDecoded() {
+        value.firstDecoded = true
+        scheduleWrite()
+    }
     func codec(_ codec: String) {
         if codec.utf8.count <= 16 { value.codec = codec }
         scheduleWrite()
@@ -486,21 +560,31 @@ actor GoogleScreenDiagnostics {
     }
     func receiver(_ stats: Receiver) -> String {
         var current = stats
-        let interval = VideoReceiveInterval(delay: stats.jitterBufferDelaySeconds, emitted: stats.jitterBufferEmittedCount,
+        let interval = VideoReceiveInterval(
+            delay: stats.jitterBufferDelaySeconds, emitted: stats.jitterBufferEmittedCount,
             decodeTime: stats.totalDecodeTimeSeconds, decoded: stats.framesDecodedByRTP,
-            previousDelay: previousReceiver?.jitterBufferDelaySeconds, previousEmitted: previousReceiver?.jitterBufferEmittedCount,
-            previousDecodeTime: previousReceiver?.totalDecodeTimeSeconds, previousDecoded: previousReceiver?.framesDecodedByRTP)
+            previousDelay: previousReceiver?.jitterBufferDelaySeconds,
+            previousEmitted: previousReceiver?.jitterBufferEmittedCount,
+            previousDecodeTime: previousReceiver?.totalDecodeTimeSeconds,
+            previousDecoded: previousReceiver?.framesDecodedByRTP)
         current.intervalBufferMilliseconds = interval.bufferMilliseconds
         current.intervalDecodeMilliseconds = interval.decodeMilliseconds
         previousReceiver = stats
         if let bytes = current.bytesReceived, bytes.isFinite, bytes >= 0, bytes < Double(UInt64.max),
-           let sampled = current.sampledAtUptime, sampled.isFinite, sampled >= 0 {
+            let sampled = current.sampledAtUptime, sampled.isFinite, sampled >= 0
+        {
             let received = UInt64(bytes).addingReportingOverflow(value.controlBytesReceived)
-            trafficObservation = received.overflow ? nil : .init(
-                totals: .init(sentBytes: value.controlBytesSent, receivedBytes: received.partialValue),
-                observedAtUptime: sampled)
-        } else { trafficObservation = nil }
-        value.receiver = current; scheduleWrite()
+            trafficObservation =
+                received.overflow
+                ? nil
+                : .init(
+                    totals: .init(sentBytes: value.controlBytesSent, receivedBytes: received.partialValue),
+                    observedAtUptime: sampled)
+        } else {
+            trafficObservation = nil
+        }
+        value.receiver = current
+        scheduleWrite()
         return current.status
     }
 
@@ -515,13 +599,16 @@ actor GoogleScreenDiagnostics {
     }
 
     @discardableResult func flush() -> Bool {
-        pendingWrite?.cancel(); pendingWrite = nil
+        pendingWrite?.cancel()
+        pendingWrite = nil
         guard dirty, let url else { return true }
         value.updatedAt = timestamp()
         do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700])
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
             try encoder.encode(value).write(to: url, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             dirty = false
@@ -546,13 +633,19 @@ final class GoogleScreenReceiver: NSObject {
         var localBitrateMbps: Int?
         var internetBitrateMbps: Int?
 
-        init(maxSize: Int, fps: Int, bitrate: Int, codec: String, localBitrateMbps: Int? = nil, internetBitrateMbps: Int? = nil) {
-            requestedSize = maxSize; requestedFPS = fps; requestedBitrate = bitrate
+        init(
+            maxSize: Int, fps: Int, bitrate: Int, codec: String, localBitrateMbps: Int? = nil,
+            internetBitrateMbps: Int? = nil
+        ) {
+            requestedSize = maxSize
+            requestedFPS = fps
+            requestedBitrate = bitrate
             self.maxSize = min(max(maxSize, 320), 2_560)
             self.fps = min(max(fps, 5), 60)
             self.bitrate = min(max(bitrate, 100_000), 30_000_000)
             self.codec = codec.lowercased() == "h265" ? "h265" : "h264"
-            self.localBitrateMbps = localBitrateMbps; self.internetBitrateMbps = internetBitrateMbps
+            self.localBitrateMbps = localBitrateMbps
+            self.internetBitrateMbps = internetBitrateMbps
         }
     }
 
@@ -633,25 +726,29 @@ final class GoogleScreenReceiver: NSObject {
     private var voidContinuations: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var signalWriteTasks: [UUID: Task<Void, Never>] = [:]
 
-    init(client: RelayWebSocketClient? = nil, realtimeResource: String? = nil, viewOnlyProjection: Bool = false,
-         supportsLiveBitrate: Bool = false,
-         signalSender: (@MainActor (GoogleScreenMediaSignal) async throws -> Void)? = nil,
-         onStatus: @escaping @MainActor (String) -> Void = { _ in },
-         onFailure: @escaping @MainActor () -> Void) {
+    init(
+        client: RelayWebSocketClient? = nil, realtimeResource: String? = nil, viewOnlyProjection: Bool = false,
+        supportsLiveBitrate: Bool = false,
+        signalSender: (@MainActor (GoogleScreenMediaSignal) async throws -> Void)? = nil,
+        onStatus: @escaping @MainActor (String) -> Void = { _ in },
+        onFailure: @escaping @MainActor () -> Void
+    ) {
         self.client = client
         self.supportsLiveBitrate = supportsLiveBitrate
         self.viewOnlyProjection = viewOnlyProjection
         self.realtimeResource = realtimeResource
-        self.signalSender = signalSender ?? { signal in
-            guard let client else { throw GatewayError.closed }
-            _ = try await client.send(kind: .screenSignal, payload: signal)
-        }
+        self.signalSender =
+            signalSender ?? { signal in
+                guard let client else { throw GatewayError.closed }
+                _ = try await client.send(kind: .screenSignal, payload: signal)
+            }
         self.onFailure = onFailure
         self.onStatus = onStatus
         let callbackBox = GoogleScreenCallbackBox()
         self.callbackBox = callbackBox
-        self.frameSink = GoogleScreenFrameSink(onFailure: { [weak callbackBox] in callbackBox?.failed() },
-                                               onFirstFrame: { [weak callbackBox] in callbackBox?.firstFrame() })
+        self.frameSink = GoogleScreenFrameSink(
+            onFailure: { [weak callbackBox] in callbackBox?.failed() },
+            onFirstFrame: { [weak callbackBox] in callbackBox?.firstFrame() })
         super.init()
         callbackBox.owner = self
     }
@@ -659,7 +756,8 @@ final class GoogleScreenReceiver: NSObject {
     var controlGeneration: String { session }
 
     func start(token: String, options: Options) async throws -> Geometry {
-        quality = MirrorStreamQuality(requestedSize: options.requestedSize, requestedFPS: options.requestedFPS,
+        quality = MirrorStreamQuality(
+            requestedSize: options.requestedSize, requestedFPS: options.requestedFPS,
             requestedBitrate: options.requestedBitrate,
             requestedCodec: MirrorStreamQuality.Codec(rawValue: options.codec) ?? .h264,
             admittedBitrate: options.bitrate)
@@ -669,12 +767,14 @@ final class GoogleScreenReceiver: NSObject {
         guard Self.webRTCInitialized else { throw GoogleScreenReceiverError.unavailable }
         session = UUID().uuidString.lowercased()
         if supportsLiveBitrate {
-            let control = GoogleScreenBitrateControl(session: session,
+            let control = GoogleScreenBitrateControl(
+                session: session,
                 localMbps: min(20, options.localBitrateMbps ?? options.bitrate / 1_000_000),
-                internetMbps: min(20, options.internetBitrateMbps ?? options.bitrate / 1_000_000)) { [weak self] signal in
-                    guard let self else { throw GatewayError.closed }
-                    try await sendTracked(signal)
-                }
+                internetMbps: min(20, options.internetBitrateMbps ?? options.bitrate / 1_000_000)
+            ) { [weak self] signal in
+                guard let self else { throw GatewayError.closed }
+                try await sendTracked(signal)
+            }
             bitrateControl = control
             control.onChange = { [weak self, weak control] in
                 guard let self, let control else { return }
@@ -687,7 +787,8 @@ final class GoogleScreenReceiver: NSObject {
         await GoogleScreenDiagnostics.shared.reset(session: session)
         let trafficSession = session
         trafficSource?.retire()
-        trafficSource = ApplicationTrafficSource(route: .googleVideo, basis: .googleRTPAndControlPayload,
+        trafficSource = ApplicationTrafficSource(
+            route: .googleVideo, basis: .googleRTPAndControlPayload,
             observationProvider: { await GoogleScreenDiagnostics.shared.trafficObservation(session: trafficSession) })
         do {
             let configuration = RTCConfiguration()
@@ -697,11 +798,13 @@ final class GoogleScreenReceiver: NSObject {
             configuration.tcpCandidatePolicy = .disabled
             configuration.continualGatheringPolicy = .gatherContinually
             configuration.iceServers = [RTCIceServer(urlStrings: ["stun:stun.cloudflare.com:3478"])]
-            let factory = RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(),
+            let factory = RTCPeerConnectionFactory(
+                encoderFactory: RTCDefaultVideoEncoderFactory(),
                 decoderFactory: GoogleMeasuredVideoDecoderFactory(telemetry: decoderTelemetry))
             self.factory = factory
             let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
-            guard let peer = factory.peerConnection(with: configuration, constraints: constraints, delegate: self) else {
+            guard let peer = factory.peerConnection(with: configuration, constraints: constraints, delegate: self)
+            else {
                 throw GoogleScreenReceiverError.unavailable
             }
             self.peer = peer
@@ -711,21 +814,25 @@ final class GoogleScreenReceiver: NSObject {
                 throw GoogleScreenReceiverError.unavailable
             }
             if realtimeResource == nil || realtimeGatewayControl != nil {
-            let controlConfiguration = RTCDataChannelConfiguration()
-            controlConfiguration.isOrdered = true
-            controlConfiguration.maxPacketLifeTime = -1
-            controlConfiguration.maxRetransmits = -1
-            controlConfiguration.isNegotiated = false
-            let label = realtimeGatewayControl == nil ? RelayGoogleControlContract.label : GatewayRealtimeControl.label
-            controlConfiguration.protocol = label
-            guard let control = peer.dataChannel(
-                forLabel: label,
-                configuration: controlConfiguration
-            ) else { throw GoogleScreenReceiverError.unavailable }
-            control.delegate = self
-            controlChannel = control
+                let controlConfiguration = RTCDataChannelConfiguration()
+                controlConfiguration.isOrdered = true
+                controlConfiguration.maxPacketLifeTime = -1
+                controlConfiguration.maxRetransmits = -1
+                controlConfiguration.isNegotiated = false
+                let label =
+                    realtimeGatewayControl == nil ? RelayGoogleControlContract.label : GatewayRealtimeControl.label
+                controlConfiguration.protocol = label
+                guard
+                    let control = peer.dataChannel(
+                        forLabel: label,
+                        configuration: controlConfiguration
+                    )
+                else { throw GoogleScreenReceiverError.unavailable }
+                control.delegate = self
+                controlChannel = control
             }
-            let setupBudget = recoveryRemaining?().map { min(MirrorTiming.receiverSetup, .seconds($0)) }
+            let setupBudget =
+                recoveryRemaining?().map { min(MirrorTiming.receiverSetup, .seconds($0)) }
                 ?? MirrorTiming.receiverSetup
             guard setupBudget > .zero else { throw GoogleScreenReceiverError.setupTimedOut }
             setupTimeout = Task { @MainActor [weak self] in
@@ -734,7 +841,8 @@ final class GoogleScreenReceiver: NSObject {
             }
             let offer = try await createOffer(peer, constraints: constraints)
             try await setLocalDescription(offer, on: peer)
-            let signal = GoogleScreenMediaSignal(session: session, type: .offer, token: token,
+            let signal = GoogleScreenMediaSignal(
+                session: session, type: .offer, token: token,
                 maxSize: options.maxSize, fps: options.fps, bitrate: options.bitrate,
                 codec: options.codec, sdp: offer.sdp, captureProgressVersion: 2)
             guard signal.isValid else { throw GoogleScreenReceiverError.invalidOptions }
@@ -757,7 +865,8 @@ final class GoogleScreenReceiver: NSObject {
                 if !mediaConnected { try await withCheckedThrowingContinuation { mediaContinuation = $0 } }
                 guard !callbacksSuppressed else { throw terminalError ?? CancellationError() }
                 if realtimeGatewayControl == nil {
-                    setupTimeout?.cancel(); setupTimeout = nil
+                    setupTimeout?.cancel()
+                    setupTimeout = nil
                     return geometry
                 }
             }
@@ -766,14 +875,17 @@ final class GoogleScreenReceiver: NSObject {
                 controlRegistered = true
                 await GoogleScreenDiagnostics.shared.controlConnected()
                 await ProductDiagnostics.shared.record("screen.googleControlReady")
-                setupTimeout?.cancel(); setupTimeout = nil
+                setupTimeout?.cancel()
+                setupTimeout = nil
                 return geometry
             }
-            let transport = RelayGoogleControlTransport(generation: session, token: token,
+            let transport = RelayGoogleControlTransport(
+                generation: session, token: token,
                 sendFrame: { [weak self] frame in
                     guard let self else { return false }
                     return await self.sendControlFrame(frame)
-                }, failTransport: { [weak self] in
+                },
+                failTransport: { [weak self] in
                     await self?.controlTransportFailed()
                 })
             guard let client else { throw GatewayError.closed }
@@ -789,7 +901,8 @@ final class GoogleScreenReceiver: NSObject {
             for frame in earlyControl.registered() { client.offerGoogleControlFrame(frame, generation: session) }
             await GoogleScreenDiagnostics.shared.controlConnected()
             await ProductDiagnostics.shared.record("screen.googleControlReady")
-            setupTimeout?.cancel(); setupTimeout = nil
+            setupTimeout?.cancel()
+            setupTimeout = nil
             return geometry
         } catch {
             stopInternal(resumeWith: error)
@@ -799,20 +912,24 @@ final class GoogleScreenReceiver: NSObject {
 
     func handle(_ envelope: RelayEnvelope) async {
         guard !callbacksSuppressed, envelope.kind == .screenSignal,
-              let signal = try? envelope.decodedPayload(as: GoogleScreenMediaSignal.self),
-              signal.resourceID == realtimeResource, signal.session == session, signal.isValid else { return }
+            let signal = try? envelope.decodedPayload(as: GoogleScreenMediaSignal.self),
+            signal.resourceID == realtimeResource, signal.session == session, signal.isValid
+        else { return }
         do {
             switch signal.type {
             case .answer:
                 guard !remoteDescriptionSet, let peer, let sdp = signal.sdp,
-                      let width = signal.physicalWidth, let height = signal.physicalHeight else {
+                    let width = signal.physicalWidth, let height = signal.physicalHeight
+                else {
                     throw GoogleScreenReceiverError.invalidSignal
                 }
                 progressV2 = signal.captureProgressVersion == 2
                 _ = geometryFence.admit(signal.stats?.captureGeneration)
                 physicalGeometry = Geometry(physicalWidth: width, physicalHeight: height)
                 if let stats = signal.stats {
-                    observeCapture(stats, progressV2: progressV2); quality?.observe(stats, codec: signal.codec); onQualityChange?()
+                    observeCapture(stats, progressV2: progressV2)
+                    quality?.observe(stats, codec: signal.codec)
+                    onQualityChange?()
                 }
                 let answer = RTCSessionDescription(type: .answer, sdp: sdp)
                 try await setRemoteDescription(answer, on: peer)
@@ -828,17 +945,17 @@ final class GoogleScreenReceiver: NSObject {
                 }
                 let candidate = RTCIceCandidate(sdp: text, sdpMLineIndex: Int32(line), sdpMid: signal.mid)
                 if remoteDescriptionSet {
-                    do { try await add(candidate, to: peer) }
-                    catch { if !mediaConnected { throw error } }
-                }
-                else {
+                    do { try await add(candidate, to: peer) } catch { if !mediaConnected { throw error } }
+                } else {
                     guard queuedCandidates.count < 64 else { throw GoogleScreenReceiverError.invalidSignal }
                     queuedCandidates.append(candidate)
                 }
             case .stats:
                 guard geometryFence.admit(progressV2 ? signal.stats?.captureGeneration : nil) else { return }
-                if !viewOnlyProjection, progressV2, let old = physicalGeometry, let width = signal.physicalWidth, let height = signal.physicalHeight,
-                   [width, height].sorted() != [old.physicalWidth, old.physicalHeight].sorted() {
+                if !viewOnlyProjection, progressV2, let old = physicalGeometry, let width = signal.physicalWidth,
+                    let height = signal.physicalHeight,
+                    [width, height].sorted() != [old.physicalWidth, old.physicalHeight].sorted()
+                {
                     failed(.transportFailed, reason: .geometryChanged)
                     return
                 }
@@ -847,7 +964,8 @@ final class GoogleScreenReceiver: NSObject {
                 }
                 if let stats = signal.stats {
                     observeCapture(stats, progressV2: progressV2)
-                    quality?.observe(stats, codec: signal.codec); onQualityChange?()
+                    quality?.observe(stats, codec: signal.codec)
+                    onQualityChange?()
                     await GoogleScreenDiagnostics.shared.sender(stats, codec: signal.codec)
                 }
             case .failed:
@@ -866,9 +984,12 @@ final class GoogleScreenReceiver: NSObject {
 
     func observeCapture(_ stats: GoogleScreenSendStats, progressV2: Bool) {
         if firstFramePolicy.screenIsOff { _ = firstFramePolicy.poll(at: ProcessInfo.processInfo.systemUptime) }
-        firstFramePolicy.observe(realFrames: stats.realFramesCaptured, displayState: stats.displayState,
-            generation: progressV2 ? stats.captureGeneration : nil, generationFrames: progressV2 ? stats.generationFrames : nil,
-            ageMilliseconds: stats.lastRealFrameAgeMilliseconds, captureState: stats.captureState, at: ProcessInfo.processInfo.systemUptime)
+        firstFramePolicy.observe(
+            realFrames: stats.realFramesCaptured, displayState: stats.displayState,
+            generation: progressV2 ? stats.captureGeneration : nil,
+            generationFrames: progressV2 ? stats.generationFrames : nil,
+            ageMilliseconds: stats.lastRealFrameAgeMilliseconds, captureState: stats.captureState,
+            at: ProcessInfo.processInfo.systemUptime)
         checkCapture()
     }
 
@@ -881,8 +1002,13 @@ final class GoogleScreenReceiver: NSObject {
     func setVideoPaused(_ paused: Bool) {
         guard videoPaused != paused else { return }
         videoPaused = paused
-        if paused { captureWatchdog?.cancel(); captureWatchdog = nil }
-        else { firstFramePolicy.retry(at: ProcessInfo.processInfo.systemUptime); checkCapture() }
+        if paused {
+            captureWatchdog?.cancel()
+            captureWatchdog = nil
+        } else {
+            firstFramePolicy.retry(at: ProcessInfo.processInfo.systemUptime)
+            checkCapture()
+        }
     }
 
     private func checkCapture() {
@@ -914,7 +1040,9 @@ final class GoogleScreenReceiver: NSObject {
 
     private func publishCaptureIfChanged() {
         let snapshot = MirrorCaptureSnapshot(state: captureState, policy: firstFramePolicy)
-        guard snapshot != lastCaptureSnapshot || firstFramePolicy.rendererEpoch != lastPublishedCaptureEpoch else { return }
+        guard snapshot != lastCaptureSnapshot || firstFramePolicy.rendererEpoch != lastPublishedCaptureEpoch else {
+            return
+        }
         lastCaptureSnapshot = snapshot
         lastPublishedCaptureEpoch = firstFramePolicy.rendererEpoch
         onCaptureStateChange?()
@@ -922,8 +1050,10 @@ final class GoogleScreenReceiver: NSObject {
 
     private func reconcileCaptureWatchdog() {
         guard captureConnected, !callbacksSuppressed, !videoPaused,
-              (captureState == .waiting && firstFramePolicy.realFrames != nil && firstFramePolicy.displayState == "on") else {
-            captureWatchdog?.cancel(); captureWatchdog = nil
+            (captureState == .waiting && firstFramePolicy.realFrames != nil && firstFramePolicy.displayState == "on")
+        else {
+            captureWatchdog?.cancel()
+            captureWatchdog = nil
             return
         }
         guard captureWatchdog == nil else { return }
@@ -936,15 +1066,16 @@ final class GoogleScreenReceiver: NSObject {
         }
     }
 
-    func attachVideo(_ connection: NWConnection, alreadyStarted: Bool = false) { frameSink.attach(connection, alreadyStarted: alreadyStarted) }
+    func attachVideo(_ connection: NWConnection, alreadyStarted: Bool = false) {
+        frameSink.attach(connection, alreadyStarted: alreadyStarted)
+    }
 
     func refresh() {
         guard !callbacksSuppressed, offerSent else { return }
         let signal = GoogleScreenMediaSignal(session: session, type: .refresh)
         Task { @MainActor [weak self] in
             guard let self, !callbacksSuppressed else { return }
-            do { try await signalSender(boundSignal(signal)) }
-            catch {
+            do { try await signalSender(boundSignal(signal)) } catch {
                 guard !callbacksSuppressed else { return }
                 await ProductDiagnostics.shared.record("screen.refreshHintFailed.keptMedia")
             }
@@ -994,7 +1125,8 @@ final class GoogleScreenReceiver: NSObject {
 
     func sendGatewayControl(_ frame: Data) async -> Bool {
         guard realtimeGatewayControl != nil, controlRegistered,
-              frame.count <= GatewayRealtimeControl.maximumFrameBytes else { return false }
+            frame.count <= GatewayRealtimeControl.maximumFrameBytes
+        else { return false }
         return await sendControlFrame(frame)
     }
 
@@ -1003,26 +1135,35 @@ final class GoogleScreenReceiver: NSObject {
         defer { Task { await controlSendTurns.release(0) } }
         guard !Task.isCancelled else { return false }
         guard !callbacksSuppressed, let channel = controlChannel, channel.readyState == .open,
-              !frame.isEmpty, frame.count <= RelayGoogleControlContract.maximumFrameBytes else { return false }
+            !frame.isEmpty, frame.count <= RelayGoogleControlContract.maximumFrameBytes
+        else { return false }
         let deadline = ProcessInfo.processInfo.systemUptime + MirrorTiming.controlDrainSeconds
         let size = UInt64(frame.count)
         while true {
             let revision = controlCapacity.revision(0)
             if channel.bufferedAmount <= RelayGoogleControlContract.maximumBufferedBytes - size { break }
             guard !callbacksSuppressed, controlChannel === channel, channel.readyState == .open,
-                  ProcessInfo.processInfo.systemUptime < deadline else {
+                ProcessInfo.processInfo.systemUptime < deadline
+            else {
                 if realtimeGatewayControl == nil { failed(.transportFailed, reason: .controlBackpressure) }
                 return false
             }
-            do { try await controlCapacity.wait(lane: 0, after: revision, timeout: max(0.01, deadline - ProcessInfo.processInfo.systemUptime)) }
-            catch {
-                if !Task.isCancelled, !callbacksSuppressed, realtimeGatewayControl == nil { failed(.transportFailed, reason: .controlBackpressure) }
+            do {
+                try await controlCapacity.wait(
+                    lane: 0, after: revision, timeout: max(0.01, deadline - ProcessInfo.processInfo.systemUptime))
+            } catch {
+                if !Task.isCancelled, !callbacksSuppressed, realtimeGatewayControl == nil {
+                    failed(.transportFailed, reason: .controlBackpressure)
+                }
                 return false
             }
         }
         let accepted = channel.sendData(RTCDataBuffer(data: frame, isBinary: true))
-        if accepted { await GoogleScreenDiagnostics.shared.controlSent(bytes: frame.count, session: session) }
-        else if realtimeGatewayControl == nil { failed(.transportFailed, reason: .controlSend) }
+        if accepted {
+            await GoogleScreenDiagnostics.shared.controlSent(bytes: frame.count, session: session)
+        } else if realtimeGatewayControl == nil {
+            failed(.transportFailed, reason: .controlSend)
+        }
         return accepted
     }
 
@@ -1034,7 +1175,8 @@ final class GoogleScreenReceiver: NSObject {
         case .open:
             guard !controlOpened else { return }
             controlOpened = true
-            controlContinuation?.resume(); controlContinuation = nil
+            controlContinuation?.resume()
+            controlContinuation = nil
         case .closing, .closed:
             failed(.transportFailed, reason: .controlClosed)
         case .connecting:
@@ -1046,20 +1188,29 @@ final class GoogleScreenReceiver: NSObject {
 
     fileprivate func receivedControlFrame(_ frame: Data, from channel: RTCDataChannel) {
         guard !callbacksSuppressed, controlOpened, controlChannel === channel,
-              !frame.isEmpty, frame.count <= RelayGoogleControlContract.maximumFrameBytes else {
+            !frame.isEmpty, frame.count <= RelayGoogleControlContract.maximumFrameBytes
+        else {
             failed(.transportFailed, reason: .controlFrame)
             return
         }
         if let realtimeGatewayControl {
-            guard controlRegistered else { failed(.transportFailed, reason: .controlFrame); return }
-            do { try realtimeGatewayControl.receive(frame) }
-            catch { failed(.transportFailed, reason: .controlFrame); return }
+            guard controlRegistered else {
+                failed(.transportFailed, reason: .controlFrame)
+                return
+            }
+            do { try realtimeGatewayControl.receive(frame) } catch {
+                failed(.transportFailed, reason: .controlFrame)
+                return
+            }
         } else {
             do {
                 for buffered in try earlyControl.offer(frame, registered: controlRegistered) {
                     client?.offerGoogleControlFrame(buffered, generation: session)
                 }
-            } catch { failed(.transportFailed, reason: .controlFrame); return }
+            } catch {
+                failed(.transportFailed, reason: .controlFrame)
+                return
+            }
         }
         lastControlProgress = ProcessInfo.processInfo.systemUptime
         let trafficSession = session
@@ -1074,35 +1225,49 @@ final class GoogleScreenReceiver: NSObject {
     private func finishGeometry(_ value: Geometry) {
         guard answeredGeometry == nil, terminalError == nil else { return }
         answeredGeometry = value
-        geometryContinuation?.resume(returning: value); geometryContinuation = nil
+        geometryContinuation?.resume(returning: value)
+        geometryContinuation = nil
     }
 
     private func stopInternal(resumeWith error: Error) {
-        bitrateControl?.stop(); bitrateControl = nil
+        bitrateControl?.stop()
+        bitrateControl = nil
         controlCapacity.close()
-        realtimeGatewayControl?.close(); realtimeGatewayControl = nil
-        disconnectedRecovery?.cancel(); disconnectedRecovery = nil
+        realtimeGatewayControl?.close()
+        realtimeGatewayControl = nil
+        disconnectedRecovery?.cancel()
+        disconnectedRecovery = nil
         earlyControl = GoogleControlRegistrationBuffer()
         guard !callbacksSuppressed else { return }
         let endedSession = session
         Task { await GoogleScreenDiagnostics.shared.stopped(session: endedSession) }
         signalStopIfNeeded()
         callbacksSuppressed = true
-        trafficSource?.retire(); trafficSource = nil
-        setupTimeout?.cancel(); setupTimeout = nil
-        statsTask?.cancel(); statsTask = nil
-        captureWatchdog?.cancel(); captureWatchdog = nil
+        trafficSource?.retire()
+        trafficSource = nil
+        setupTimeout?.cancel()
+        setupTimeout = nil
+        statsTask?.cancel()
+        statsTask = nil
+        captureWatchdog?.cancel()
+        captureWatchdog = nil
         captureConnected = false
         terminalError = error
-        geometryContinuation?.resume(throwing: error); geometryContinuation = nil
-        controlContinuation?.resume(throwing: error); controlContinuation = nil
-        mediaContinuation?.resume(throwing: error); mediaContinuation = nil
+        geometryContinuation?.resume(throwing: error)
+        geometryContinuation = nil
+        controlContinuation?.resume(throwing: error)
+        controlContinuation = nil
+        mediaContinuation?.resume(throwing: error)
+        mediaContinuation = nil
         mediaConnected = false
         queuedCandidates.removeAll(keepingCapacity: false)
         localCandidates.removeAll()
-        let offers = offerContinuations.values; offerContinuations.removeAll(keepingCapacity: false)
-        let operations = voidContinuations.values; voidContinuations.removeAll(keepingCapacity: false)
-        let writes = signalWriteTasks.values; signalWriteTasks.removeAll(keepingCapacity: false)
+        let offers = offerContinuations.values
+        offerContinuations.removeAll(keepingCapacity: false)
+        let operations = voidContinuations.values
+        voidContinuations.removeAll(keepingCapacity: false)
+        let writes = signalWriteTasks.values
+        signalWriteTasks.removeAll(keepingCapacity: false)
         for task in writes { task.cancel() }
         for continuation in offers { continuation.resume(throwing: error) }
         for continuation in operations { continuation.resume(throwing: error) }
@@ -1112,9 +1277,13 @@ final class GoogleScreenReceiver: NSObject {
             Task { [client] in await client?.removeGoogleControlTransport(generation: generation) }
         }
         controlRegistered = false
-        let retirement = GoogleScreenNativeRetirement(peer: peer, factory: factory, track: remoteTrack,
+        let retirement = GoogleScreenNativeRetirement(
+            peer: peer, factory: factory, track: remoteTrack,
             controlChannel: controlChannel, renderer: self)
-        peer = nil; factory = nil; remoteTrack = nil; controlChannel = nil
+        peer = nil
+        factory = nil
+        remoteTrack = nil
+        controlChannel = nil
         Self.retirementQueue.async { retirement.drain() }
     }
 
@@ -1125,10 +1294,13 @@ final class GoogleScreenReceiver: NSObject {
         Task { [signalSender] in try? await signalSender(signal) }
     }
 
-    private func createOffer(_ peer: RTCPeerConnection, constraints: RTCMediaConstraints) async throws -> RTCSessionDescription {
+    private func createOffer(_ peer: RTCPeerConnection, constraints: RTCMediaConstraints) async throws
+        -> RTCSessionDescription
+    {
         guard !callbacksSuppressed else { throw terminalError ?? CancellationError() }
         let id = UUID()
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<RTCSessionDescription, Error>) in
+        return try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<RTCSessionDescription, Error>) in
             offerContinuations[id] = continuation
             peer.offer(for: constraints) { offer, error in
                 let result = GoogleUncheckedSendable(value: (offer, error))
@@ -1174,8 +1346,11 @@ final class GoogleScreenReceiver: NSObject {
 
     private func finishOffer(_ id: UUID, offer: RTCSessionDescription?, error: Error?) {
         guard let continuation = offerContinuations.removeValue(forKey: id) else { return }
-        if let offer { continuation.resume(returning: offer) }
-        else { continuation.resume(throwing: error ?? GoogleScreenReceiverError.unavailable) }
+        if let offer {
+            continuation.resume(returning: offer)
+        } else {
+            continuation.resume(throwing: error ?? GoogleScreenReceiverError.unavailable)
+        }
     }
 
     private func finishOperation(_ id: UUID, error: Error?) {
@@ -1220,7 +1395,8 @@ final class GoogleScreenReceiver: NSObject {
 
     private func attachRemoteTrackIfAvailable() {
         guard remoteTrack == nil,
-              let track = peer?.receivers.compactMap({ $0.track as? RTCVideoTrack }).first else { return }
+            let track = peer?.receivers.compactMap({ $0.track as? RTCVideoTrack }).first
+        else { return }
         remoteTrack = track
         track.add(self)
     }
@@ -1236,7 +1412,8 @@ final class GoogleScreenReceiver: NSObject {
                 guard !callbacksSuppressed, self.session == sampledSession else { return }
                 var value = parsed
                 if let sampledAt = value.sampledAtUptime {
-                    value.receivedFramesPerSecond = receivedFrameRate.sample(frames: value.framesReceived, at: sampledAt)
+                    value.receivedFramesPerSecond = receivedFrameRate.sample(
+                        frames: value.framesReceived, at: sampledAt)
                     quality?.receivedFPS = value.receivedFramesPerSecond
                     quality?.receivedFPSObservedAt = sampledAt
                     if value.frameWidth > 0 { quality?.width = value.frameWidth }
@@ -1268,7 +1445,8 @@ final class GoogleScreenReceiver: NSObject {
         var transportID: String?
         for item in report.statistics.values {
             if item.type == "inbound-rtp",
-               string(item.values["kind"]) == "video" || string(item.values["mediaType"]) == "video" {
+                string(item.values["kind"]) == "video" || string(item.values["mediaType"]) == "video"
+            {
                 result.packetsReceived = number(item.values["packetsReceived"])
                 result.packetsLost = number(item.values["packetsLost"])
                 result.bytesReceived = number(item.values["bytesReceived"])
@@ -1297,7 +1475,8 @@ final class GoogleScreenReceiver: NSObject {
         }
         let transport = transportID.flatMap { report.statistics[$0] }
         let pairID = transport.flatMap { string($0.values["selectedCandidatePairId"]) }
-        let pair = pairID.flatMap { report.statistics[$0] } ?? report.statistics.values
+        let pair =
+            pairID.flatMap { report.statistics[$0] } ?? report.statistics.values
             .filter { $0.type == "candidate-pair" && bool($0.values["selected"]) }
             .sorted { $0.id < $1.id }.first
             ?? report.statistics.values.filter {
@@ -1309,10 +1488,18 @@ final class GoogleScreenReceiver: NSObject {
             let local = string(pair.values["localCandidateId"]).flatMap { report.statistics[$0] }
             let remote = string(pair.values["remoteCandidateId"]).flatMap { report.statistics[$0] }
             let types = ["host", "srflx", "prflx", "relay"]
-            result.localCandidateType = local.flatMap { string($0.values["candidateType"]) }.flatMap { types.contains($0) ? $0 : nil }
-            result.remoteCandidateType = remote.flatMap { string($0.values["candidateType"]) }.flatMap { types.contains($0) ? $0 : nil }
-            result.transportProtocol = local.flatMap { string($0.values["protocol"]) }.flatMap { ["udp", "tcp"].contains($0) ? $0 : nil }
-            result.relayProtocol = local.flatMap { string($0.values["relayProtocol"]) }.flatMap { ["udp", "tcp", "tls"].contains($0) ? $0 : nil }
+            result.localCandidateType = local.flatMap { string($0.values["candidateType"]) }.flatMap {
+                types.contains($0) ? $0 : nil
+            }
+            result.remoteCandidateType = remote.flatMap { string($0.values["candidateType"]) }.flatMap {
+                types.contains($0) ? $0 : nil
+            }
+            result.transportProtocol = local.flatMap { string($0.values["protocol"]) }.flatMap {
+                ["udp", "tcp"].contains($0) ? $0 : nil
+            }
+            result.relayProtocol = local.flatMap { string($0.values["relayProtocol"]) }.flatMap {
+                ["udp", "tcp", "tls"].contains($0) ? $0 : nil
+            }
         }
         return result
     }
@@ -1354,14 +1541,17 @@ extension GoogleScreenReceiver: RTCVideoRenderer {
         let y = storage.assumingMemoryBound(to: UInt8.self)
         let u = y.advanced(by: width * height)
         let v = u.advanced(by: chromaWidth * chromaHeight)
-        RTCYUVHelper.i420Rotate(source.dataY, srcStrideY: source.strideY,
-                srcU: source.dataU, srcStrideU: source.strideU,
-                srcV: source.dataV, srcStrideV: source.strideV,
-                dstY: y, dstStrideY: Int32(width), dstU: u, dstStrideU: Int32(chromaWidth),
-                dstV: v, dstStrideV: Int32(chromaWidth), width: Int32(sourceWidth),
-                height: Int32(sourceHeight), mode: frame.rotation)
-        let pixels = Data(bytesNoCopy: storage, count: size, deallocator: .custom { pointer, _ in pointer.deallocate() })
-        return GooglePackedI420(width: width, height: height,
+        RTCYUVHelper.i420Rotate(
+            source.dataY, srcStrideY: source.strideY,
+            srcU: source.dataU, srcStrideU: source.strideU,
+            srcV: source.dataV, srcStrideV: source.strideV,
+            dstY: y, dstStrideY: Int32(width), dstU: u, dstStrideU: Int32(chromaWidth),
+            dstV: v, dstStrideV: Int32(chromaWidth), width: Int32(sourceWidth),
+            height: Int32(sourceHeight), mode: frame.rotation)
+        let pixels = Data(
+            bytesNoCopy: storage, count: size, deallocator: .custom { pointer, _ in pointer.deallocate() })
+        return GooglePackedI420(
+            width: width, height: height,
             presentationTimeMicroseconds: UInt64(max(0, frame.timeStampNs / 1_000)), pixels: pixels,
             color: GoogleI420Color.from(frame))
     }
@@ -1370,14 +1560,20 @@ extension GoogleScreenReceiver: RTCVideoRenderer {
 private final class GoogleFirstDecodedReceipt: @unchecked Sendable {
     private let lock = NSLock()
     private var delivered = false
-    func take() -> Bool { lock.withLock {
-        guard !delivered else { return false }; delivered = true; return true
-    } }
+    func take() -> Bool {
+        lock.withLock {
+            guard !delivered else { return false }
+            delivered = true
+            return true
+        }
+    }
 }
 
 extension GoogleScreenReceiver: RTCPeerConnectionDelegate {
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChangeLocalCandidate local: RTCIceCandidate,
-                                   remoteCandidate remote: RTCIceCandidate, lastReceivedMs: Int32, changeReason: String) {
+    nonisolated func peerConnection(
+        _ peerConnection: RTCPeerConnection, didChangeLocalCandidate local: RTCIceCandidate,
+        remoteCandidate remote: RTCIceCandidate, lastReceivedMs: Int32, changeReason: String
+    ) {
         let carrier = GoogleScreenBitrateControl.carrier(local: local.sdp, remote: remote.sdp)
         Task { @MainActor [weak self] in
             guard let self, !callbacksSuppressed else { return }
@@ -1391,7 +1587,9 @@ extension GoogleScreenReceiver: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) { dataChannel.close() }
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
+        dataChannel.close()
+    }
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
         let text = candidate.sdp
@@ -1399,13 +1597,16 @@ extension GoogleScreenReceiver: RTCPeerConnectionDelegate {
         let line = Int(candidate.sdpMLineIndex)
         Task { @MainActor [weak self] in
             guard let self, !callbacksSuppressed, text.utf8.count <= 4_096, (mid?.utf8.count ?? 0) <= 64,
-                  (0...8).contains(line) else { return }
-            let signal = GoogleScreenMediaSignal(session: session, type: .candidate,
+                (0...8).contains(line)
+            else { return }
+            let signal = GoogleScreenMediaSignal(
+                session: session, type: .candidate,
                 candidate: text, mid: mid, mline: line)
-            do { try localCandidates.offer(signal, mediaConnected: mediaConnected) }
-            catch { failed(.invalidSignal); return }
-            do { try await flushLocalCandidates() }
-            catch { failed(.transportFailed) }
+            do { try localCandidates.offer(signal, mediaConnected: mediaConnected) } catch {
+                failed(.invalidSignal)
+                return
+            }
+            do { try await flushLocalCandidates() } catch { failed(.transportFailed) }
         }
     }
 
@@ -1415,9 +1616,11 @@ extension GoogleScreenReceiver: RTCPeerConnectionDelegate {
             switch newState {
             case .connected:
                 mediaConnected = true
-                mediaContinuation?.resume(); mediaContinuation = nil
+                mediaContinuation?.resume()
+                mediaContinuation = nil
                 startCaptureWatchdog()
-                disconnectedRecovery?.cancel(); disconnectedRecovery = nil
+                disconnectedRecovery?.cancel()
+                disconnectedRecovery = nil
                 Task {
                     await ProductDiagnostics.shared.record("screen.googleConnected")
                     await GoogleScreenDiagnostics.shared.connected()
@@ -1434,10 +1637,14 @@ extension GoogleScreenReceiver: RTCPeerConnectionDelegate {
                         guard let self, !callbacksSuppressed else { return }
                         let received = frameSink.snapshot().framesDecoded
                         let progressed = received > frames || lastControlProgress > control
-                        frames = received; control = lastControlProgress
+                        frames = received
+                        control = lastControlProgress
                         let now = ProcessInfo.processInfo.systemUptime
                         if progressed { lastProgress = now }
-                        if GoogleICEDisconnectionGrace.retain(startedAt: lastProgress, now: now, progressed: progressed) { continue }
+                        if GoogleICEDisconnectionGrace.retain(startedAt: lastProgress, now: now, progressed: progressed)
+                        {
+                            continue
+                        }
                         disconnectedRecovery = nil
                         failed(.transportFailed, reason: .peerClosed)
                         Task { await ProductDiagnostics.shared.record("screen.googleDisconnectedTimeout") }
@@ -1452,8 +1659,10 @@ extension GoogleScreenReceiver: RTCPeerConnectionDelegate {
         }
     }
 
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection,
-                                    didStartReceivingOn transceiver: RTCRtpTransceiver) {
+    nonisolated func peerConnection(
+        _ peerConnection: RTCPeerConnection,
+        didStartReceivingOn transceiver: RTCRtpTransceiver
+    ) {
         Task { @MainActor [weak self] in self?.attachRemoteTrackIfAvailable() }
     }
 }

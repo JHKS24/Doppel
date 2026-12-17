@@ -1,6 +1,6 @@
 import AndroidRelayCore
-import Foundation
 import Darwin
+import Foundation
 import Network
 
 struct ScreenStreamFailureGate: Sendable {
@@ -36,19 +36,25 @@ final class ScreenStreamSession {
         var usesGoogleVideo: Bool { usesPredecodedVideo }
 
         mutating func negotiateVideoSuspension(capabilities: Set<String>, audioOnly: Bool = false) {
-            videoSuspensionSupported = !audioOnly && ScreenVideoSuspension.supported(capabilities: capabilities,
-                rawVideo: !usesPredecodedVideo)
+            videoSuspensionSupported =
+                !audioOnly
+                && ScreenVideoSuspension.supported(
+                    capabilities: capabilities,
+                    rawVideo: !usesPredecodedVideo)
         }
     }
     private static var nextDiagnosticOrdinal: UInt64 = 0
-    private let diagnosticOrdinal: UInt64 = { ScreenStreamSession.nextDiagnosticOrdinal &+= 1; return ScreenStreamSession.nextDiagnosticOrdinal }()
+    private let diagnosticOrdinal: UInt64 = {
+        ScreenStreamSession.nextDiagnosticOrdinal &+= 1
+        return ScreenStreamSession.nextDiagnosticOrdinal
+    }()
     private let diagnosticSession = UUID().uuidString
     private let diagnosticRole: Int
     private var diagnosticStarted = false
     private var diagnosticPath: GatewayPhysicalPath?
     private var diagnosticFPS: Double?
     private var lastAcknowledgedControlAt: TimeInterval?
-    private let scid = String(format: "%08x", UInt32.random(in: 1...0x7fffffff))
+    private let scid = String(format: "%08x", UInt32.random(in: 1...0x7fff_ffff))
     private var token = ""
     private let client: RelayWebSocketClient?
     private var gateway: GatewayConnection?
@@ -60,7 +66,8 @@ final class ScreenStreamSession {
     var guardConnection: GatewayConnection? { gateway }
     func gatewayScreenPath() async -> GatewayPhysicalPath? {
         guard let gateway, let resource = gatewayResource, !stopped, !gatewayAudioOnly,
-              gateway.ownsLiveResource(resource) else { return nil }
+            gateway.ownsLiveResource(resource)
+        else { return nil }
         guard gatewayRealtimeToken == nil else { return nil }
         let path = await gateway.physicalPath()
         guard gatewayResource == resource, !stopped, gateway.ownsLiveResource(resource) else { return nil }
@@ -127,7 +134,8 @@ final class ScreenStreamSession {
         guard !stopped else { return nil }
         if let googleReceiver { return googleReceiver.liveBitrateCap }
         guard ownsLiveGatewayResource, gatewayVideoPath != nil, let adaptation = gatewayAdaptation,
-              let carrier = adaptation.carrier else { return nil }
+            let carrier = adaptation.carrier
+        else { return nil }
         return MirrorLiveBitrateCap(carrier: carrier, megabits: adaptation.capMbps)
     }
 
@@ -135,18 +143,22 @@ final class ScreenStreamSession {
         guard !stopped else { return false }
         if let googleReceiver { return await googleReceiver.setLiveBitrateCap(megabits, for: carrier) }
         guard liveBitrateCap != nil, let adaptation = gatewayAdaptation,
-              adaptation.setBitrateCap(megabits, for: carrier) else { return false }
+            adaptation.setBitrateCap(megabits, for: carrier)
+        else { return false }
         guard adaptation.carrier == carrier else { return false }
         publishGatewayCap()
         return await applyGatewayBitrateCap(adaptation, megabits: megabits, carrier: carrier)
     }
 
-    private func applyGatewayBitrateCap(_ adaptation: GatewayVideoAdaptation, megabits: Int,
-                                       carrier: MirrorVideoCarrier) async -> Bool {
+    private func applyGatewayBitrateCap(
+        _ adaptation: GatewayVideoAdaptation, megabits: Int,
+        carrier: MirrorVideoCarrier
+    ) async -> Bool {
         do {
             guard try await adaptation.sample() else { return false }
             guard !stopped, ownsLiveGatewayResource, adaptation.carrier == carrier,
-                  adaptation.capMbps == megabits else { return false }
+                adaptation.capMbps == megabits
+            else { return false }
             rawBitrate = adaptation.bitrate
             gatewayQuality?.targetBitrate = Double(adaptation.bitrate)
             gatewayQuality?.adaptationFailure = nil
@@ -161,8 +173,7 @@ final class ScreenStreamSession {
     }
 
     private func publishGatewayCap() {
-        if let cap = liveBitrateCap { gatewayQuality?.useLiveCap(cap) }
-        else { gatewayQuality?.liveBitrateCap = nil }
+        if let cap = liveBitrateCap { gatewayQuality?.useLiveCap(cap) } else { gatewayQuality?.liveBitrateCap = nil }
         onQualityChange?()
     }
 
@@ -183,11 +194,14 @@ final class ScreenStreamSession {
         if let googleReceiver { return Self.displayAwake(displayState: googleReceiver.firstFramePolicy.displayState) }
         return rawDisplayAwake
     }
-    static func freshRawInteractive(_ interactive: Bool?, evidence: ProductReadEvidence?,
-                                    at now: TimeInterval = V2MonotonicClock.now()) -> Bool? {
+    static func freshRawInteractive(
+        _ interactive: Bool?, evidence: ProductReadEvidence?,
+        at now: TimeInterval = V2MonotonicClock.now()
+    ) -> Bool? {
         guard let evidence, evidence.observation.domain == .device,
-              evidence.observation.delivery == .live, evidence.decision == .applyFresh,
-              SnapshotFreshness(evidence: evidence).isFresh(at: now) else { return nil }
+            evidence.observation.delivery == .live, evidence.decision == .applyFresh,
+            SnapshotFreshness(evidence: evidence).isFresh(at: now)
+        else { return nil }
         return interactive
     }
     static func displayAwake(displayState: String?) -> Bool? {
@@ -204,18 +218,25 @@ final class ScreenStreamSession {
         googleReceiver?.retryCapture()
     }
     func phoneWakeRequested() {
-        if let googleReceiver { googleReceiver.phoneWakeRequested() }
-        else if rawDisplayAwake == false {
-            rawDisplayVersion &+= 1; rawCaptureEpoch &+= 1
-            rawDisplayAwake = nil; onCaptureStateChange?()
+        if let googleReceiver {
+            googleReceiver.phoneWakeRequested()
+        } else if rawDisplayAwake == false {
+            rawDisplayVersion &+= 1
+            rawCaptureEpoch &+= 1
+            rawDisplayAwake = nil
+            onCaptureStateChange?()
         }
     }
     func observeRawInteractive(_ interactive: Bool) {
-        guard interactive, googleReceiver == nil, gatewayRealtimeToken == nil, isGateway, !gatewayAudioOnly, !stopped else { return }
+        guard interactive, googleReceiver == nil, gatewayRealtimeToken == nil, isGateway, !gatewayAudioOnly, !stopped
+        else { return }
         rawDisplayVersion &+= 1
         let wasOff = rawDisplayAwake == false
         rawDisplayAwake = true
-        if wasOff { rawCaptureEpoch &+= 1; onCaptureStateChange?() }
+        if wasOff {
+            rawCaptureEpoch &+= 1
+            onCaptureStateChange?()
+        }
     }
     private var acceptedConnections = 0
     private var acceptTail: Task<Void, Never>?
@@ -224,25 +245,35 @@ final class ScreenStreamSession {
     private var remotePort: UInt16 = 0
     private let queue = DispatchQueue(label: "local.androidrelay.raw-streams")
 
-    init(client: RelayWebSocketClient, diagnosticRole: Int = 1, tunnelRoute: RelayTunnelRoute = .automatic,
-         onVideoStatus: @escaping @MainActor (String) -> Void = { _ in },
-         onFailure: @escaping @MainActor () -> Void) {
+    init(
+        client: RelayWebSocketClient, diagnosticRole: Int = 1, tunnelRoute: RelayTunnelRoute = .automatic,
+        onVideoStatus: @escaping @MainActor (String) -> Void = { _ in },
+        onFailure: @escaping @MainActor () -> Void
+    ) {
         self.diagnosticRole = diagnosticRole
-        self.client = client; self.onFailure = onFailure
-        self.tunnelRoute = tunnelRoute; self.onVideoStatus = onVideoStatus
+        self.client = client
+        self.onFailure = onFailure
+        self.tunnelRoute = tunnelRoute
+        self.onVideoStatus = onVideoStatus
     }
 
-    init(gateway: GatewayConnection, diagnosticRole: Int = 1, realtimeClient: RelayWebSocketClient? = nil,
-         initialDisplayState: (@MainActor () async throws -> GatewayUtilityResult.DisplayState?)? = nil,
-         onFailure: @escaping @MainActor () -> Void) {
+    init(
+        gateway: GatewayConnection, diagnosticRole: Int = 1, realtimeClient: RelayWebSocketClient? = nil,
+        initialDisplayState: (@MainActor () async throws -> GatewayUtilityResult.DisplayState?)? = nil,
+        onFailure: @escaping @MainActor () -> Void
+    ) {
         self.diagnosticRole = diagnosticRole
         gateway.router.observeSequenceRejections { ProductDiagnostics.shared.recordGatewaySequenceRejection($0) }
-        self.gateway = gateway; self.client = realtimeClient; tunnelRoute = .relay
+        self.gateway = gateway
+        self.client = realtimeClient
+        tunnelRoute = .relay
         self.initialDisplayState = initialDisplayState
-        onVideoStatus = { _ in }; self.onFailure = onFailure
+        onVideoStatus = { _ in }
+        self.onFailure = onFailure
     }
 
-    nonisolated static func gatewayOptions(_ options: ScrcpyOptions, realtime: Bool, liveBitrate: Bool) -> ScrcpyOptions {
+    nonisolated static func gatewayOptions(_ options: ScrcpyOptions, realtime: Bool, liveBitrate: Bool) -> ScrcpyOptions
+    {
         var result = options
         result.maxSize = min(options.maxSize, 2560)
         result.maxFPS = min(options.maxFPS, 60)
@@ -254,101 +285,117 @@ final class ScreenStreamSession {
     }
 
     private func gatewayOptions(_ options: ScrcpyOptions, audioOnly: Bool) -> ScrcpyOptions {
-        let realtime = !audioOnly && gateway?.supportsRealtimeSignaling == true &&
-            (client != nil || options.viewOnlyProjection) && gateway?.capabilities.contains(RealtimeScreenSignal.capability) == true
-        return Self.gatewayOptions(options, realtime: realtime,
+        let realtime =
+            !audioOnly && gateway?.supportsRealtimeSignaling == true && (client != nil || options.viewOnlyProjection)
+            && gateway?.capabilities.contains(RealtimeScreenSignal.capability) == true
+        return Self.gatewayOptions(
+            options, realtime: realtime,
             liveBitrate: gateway?.capabilities.contains(GoogleScreenMediaSignal.bitrateCapability) == true)
     }
 
-    func startGateway(options: ScrcpyOptions, audioOnly: Bool = false,
-                      captureMode: AudioCaptureMode = .compatible) async throws -> Launch {
+    func startGateway(
+        options: ScrcpyOptions, audioOnly: Bool = false,
+        captureMode: AudioCaptureMode = .compatible
+    ) async throws -> Launch {
         let options = gatewayOptions(options, audioOnly: audioOnly)
         let inbox = try await prepareGateway(options: options, audioOnly: audioOnly, captureMode: captureMode)
         guard gateway != nil, gatewayResource != nil, !stopped else { throw GatewayError.closed }
         if !audioOnly { startDiagnosticSampling() }
         var geometry: GoogleScreenReceiver.Geometry?
         if let token = gatewayRealtimeToken, let gateway, let id = gatewayResource {
-            let receiver = GoogleScreenReceiver(client: client, realtimeResource: id, viewOnlyProjection: viewOnlyProjection,
+            let receiver = GoogleScreenReceiver(
+                client: client, realtimeResource: id, viewOnlyProjection: viewOnlyProjection,
                 supportsLiveBitrate: gateway.capabilities.contains(GoogleScreenMediaSignal.bitrateCapability),
-                signalSender: { try await gateway.signal($0) }) { [weak self] in self?.fail() }
+                signalSender: { try await gateway.signal($0) }
+            ) { [weak self] in self?.fail() }
             receiver.onCaptureStateChange = { [weak self] in self?.onCaptureStateChange?() }
             receiver.onQualityChange = { [weak self] in self?.onQualityChange?() }
             googleReceiver = receiver
             if gatewayRealtimeControl {
-                let control = GatewayRealtimeControl(router: gateway.router, route: gateway.route, resource: id) { [weak receiver] bytes in
+                let control = GatewayRealtimeControl(router: gateway.router, route: gateway.route, resource: id) {
+                    [weak receiver] bytes in
                     guard let receiver else { throw GatewayError.closed }
                     guard await receiver.sendGatewayControl(bytes) else { throw ProductError.notConnected }
                 }
                 receiver.realtimeGatewayControl = control
                 self.gateway = gateway.withRealtimeControl(control)
             }
-            geometry = try await receiver.start(token: token, options: .init(maxSize: options.maxSize,
-                fps: options.maxFPS, bitrate: options.gatewayBitRateCeilingMbps * 1_000_000,
-                codec: options.videoCodec.rawValue,
-                localBitrateMbps: options.gatewayLocalBitRateMbps ?? options.videoBitRateMbps,
-                internetBitrateMbps: options.gatewayLocalBitRateMbps == nil ? min(8, options.videoBitRateMbps) : options.videoBitRateMbps))
+            geometry = try await receiver.start(
+                token: token,
+                options: .init(
+                    maxSize: options.maxSize,
+                    fps: options.maxFPS, bitrate: options.gatewayBitRateCeilingMbps * 1_000_000,
+                    codec: options.videoCodec.rawValue,
+                    localBitrateMbps: options.gatewayLocalBitRateMbps ?? options.videoBitRateMbps,
+                    internetBitrateMbps: options.gatewayLocalBitRateMbps == nil
+                        ? min(8, options.videoBitRateMbps) : options.videoBitRateMbps))
             guard !stopped, !Task.isCancelled else { throw CancellationError() }
         }
-        let handoff = try RendererLocalHandoff(lanes: audioOnly ? [.audio] : (viewOnlyProjection ? [.video] : [.video, .control]),
+        let handoff = try RendererLocalHandoff(
+            lanes: audioOnly ? [.audio] : (viewOnlyProjection ? [.video] : [.video, .control]),
             accepted: { [weak self] connection, lane in self?.acceptGateway(connection, lane: lane) },
             failed: { [weak self] in self?.fail(gatewayError: GatewayError.closed, stage: .rendererHandoff) })
         localHandoff = handoff
         let port = try await handoff.start()
         if let raw = gatewayRawVideo {
-            gatewayTasks.append(Task.detached { [weak self] in
+            gatewayTasks.append(
+                Task.detached { [weak self] in
+                    var stage = ScreenGatewayDiagnosticStage.inbox
+                    do {
+                        stage = .rendererAttach
+                        guard let self else { return }
+                        let connection = try await self.gatewayConnection(lane: 0)
+                        while !Task.isCancelled {
+                            stage = .inbox
+                            let packet = try await raw.next()
+                            try Task.checkCancellation()
+                            stage = .rendererWrite
+                            try await Self.write(packet.bytes, to: connection)
+                        }
+                    } catch {
+                        if stage == .inbox, error as? GatewayError == .closed, inbox.hasEnded(0) {
+                            stage = .videoEnd
+                        }
+                        await self?.fail(gatewayError: error, stage: stage)
+                    }
+                })
+        }
+        gatewayTasks.append(
+            Task { [weak self] in
                 var stage = ScreenGatewayDiagnosticStage.inbox
                 do {
-                    stage = .rendererAttach
-                    guard let self else { return }
-                    let connection = try await self.gatewayConnection(lane: 0)
                     while !Task.isCancelled {
                         stage = .inbox
-                        let packet = try await raw.next()
-                        try Task.checkCancellation()
+                        let media = try await inbox.next()
+                        guard let self, !stopped else { return }
+                        stage = .mediaValidation
+                        if gatewayRealtimeToken != nil && media.lane != 2 { throw V2Error.invalid }
+                        if media.lane == 0 && !media.end { gatewayVideoBytes += Int64(media.bytes.count) }
+                        if media.lane == 0 && !media.end {
+                            gatewayObservation.receive(media.bytes)
+                            gatewayQuality?.codec = gatewayObservation.codec
+                            gatewayQuality?.width = gatewayObservation.width
+                            gatewayQuality?.height = gatewayObservation.height
+                            onQualityChange?()
+                        }
+                        if media.end {
+                            stage = media.lane == 0 ? .videoEnd : media.lane == 1 ? .audioEnd : .controlEnd
+                            throw GatewayError.closed
+                        }
+                        stage = .rendererAttach
+                        let connection = try await gatewayConnection(lane: media.lane)
                         stage = .rendererWrite
-                        try await Self.write(packet.bytes, to: connection)
+                        try await Self.write(media.bytes, to: connection)
                     }
-                } catch {
-                    if stage == .inbox, error as? GatewayError == .closed, inbox.hasEnded(0) {
-                        stage = .videoEnd
-                    }
-                    await self?.fail(gatewayError: error, stage: stage)
-                }
+                } catch { self?.fail(gatewayError: error, stage: stage) }
             })
-        }
-        gatewayTasks.append(Task { [weak self] in
-            var stage = ScreenGatewayDiagnosticStage.inbox
-            do {
-                while !Task.isCancelled {
-                    stage = .inbox
-                    let media = try await inbox.next()
-                    guard let self, !stopped else { return }
-                    stage = .mediaValidation
-                    if gatewayRealtimeToken != nil && media.lane != 2 { throw V2Error.invalid }
-                    if media.lane == 0 && !media.end { gatewayVideoBytes += Int64(media.bytes.count) }
-                    if media.lane == 0 && !media.end {
-                        gatewayObservation.receive(media.bytes)
-                        gatewayQuality?.codec = gatewayObservation.codec
-                        gatewayQuality?.width = gatewayObservation.width
-                        gatewayQuality?.height = gatewayObservation.height
-                        onQualityChange?()
-                    }
-                    if media.end {
-                        stage = media.lane == 0 ? .videoEnd : media.lane == 1 ? .audioEnd : .controlEnd
-                        throw GatewayError.closed
-                    }
-                    stage = .rendererAttach
-                    let connection = try await gatewayConnection(lane: media.lane)
-                    stage = .rendererWrite
-                    try await Self.write(media.bytes, to: connection)
-                }
-            } catch { self?.fail(gatewayError: error, stage: stage) }
-        })
         failureGate.markLaunchReturned()
-        var launch = Launch(authority: handoff, gatewayProfile: audioOnly ? "audio" : (viewOnlyProjection ? "screenViewOnly" : "screen"), scid: scid,
-                      port: port, googlePhysicalWidth: geometry?.physicalWidth ?? 0,
-                      googlePhysicalHeight: geometry?.physicalHeight ?? 0,
-                      inputTraceSupported: gateway?.capabilities.contains(InputCoordinateTrace.capability) == true)
+        var launch = Launch(
+            authority: handoff,
+            gatewayProfile: audioOnly ? "audio" : (viewOnlyProjection ? "screenViewOnly" : "screen"), scid: scid,
+            port: port, googlePhysicalWidth: geometry?.physicalWidth ?? 0,
+            googlePhysicalHeight: geometry?.physicalHeight ?? 0,
+            inputTraceSupported: gateway?.capabilities.contains(InputCoordinateTrace.capability) == true)
         launch.negotiateVideoSuspension(capabilities: gateway?.capabilities ?? [], audioOnly: audioOnly)
         if launch.videoSuspensionSupported && launch.usesPredecodedVideo {
             launch.videoVisibility = { [weak self] in self?.setVideoPaused($0) }
@@ -361,7 +408,10 @@ final class ScreenStreamSession {
         let changed = videoPaused != paused
         guard changed || (!visibilityInFlight && videoPauseConfirmed != paused) else { return }
         videoPaused = paused
-        if changed { googleReceiver?.setVideoPaused(paused); onCaptureStateChange?() }
+        if changed {
+            googleReceiver?.setVideoPaused(paused)
+            onCaptureStateChange?()
+        }
         visibilityRevision &+= 1
         let revision = visibilityRevision
         visibilityInFlight = true
@@ -377,8 +427,11 @@ final class ScreenStreamSession {
                     defer { self?.visibilityAcknowledgements.removeValue(forKey: id) }
                     do {
                         _ = try await receipt.acknowledged()
-                        guard let self, !stopped, gatewayResource == resource, visibilityRevision == revision else { return }
-                        videoPauseConfirmed = paused; visibilityInFlight = false
+                        guard let self, !stopped, gatewayResource == resource, visibilityRevision == revision else {
+                            return
+                        }
+                        videoPauseConfirmed = paused
+                        visibilityInFlight = false
                     } catch {
                         guard let self, !stopped, !Task.isCancelled, gatewayResource == resource else { return }
                         if visibilityRevision == revision { visibilityInFlight = false }
@@ -394,8 +447,10 @@ final class ScreenStreamSession {
 
     var preparationDiagnostics: ProductDiagnostics = .shared
 
-    func prepareGateway(options: ScrcpyOptions, audioOnly: Bool = false,
-                        captureMode: AudioCaptureMode = .compatible) async throws -> GatewayInbox {
+    func prepareGateway(
+        options: ScrcpyOptions, audioOnly: Bool = false,
+        captureMode: AudioCaptureMode = .compatible
+    ) async throws -> GatewayInbox {
         guard let gateway, !stopped else { throw GatewayError.closed }
         guard gatewayResource == nil else { throw V2Error.busy }
         let options = gatewayOptions(options, audioOnly: audioOnly)
@@ -403,22 +458,31 @@ final class ScreenStreamSession {
         viewOnlyProjection = !audioOnly && options.viewOnlyProjection
         if viewOnlyProjection {
             guard gateway.supportsRealtimeSignaling,
-                  gateway.capabilities.contains("compositedCaptureV1"),
-                  gateway.capabilities.contains(RealtimeScreenSignal.capability) else { throw V2Error.capabilityRequired }
+                gateway.capabilities.contains("compositedCaptureV1"),
+                gateway.capabilities.contains(RealtimeScreenSignal.capability)
+            else { throw V2Error.capabilityRequired }
         }
         if !audioOnly {
-            gatewayQuality = MirrorStreamQuality(requestedSize: options.maxSize, requestedFPS: options.maxFPS,
-                requestedBitrate: options.videoBitRateMbps * 1_000_000, requestedCodec: options.videoCodec == .h265 ? .h265 : .h264,
+            gatewayQuality = MirrorStreamQuality(
+                requestedSize: options.maxSize, requestedFPS: options.maxFPS,
+                requestedBitrate: options.videoBitRateMbps * 1_000_000,
+                requestedCodec: options.videoCodec == .h265 ? .h265 : .h264,
                 admittedBitrate: options.gatewayBitRateCeilingMbps * 1_000_000)
         }
-        var parameters: [String: V2JSONValue] = audioOnly
-            ? ["captureMode": .string(captureMode == .systemOutput ? "systemOutput" : "device"),
-               "sampleRate": .integer(48000), "channels": .integer(2)]
-            : ["maxSize": .integer(Int64(options.maxSize)), "maxFps": .integer(Int64(options.maxFPS)),
-               "bitRate": .integer(Int64(options.gatewayBitRateCeilingMbps * 1_000_000)),
-               "codec": .string(options.videoCodec.rawValue), "audio": .bool(false), "guard": .bool(false)]
+        var parameters: [String: V2JSONValue] =
+            audioOnly
+            ? [
+                "captureMode": .string(captureMode == .systemOutput ? "systemOutput" : "device"),
+                "sampleRate": .integer(48000), "channels": .integer(2),
+            ]
+            : [
+                "maxSize": .integer(Int64(options.maxSize)), "maxFps": .integer(Int64(options.maxFPS)),
+                "bitRate": .integer(Int64(options.gatewayBitRateCeilingMbps * 1_000_000)),
+                "codec": .string(options.videoCodec.rawValue), "audio": .bool(false), "guard": .bool(false),
+            ]
         if !audioOnly, gateway.supportsRealtimeSignaling,
-           (client != nil || viewOnlyProjection), gateway.capabilities.contains(RealtimeScreenSignal.capability) {
+            (client != nil || viewOnlyProjection), gateway.capabilities.contains(RealtimeScreenSignal.capability)
+        {
             let token = V2Bytes.hex(try V2KeySchedule.freshNonce())
             gatewayRealtimeToken = token
             parameters["media"] = .string(GoogleScreenMediaSignal.formatName)
@@ -437,8 +501,7 @@ final class ScreenStreamSession {
             initialDisplayState = nil
             let version = rawDisplayVersion
             let observed: GatewayUtilityResult.DisplayState?
-            do { observed = try await readDisplay() }
-            catch {
+            do { observed = try await readDisplay() } catch {
                 switch error {
                 case is CancellationError, ProductError.changedDevice: throw error
                 default: observed = nil
@@ -469,7 +532,8 @@ final class ScreenStreamSession {
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
             do {
-                result = try await gateway.request(audioOnly ? .audioStart : .screenStart, parameters: parameters,
+                result = try await gateway.request(
+                    audioOnly ? .audioStart : .screenStart, parameters: parameters,
                     timeout: .seconds(audioOnly ? 10 : try recoveryTimeout(10)), rawVideo: gatewayRawVideo)
                 break
             } catch {
@@ -477,10 +541,10 @@ final class ScreenStreamSession {
                     preparationDiagnostics.recordScreenPreparationFailure(error, stage: .gatewayAdmission)
                 }
                 guard !audioOnly, !stopped, !Task.isCancelled,
-                  ApprovedUSBScreenBootstrap.isRequired(error), let restoreHelper else { throw error }
+                    ApprovedUSBScreenBootstrap.isRequired(error), let restoreHelper
+                else { throw error }
                 let prepared: Bool
-                do { prepared = try await restoreHelper() }
-                catch {
+                do { prepared = try await restoreHelper() } catch {
                     guard ScreenOperationFailure.classify(error).offersConnectionRepair else { throw error }
                     try await Task.sleep(for: .seconds(retryDelay))
                     retryDelay = min(5, retryDelay * 2)
@@ -496,14 +560,18 @@ final class ScreenStreamSession {
         admittedAt = ProcessInfo.processInfo.systemUptime
         let inbox = try gateway.inbox(id)
         if gatewayRawVideo != nil { gatewayRawVideo = inbox.rawVideo }
-        if rawResetWanted { rawResetWanted = false; Task { [weak self] in await self?.requestRawReset() } }
+        if rawResetWanted {
+            rawResetWanted = false
+            Task { [weak self] in await self?.requestRawReset() }
+        }
         guard !stopped, !Task.isCancelled else {
             _ = try? await gateway.request(audioOnly ? .audioStop : .screenStop, resourceID: id)
             throw CancellationError()
         }
         let path = await gateway.physicalPath()
         if !audioOnly, gatewayRealtimeToken == nil,
-           gateway.capabilities.contains("screenAdaptationV1") {
+            gateway.capabilities.contains("screenAdaptationV1")
+        {
             startGatewayQualitySampling(connection: gateway, resource: id, options: options, path: path)
         }
         if gatewayRawVideo != nil { startRawReceiveSampling(inbox: inbox, resource: id) }
@@ -513,49 +581,61 @@ final class ScreenStreamSession {
     private func publishDiagnosticSample() {
         guard diagnosticStarted, !gatewayAudioOnly else { return }
 
-        gatewayControlProgress.queued=gatewayControlIngress?.queuedFrames ?? 0
-        ProductDiagnostics.shared.recordScreenProgress(ScreenProgressSample(localSession:diagnosticSession, ordinal:diagnosticOrdinal,
-            role:diagnosticRole, profile:gatewayRealtimeToken == nil ? 1 : 2, path:diagnosticPath,
-            at:Int64(ProcessInfo.processInfo.systemUptime * 1000),closed:stopped,control:gatewayControlProgress,
-            raw:gatewayRawVideo?.pressure,receivedFPS:diagnosticFPS))
+        gatewayControlProgress.queued = gatewayControlIngress?.queuedFrames ?? 0
+        ProductDiagnostics.shared.recordScreenProgress(
+            ScreenProgressSample(
+                localSession: diagnosticSession, ordinal: diagnosticOrdinal,
+                role: diagnosticRole, profile: gatewayRealtimeToken == nil ? 1 : 2, path: diagnosticPath,
+                at: Int64(ProcessInfo.processInfo.systemUptime * 1000), closed: stopped,
+                control: gatewayControlProgress,
+                raw: gatewayRawVideo?.pressure, receivedFPS: diagnosticFPS))
     }
     private func startDiagnosticSampling() {
-        guard !diagnosticStarted else { return };diagnosticStarted=true
+        guard !diagnosticStarted else { return }
+        diagnosticStarted = true
         publishDiagnosticSample()
-        gatewayTasks.append(Task { [weak self] in
-            var rate=ReceivedFrameRate()
-            while !Task.isCancelled {
-                guard let self, !stopped else { return }
-                let path=await gateway?.physicalPath()
-                guard !stopped, !Task.isCancelled else { return }
-                diagnosticPath=path
-                if path != nil { setVideoPaused(videoPaused) }
-                if let raw=gatewayRawVideo { diagnosticFPS=rate.sample(frames:Double(raw.pressure.completeFrames),at:ProcessInfo.processInfo.systemUptime) }
-                publishDiagnosticSample()
-                do { try await Task.sleep(for:.seconds(1)) } catch { return }
-            }
-        })
+        gatewayTasks.append(
+            Task { [weak self] in
+                var rate = ReceivedFrameRate()
+                while !Task.isCancelled {
+                    guard let self, !stopped else { return }
+                    let path = await gateway?.physicalPath()
+                    guard !stopped, !Task.isCancelled else { return }
+                    diagnosticPath = path
+                    if path != nil { setVideoPaused(videoPaused) }
+                    if let raw = gatewayRawVideo {
+                        diagnosticFPS = rate.sample(
+                            frames: Double(raw.pressure.completeFrames), at: ProcessInfo.processInfo.systemUptime)
+                    }
+                    publishDiagnosticSample()
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+            })
     }
 
     private func startRawReceiveSampling(inbox: GatewayInbox, resource: String) {
         let started = ProcessInfo.processInfo.systemUptime
         let firstFrames = Double(gatewayRawVideo?.receivedVideoFrames ?? inbox.receivedVideoFrames)
-        gatewayTasks.append(Task { [weak self] in
-            var rate = ReceivedFrameRate()
-            _ = rate.sample(frames: firstFrames, at: started)
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                guard let self, !stopped, gatewayResource == resource, !Task.isCancelled else { return }
-                let now = ProcessInfo.processInfo.systemUptime
-                gatewayQuality?.receivedFPS = rate.sample(frames: Double(gatewayRawVideo?.receivedVideoFrames ?? inbox.receivedVideoFrames), at: now)
-                gatewayQuality?.receivedFPSObservedAt = now
-                if let stats = gatewayRawVideo?.pressure {
-                    gatewayQuality?.codec = stats.codecID == 0x68323634 ? .h264 : stats.codecID == 0x68323635 ? .h265 : nil
-                    gatewayQuality?.width = stats.width; gatewayQuality?.height = stats.height
+        gatewayTasks.append(
+            Task { [weak self] in
+                var rate = ReceivedFrameRate()
+                _ = rate.sample(frames: firstFrames, at: started)
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    guard let self, !stopped, gatewayResource == resource, !Task.isCancelled else { return }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    gatewayQuality?.receivedFPS = rate.sample(
+                        frames: Double(gatewayRawVideo?.receivedVideoFrames ?? inbox.receivedVideoFrames), at: now)
+                    gatewayQuality?.receivedFPSObservedAt = now
+                    if let stats = gatewayRawVideo?.pressure {
+                        gatewayQuality?.codec =
+                            stats.codecID == 0x6832_3634 ? .h264 : stats.codecID == 0x6832_3635 ? .h265 : nil
+                        gatewayQuality?.width = stats.width
+                        gatewayQuality?.height = stats.height
+                    }
+                    onQualityChange?()
                 }
-                onQualityChange?()
-            }
-        })
+            })
     }
 
     func requestCarrierKeyframe() {
@@ -564,9 +644,16 @@ final class ScreenStreamSession {
     }
     private func requestRawReset() async {
         guard !stopped else { return }
-        guard !rawResetPending else { rawResetWanted = true; return }
-        guard let resource = gatewayResource, let gateway else { rawResetWanted = true; return }
-        rawResetPending = true; rawResetWanted = false
+        guard !rawResetPending else {
+            rawResetWanted = true
+            return
+        }
+        guard let resource = gatewayResource, let gateway else {
+            rawResetWanted = true
+            return
+        }
+        rawResetPending = true
+        rawResetWanted = false
         defer {
             rawResetPending = false
             if rawResetWanted && !stopped { Task { [weak self] in await self?.requestRawReset() } }
@@ -578,7 +665,8 @@ final class ScreenStreamSession {
             adaptation.keyframeRecovery()
         }
         do {
-            _ = try await gateway.request(.screenQuality, resourceID: resource,
+            _ = try await gateway.request(
+                .screenQuality, resourceID: resource,
                 parameters: ["bitRate": .integer(Int64(rawBitrate)), "requestKeyFrame": .bool(true)])
         } catch {
             if error as? GatewayError == .rejected(.not_found) {
@@ -586,90 +674,111 @@ final class ScreenStreamSession {
             }
         }
     }
-    private func startGatewayQualitySampling(connection: GatewayConnection, resource: String, options: ScrcpyOptions, path: GatewayPhysicalPath?) {
+    private func startGatewayQualitySampling(
+        connection: GatewayConnection, resource: String, options: ScrcpyOptions, path: GatewayPhysicalPath?
+    ) {
         let budget = IndependentVideoBudget.initial(path: path)
-        let adaptation = GatewayVideoAdaptation(connection: connection, resource: resource,
+        let adaptation = GatewayVideoAdaptation(
+            connection: connection, resource: resource,
             ceiling: 20_000_000,
             minimumBitrate: budget.minimumAdaptiveBitrate, maxSize: options.maxSize,
             bitrateOnly: budget.adaptationBitrateOnly,
             pressure: { [weak self] in self?.gatewayRawVideo?.pressure },
-            receivedBytes: { [weak self] in self?.gatewayRawVideo?.pressure.receivedBytes ?? 0 }, now: gatewayQualityNow,
+            receivedBytes: { [weak self] in self?.gatewayRawVideo?.pressure.receivedBytes ?? 0 },
+            now: gatewayQualityNow,
             followsPhysicalPath: true, initialPath: path,
             localCeiling: (options.gatewayLocalBitRateMbps ?? options.videoBitRateMbps) * 1_000_000,
-            internetCeiling: (options.gatewayLocalBitRateMbps == nil ? min(8, options.videoBitRateMbps) : options.videoBitRateMbps) * 1_000_000)
+            internetCeiling: (options.gatewayLocalBitRateMbps == nil
+                ? min(8, options.videoBitRateMbps) : options.videoBitRateMbps) * 1_000_000)
         gatewayAdaptation = adaptation
         gatewayVideoPath = path
         publishGatewayCap()
         removeGatewayPathObserver = connection.observePhysicalPath? { [weak self] path in
             Task { @MainActor [weak self] in
                 guard let self, !stopped, updateGatewayVideoPath(path), let cap = liveBitrateCap,
-                      let adaptation = gatewayAdaptation else { return }
+                    let adaptation = gatewayAdaptation
+                else { return }
                 _ = await applyGatewayBitrateCap(adaptation, megabits: cap.megabits, carrier: cap.carrier)
             }
         }
-        gatewayVideoInterval = ProcessInfo.processInfo.systemUptime; gatewayVideoBytes = 0
-        gatewayTasks.append(Task { [weak self] in
-            var delay = Duration.milliseconds(500)
-            var retryDelay = Duration.seconds(1)
-            var waitingForCarrier = false
-            while !Task.isCancelled {
-                do {
-                    guard let self else { return }
-                    try await gatewayQualityDelay(delay)
-                    guard !stopped, !Task.isCancelled, gatewayResource == resource,
-                          (try? connection.inbox(resource)) != nil else { return }
-                    let currentPath = await connection.physicalPath()
-                    updateGatewayVideoPath(currentPath)
-                    guard currentPath != nil else {
-                        waitingForCarrier = true; delay = .milliseconds(100); continue
-                    }
-                    if waitingForCarrier {
-                        waitingForCarrier = false
-                        if !adaptation.handoffPending { await requestRawReset() }
-                    }
-                    guard !stopped, !Task.isCancelled, gatewayResource == resource else { return }
-                    guard try await adaptation.sample() else { delay = adaptation.samplingInterval; continue }
-                    guard !stopped, !Task.isCancelled, gatewayResource == resource else { return }
-                    if let stats = gatewayRawVideo?.pressure {
-                        gatewayVideoBytes = Int64(clamping: stats.receivedBytes &- rawSampleBytes)
-                        rawSampleBytes = stats.receivedBytes
-                        gatewayQuality?.codec = stats.codecID == 0x68323634 ? .h264 : stats.codecID == 0x68323635 ? .h265 : nil
-                        gatewayQuality?.width = stats.width; gatewayQuality?.height = stats.height
-                    }
-                    delay = adaptation.samplingInterval
-                    retryDelay = .seconds(1)
-                    gatewayQuality?.adaptationFailure = nil
-                    rawBitrate = adaptation.bitrate
-                    gatewayQuality?.targetBitrate = Double(adaptation.bitrate)
-                    gatewayQuality?.gatewayRoundTripMilliseconds = adaptation.roundTripMilliseconds
-                    gatewayQuality?.laneBackpressureMilliseconds = adaptation.backpressureMilliseconds
-                    let now = ProcessInfo.processInfo.systemUptime
-                    let elapsed = now - gatewayVideoInterval
-                    if elapsed > 0 { gatewayQuality?.receivedVideoBitsPerSecond = Double(gatewayVideoBytes) * 8 / elapsed }
-                    gatewayVideoInterval = now; gatewayVideoBytes = 0
-                    onQualityChange?()
-                } catch {
-                    guard let self, !stopped, !Task.isCancelled, gatewayResource == resource else { return }
-                    gatewayQuality?.adaptationFailure = error as? GatewayError ?? .closed
-                    onQualityChange?()
-                    switch error {
-                    case GatewayError.rejected(.not_found):
-                        fail(gatewayError: error, stage: .controlAcknowledgement); return
-                    case GatewayError.timedOut, GatewayError.rejected(.busy),
-                         GatewayError.rejected(.unavailable), V2Error.busy, ProductError.notConnected:
-                        guard (try? connection.inbox(resource)) != nil else { return }
-                        delay = retryDelay
-                        retryDelay = min(retryDelay * 2, .seconds(8))
-                    default: return
+        gatewayVideoInterval = ProcessInfo.processInfo.systemUptime
+        gatewayVideoBytes = 0
+        gatewayTasks.append(
+            Task { [weak self] in
+                var delay = Duration.milliseconds(500)
+                var retryDelay = Duration.seconds(1)
+                var waitingForCarrier = false
+                while !Task.isCancelled {
+                    do {
+                        guard let self else { return }
+                        try await gatewayQualityDelay(delay)
+                        guard !stopped, !Task.isCancelled, gatewayResource == resource,
+                            (try? connection.inbox(resource)) != nil
+                        else { return }
+                        let currentPath = await connection.physicalPath()
+                        updateGatewayVideoPath(currentPath)
+                        guard currentPath != nil else {
+                            waitingForCarrier = true
+                            delay = .milliseconds(100)
+                            continue
+                        }
+                        if waitingForCarrier {
+                            waitingForCarrier = false
+                            if !adaptation.handoffPending { await requestRawReset() }
+                        }
+                        guard !stopped, !Task.isCancelled, gatewayResource == resource else { return }
+                        guard try await adaptation.sample() else {
+                            delay = adaptation.samplingInterval
+                            continue
+                        }
+                        guard !stopped, !Task.isCancelled, gatewayResource == resource else { return }
+                        if let stats = gatewayRawVideo?.pressure {
+                            gatewayVideoBytes = Int64(clamping: stats.receivedBytes &- rawSampleBytes)
+                            rawSampleBytes = stats.receivedBytes
+                            gatewayQuality?.codec =
+                                stats.codecID == 0x6832_3634 ? .h264 : stats.codecID == 0x6832_3635 ? .h265 : nil
+                            gatewayQuality?.width = stats.width
+                            gatewayQuality?.height = stats.height
+                        }
+                        delay = adaptation.samplingInterval
+                        retryDelay = .seconds(1)
+                        gatewayQuality?.adaptationFailure = nil
+                        rawBitrate = adaptation.bitrate
+                        gatewayQuality?.targetBitrate = Double(adaptation.bitrate)
+                        gatewayQuality?.gatewayRoundTripMilliseconds = adaptation.roundTripMilliseconds
+                        gatewayQuality?.laneBackpressureMilliseconds = adaptation.backpressureMilliseconds
+                        let now = ProcessInfo.processInfo.systemUptime
+                        let elapsed = now - gatewayVideoInterval
+                        if elapsed > 0 {
+                            gatewayQuality?.receivedVideoBitsPerSecond = Double(gatewayVideoBytes) * 8 / elapsed
+                        }
+                        gatewayVideoInterval = now
+                        gatewayVideoBytes = 0
+                        onQualityChange?()
+                    } catch {
+                        guard let self, !stopped, !Task.isCancelled, gatewayResource == resource else { return }
+                        gatewayQuality?.adaptationFailure = error as? GatewayError ?? .closed
+                        onQualityChange?()
+                        switch error {
+                        case GatewayError.rejected(.not_found):
+                            fail(gatewayError: error, stage: .controlAcknowledgement)
+                            return
+                        case GatewayError.timedOut, GatewayError.rejected(.busy),
+                            GatewayError.rejected(.unavailable), V2Error.busy, ProductError.notConnected:
+                            guard (try? connection.inbox(resource)) != nil else { return }
+                            delay = retryDelay
+                            retryDelay = min(retryDelay * 2, .seconds(8))
+                        default: return
+                        }
                     }
                 }
-            }
-        })
+            })
     }
 
     func control(_ bytes: Data) async throws {
         guard let gateway, let id = gatewayResource, !stopped else { throw GatewayError.closed }
-        _ = try await gateway.request(.screenControl, resourceID: id, parameters: ["data": .string(bytes.base64EncodedString())])
+        _ = try await gateway.request(
+            .screenControl, resourceID: id, parameters: ["data": .string(bytes.base64EncodedString())])
     }
     func wakeGatewayDisplay() async throws {
         for action: UInt8 in [0, 1] {
@@ -682,7 +791,10 @@ final class ScreenStreamSession {
         try await control(Data([16, UInt8(package.utf8.count)]) + Data(package.utf8))
     }
     private func acceptGateway(_ connection: NWConnection, lane: RendererLocalHandoff.Lane) {
-        guard !stopped else { connection.cancel(); return }
+        guard !stopped else {
+            connection.cancel()
+            return
+        }
         if let googleReceiver, lane == .video {
             googleReceiver.attachVideo(connection, alreadyStarted: true)
             return
@@ -694,105 +806,133 @@ final class ScreenStreamSession {
         let ingress = GatewayControlIngress()
         gatewayControlIngress = ingress
         publishGatewayControlProgress()
-        gatewayTasks.append(Task { [weak self] in
-            var parser = GatewayControlFrames()
-            do {
-                while !Task.isCancelled {
-                    let bytes = try await Self.readControl(connection)
-                    if bytes.isEmpty { try parser.finish(); throw GatewayError.closed }
-                    let frames = try parser.append(bytes)
-                    try await ingress.offerWhenReady(frames)
-                    if let self {
-                        self.gatewayControlProgress.received &+= UInt64(frames.count)
-                        self.publishGatewayControlProgress()
-                    }
-                }
-            } catch { ingress.close(); self?.fail(controlError: error, gatewayError: error, stage: .controlRead) }
-        })
-        gatewayTasks.append(Task { [weak self] in
-            do {
-                try await withThrowingTaskGroup(of: Void.self) { acknowledgements in
-                    var outstanding = 0
-                    defer { acknowledgements.cancelAll() }
+        gatewayTasks.append(
+            Task { [weak self] in
+                var parser = GatewayControlFrames()
+                do {
                     while !Task.isCancelled {
-                        if outstanding >= 64 { _ = try await acknowledgements.next(); outstanding -= 1 }
-                        let frame = try await ingress.next()
-                        try Task.checkCancellation()
-                        guard let self, !self.stopped, let gateway = self.gateway, let id = self.gatewayResource else { ingress.close(); return }
-                        try await self.flushGatewayControlRecovery(gateway, resource: id)
-                        if frame.isEmpty { continue }
-                        if frame.count > 2048 {
-                            while outstanding > 0 { _ = try await acknowledgements.next(); outstanding -= 1 }
+                        let bytes = try await Self.readControl(connection)
+                        if bytes.isEmpty {
+                            try parser.finish()
+                            throw GatewayError.closed
+                        }
+                        let frames = try parser.append(bytes)
+                        try await ingress.offerWhenReady(frames)
+                        if let self {
+                            self.gatewayControlProgress.received &+= UInt64(frames.count)
+                            self.publishGatewayControlProgress()
+                        }
+                    }
+                } catch {
+                    ingress.close()
+                    self?.fail(controlError: error, gatewayError: error, stage: .controlRead)
+                }
+            })
+        gatewayTasks.append(
+            Task { [weak self] in
+                do {
+                    try await withThrowingTaskGroup(of: Void.self) { acknowledgements in
+                        var outstanding = 0
+                        defer { acknowledgements.cancelAll() }
+                        while !Task.isCancelled {
+                            if outstanding >= 64 {
+                                _ = try await acknowledgements.next()
+                                outstanding -= 1
+                            }
+                            let frame = try await ingress.next()
+                            try Task.checkCancellation()
+                            guard let self, !self.stopped, let gateway = self.gateway, let id = self.gatewayResource
+                            else {
+                                ingress.close()
+                                return
+                            }
                             try await self.flushGatewayControlRecovery(gateway, resource: id)
-                            do {
-                                let clipboard = try GatewayLargeClipboard(frame)
-                                guard let writeLargeClipboard = self.writeLargeClipboard else { throw GatewayError.unsupportedProfile }
-                                try await writeLargeClipboard(clipboard.text)
-                                guard !self.stopped, self.gatewayResource == id else { throw CancellationError() }
-                                if clipboard.paste {
-                                    for key in GatewayLargeClipboard.pasteKeys {
-                                        do {
-                                            let receipt = try await gateway.sendControl(key, resourceID: id)
-                                            self.gatewayControlRecovery.sent(key)
-                                            _ = try await receipt.acknowledged()
-                                        } catch {
-                                            self.gatewayControlRecovery.uncertain(key)
-                                            ingress.wakeForRecovery()
-                                            throw error
+                            if frame.isEmpty { continue }
+                            if frame.count > 2048 {
+                                while outstanding > 0 {
+                                    _ = try await acknowledgements.next()
+                                    outstanding -= 1
+                                }
+                                try await self.flushGatewayControlRecovery(gateway, resource: id)
+                                do {
+                                    let clipboard = try GatewayLargeClipboard(frame)
+                                    guard let writeLargeClipboard = self.writeLargeClipboard else {
+                                        throw GatewayError.unsupportedProfile
+                                    }
+                                    try await writeLargeClipboard(clipboard.text)
+                                    guard !self.stopped, self.gatewayResource == id else { throw CancellationError() }
+                                    if clipboard.paste {
+                                        for key in GatewayLargeClipboard.pasteKeys {
+                                            do {
+                                                let receipt = try await gateway.sendControl(key, resourceID: id)
+                                                self.gatewayControlRecovery.sent(key)
+                                                _ = try await receipt.acknowledged()
+                                            } catch {
+                                                self.gatewayControlRecovery.uncertain(key)
+                                                ingress.wakeForRecovery()
+                                                throw error
+                                            }
                                         }
                                     }
+                                    self.controlFailure = nil
+                                } catch {
+                                    self.controlFailure = error
+                                    self.onControlFailure?(error)
+                                    ProductDiagnostics.shared.recordScreenGatewayFailure(error, stage: .controlSend)
                                 }
-                                self.controlFailure = nil
-                            } catch {
-                                self.controlFailure = error; self.onControlFailure?(error)
+                                continue
+                            }
+                            let started = ProcessInfo.processInfo.systemUptime
+                            self.gatewayControlProgress.submitted &+= 1
+                            self.gatewayControlProgress.inFlight += 1
+                            self.publishGatewayControlProgress()
+                            let acknowledgement: GatewayControlAcknowledgement
+                            do { acknowledgement = try await gateway.sendControl(frame, resourceID: id) } catch {
+                                guard Self.recoverableControlFailure(error), gateway.ownsLiveResource(id) else {
+                                    throw error
+                                }
+                                self.gatewayControlRecovery.uncertain(frame)
+                                self.gatewayControlIngress?.wakeForRecovery()
+                                self.gatewayControlProgress.inFlight = max(0, self.gatewayControlProgress.inFlight - 1)
                                 ProductDiagnostics.shared.recordScreenGatewayFailure(error, stage: .controlSend)
+                                continue
                             }
-                            continue
-                        }
-                        let started = ProcessInfo.processInfo.systemUptime
-                        self.gatewayControlProgress.submitted &+= 1
-                        self.gatewayControlProgress.inFlight += 1
-                        self.publishGatewayControlProgress()
-                        let acknowledgement: GatewayControlAcknowledgement
-                        do { acknowledgement = try await gateway.sendControl(frame, resourceID: id) }
-                        catch {
-                            guard Self.recoverableControlFailure(error), gateway.ownsLiveResource(id) else { throw error }
-                            self.gatewayControlRecovery.uncertain(frame)
-                            self.gatewayControlIngress?.wakeForRecovery()
-                            self.gatewayControlProgress.inFlight = max(0, self.gatewayControlProgress.inFlight - 1)
-                            ProductDiagnostics.shared.recordScreenGatewayFailure(error, stage: .controlSend)
-                            continue
-                        }
-                        self.gatewayControlRecovery.sent(frame)
-                        self.gatewayControlProgress.sent &+= 1
-                        self.gatewayControlProgress.lastWriteMilliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1_000
-                        self.publishGatewayControlProgress()
-                        outstanding += 1
-                        acknowledgements.addTask { [weak self] in
-                            do {
-                                _ = try await acknowledgement.acknowledged()
-                                await self?.acknowledgedGatewayControl(started: started)
-                            }
-                            catch {
-                                await self?.rejectedGatewayControl(error, frame: frame)
+                            self.gatewayControlRecovery.sent(frame)
+                            self.gatewayControlProgress.sent &+= 1
+                            self.gatewayControlProgress.lastWriteMilliseconds =
+                                (ProcessInfo.processInfo.systemUptime - started) * 1_000
+                            self.publishGatewayControlProgress()
+                            outstanding += 1
+                            acknowledgements.addTask { [weak self] in
+                                do {
+                                    _ = try await acknowledgement.acknowledged()
+                                    await self?.acknowledgedGatewayControl(started: started)
+                                } catch {
+                                    await self?.rejectedGatewayControl(error, frame: frame)
+                                }
                             }
                         }
                     }
+                } catch {
+                    ingress.close()
+                    self?.fail(controlError: error, gatewayError: error, stage: .controlSend)
                 }
-            } catch { ingress.close(); self?.fail(controlError: error, gatewayError: error, stage: .controlSend) }
-        })
+            })
     }
     private static func recoverableControlFailure(_ error: Error) -> Bool {
         switch error {
         case ProductError.notConnected, GatewayError.timedOut, GatewayError.rejected(.busy),
-             GatewayError.rejected(.unavailable), GatewayError.rejected(.expired), V2Error.busy: return true
+            GatewayError.rejected(.unavailable), GatewayError.rejected(.expired), V2Error.busy:
+            return true
         default: return false
         }
     }
     private func flushGatewayControlRecovery(_ gateway: GatewayConnection, resource: String) async throws {
         while let release = gatewayControlRecovery.releases.first {
             try Task.checkCancellation()
-            guard !stopped, gatewayResource == resource, gateway.ownsLiveResource(resource) else { throw GatewayError.closed }
+            guard !stopped, gatewayResource == resource, gateway.ownsLiveResource(resource) else {
+                throw GatewayError.closed
+            }
             do {
                 let receipt = try await gateway.sendControl(release, resourceID: resource)
                 _ = try await receipt.acknowledged()
@@ -830,7 +970,8 @@ final class ScreenStreamSession {
         gatewayControlProgress.acknowledged &+= 1
         gatewayControlProgress.inFlight = max(0, gatewayControlProgress.inFlight - 1)
         gatewayControlProgress.lastAcknowledgementMilliseconds = elapsed
-        gatewayControlProgress.maximumAcknowledgementMilliseconds = max(gatewayControlProgress.maximumAcknowledgementMilliseconds, elapsed)
+        gatewayControlProgress.maximumAcknowledgementMilliseconds = max(
+            gatewayControlProgress.maximumAcknowledgementMilliseconds, elapsed)
         gatewayControlProgress.totalAcknowledgementMilliseconds += elapsed
         publishGatewayControlProgress()
     }
@@ -848,36 +989,51 @@ final class ScreenStreamSession {
     }
     nonisolated private static func write(_ data: Data, to connection: NWConnection) async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
-            connection.send(content: data, completion: .contentProcessed { error in
-                if let error { done.resume(throwing: error) } else { done.resume() }
-            })
+            connection.send(
+                content: data,
+                completion: .contentProcessed { error in
+                    if let error { done.resume(throwing: error) } else { done.resume() }
+                })
         }
     }
 
-    func start(adbURL: URL, serial: String, runner: any CommandRunning,
-               googleOptions: GoogleScreenReceiver.Options? = nil) async throws -> Launch {
+    func start(
+        adbURL: URL, serial: String, runner: any CommandRunning,
+        googleOptions: GoogleScreenReceiver.Options? = nil
+    ) async throws -> Launch {
         guard let client, client.secureContext.channel.negotiatedCapabilities.contains("helperGatewayV2") else {
             throw ConnectionEngineError.phoneUpdateRequired
         }
         token = V2Bytes.hex(try V2KeySchedule.freshNonce())
         let phoneHandoff = try ScreenStreamContract.privateHandoff(token: token)
         await ProductDiagnostics.shared.record("screen.streamProcessRequested")
-        let result = try await runner.run(executableURL: adbURL,
+        let result = try await runner.run(
+            executableURL: adbURL,
             arguments: ["-s", serial, "shell", "pm", "path", RelayIdentity.current.companionPackage])
-        guard let path = result.standardOutput.split(whereSeparator: \.isNewline)
-            .first(where: { $0.hasPrefix("package:") && $0.hasSuffix("/base.apk") }) else {
+        guard
+            let path = result.standardOutput.split(whereSeparator: \.isNewline)
+                .first(where: { $0.hasPrefix("package:") && $0.hasSuffix("/base.apk") })
+        else {
             throw RelayADBTunnelError.remoteRejected(L10n.render("직접 화면 스트림을 준비하지 못했어요."))
         }
         let mediaFormat = googleOptions == nil ? nil : GoogleScreenMediaSignal.formatName
-        let command = try ScreenStreamContract.command(apkPath: String(path.dropFirst(8)), scid: scid, token: token,
-                                                       mediaFormat: mediaFormat)
+        let command = try ScreenStreamContract.command(
+            apkPath: String(path.dropFirst(8)), scid: scid, token: token,
+            mediaFormat: mediaFormat)
         try await ADBServerStartupGate.prepare(executableURL: adbURL)
-        let process = Process(), input = Pipe(), output = Pipe()
-        process.executableURL = adbURL; process.arguments = ["-s", serial, "shell", "-T", command]
+        let process = Process()
+        let input = Pipe()
+        let output = Pipe()
+        process.executableURL = adbURL
+        process.arguments = ["-s", serial, "shell", "-T", command]
         process.environment = RelayIdentity.current.adbEnvironment(ProcessInfo.processInfo.environment)
-        process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        self.process = process; self.input = input.fileHandleForWriting; self.output = output.fileHandleForReading
+        self.process = process
+        self.input = input.fileHandleForWriting
+        self.output = output.fileHandleForReading
         output.fileHandleForReading.readabilityHandler = { [weak self] file in
             let bytes = (try? ScreenGuardPipe.readChunk(from: file)) ?? Data()
             Task { @MainActor in self?.received(bytes) }
@@ -893,14 +1049,17 @@ final class ScreenStreamSession {
                 do {
                     try await BackgroundWork.run { try process.run() }
                     guard let self, !self.stopped else {
-                        if process.isRunning { process.terminate(); Darwin.kill(process.processIdentifier, SIGKILL) }
+                        if process.isRunning {
+                            process.terminate()
+                            Darwin.kill(process.processIdentifier, SIGKILL)
+                        }
                         return
                     }
-                    input.fileHandleForReading.closeFile(); output.fileHandleForWriting.closeFile()
+                    input.fileHandleForReading.closeFile()
+                    output.fileHandleForWriting.closeFile()
                     let writer = input.fileHandleForWriting
                     self.queue.async { [weak self] in
-                        do { try writer.write(contentsOf: phoneHandoff) }
-                        catch { Task { @MainActor in self?.fail() } }
+                        do { try writer.write(contentsOf: phoneHandoff) } catch { Task { @MainActor in self?.fail() } }
                     }
                 } catch { self?.fail() }
             }
@@ -909,25 +1068,30 @@ final class ScreenStreamSession {
         await ProductDiagnostics.shared.record("screen.rawServerReady")
         var googleGeometry: GoogleScreenReceiver.Geometry?
         if let googleOptions {
-            let receiver = GoogleScreenReceiver(client: client,
-                supportsLiveBitrate: client.secureContext.channel.negotiatedCapabilities.contains(GoogleScreenMediaSignal.bitrateCapability),
-                onStatus: onVideoStatus) { [weak self] in self?.fail() }
+            let receiver = GoogleScreenReceiver(
+                client: client,
+                supportsLiveBitrate: client.secureContext.channel.negotiatedCapabilities.contains(
+                    GoogleScreenMediaSignal.bitrateCapability),
+                onStatus: onVideoStatus
+            ) { [weak self] in self?.fail() }
             receiver.onCaptureStateChange = { [weak self] in self?.onCaptureStateChange?() }
             receiver.onQualityChange = { [weak self] in self?.onQualityChange?() }
             googleReceiver = receiver
             googleGeometry = try await receiver.start(token: token, options: googleOptions)
             guard !stopped else { throw CancellationError() }
         }
-        let handoff = try RendererLocalHandoff(accepted: { [weak self] connection, lane in
-            self?.accept(connection, lane: lane)
-        }, failed: { [weak self] in self?.fail() })
+        let handoff = try RendererLocalHandoff(
+            accepted: { [weak self] connection, lane in
+                self?.accept(connection, lane: lane)
+            }, failed: { [weak self] in self?.fail() })
         localHandoff = handoff
         let port = try await handoff.start()
         guard !stopped else { throw CancellationError() }
         failureGate.markLaunchReturned()
-        return Launch(authority: handoff, scid: scid, port: port,
-                      googlePhysicalWidth: googleGeometry?.physicalWidth ?? 0,
-                      googlePhysicalHeight: googleGeometry?.physicalHeight ?? 0)
+        return Launch(
+            authority: handoff, scid: scid, port: port,
+            googlePhysicalWidth: googleGeometry?.physicalWidth ?? 0,
+            googlePhysicalHeight: googleGeometry?.physicalHeight ?? 0)
     }
 
     func handle(_ envelope: RelayEnvelope) async {
@@ -937,12 +1101,15 @@ final class ScreenStreamSession {
             return
         }
         if envelope.kind == .tunnelStatus,
-           let status = try? envelope.decodedPayload(as: RelayTunnelStatusPayload.self),
-           bridges.contains(where: { $0.id == status.tunnelID }) {
+            let status = try? envelope.decodedPayload(as: RelayTunnelStatusPayload.self),
+            bridges.contains(where: { $0.id == status.tunnelID })
+        {
             switch status.state {
             case .ready: await ProductDiagnostics.shared.record("screen.rawLaneReady")
             case .failed:
-                let reason = ["raw_connect": "Connect", "raw_authenticate": "Authenticate", "raw_stream": "Stream"][status.message ?? ""] ?? "Rejected"
+                let reason =
+                    ["raw_connect": "Connect", "raw_authenticate": "Authenticate", "raw_stream": "Stream"][
+                        status.message ?? ""] ?? "Rejected"
                 await ProductDiagnostics.shared.record("screen.rawLaneFailed" + reason)
             case .closed: await ProductDiagnostics.shared.record("screen.rawLaneClosed")
             }
@@ -951,46 +1118,68 @@ final class ScreenStreamSession {
     }
 
     func stop() {
-        guard !stopped else { return }; stopped = true
-        removeGatewayPathObserver?(); removeGatewayPathObserver = nil
-        gatewayVideoPath = nil; gatewayQuality?.liveBitrateCap = nil
+        guard !stopped else { return }
+        stopped = true
+        removeGatewayPathObserver?()
+        removeGatewayPathObserver = nil
+        gatewayVideoPath = nil
+        gatewayQuality?.liveBitrateCap = nil
         gatewayControlProgress.closed = true
         publishDiagnosticSample()
         if let gateway, let id = gatewayResource { try? gateway.retireConsumer(id) }
-        initialDisplayState = nil; rawDisplayAwake = nil
-        timer?.cancel(); timer = nil
-        ready?.resume(throwing: CancellationError()); ready = nil
-        listenerReady?.resume(throwing: CancellationError()); listenerReady = nil
-        localHandoff?.stop(); localHandoff = nil
-        gatewayControlIngress?.close(); gatewayControlIngress = nil
+        initialDisplayState = nil
+        rawDisplayAwake = nil
+        timer?.cancel()
+        timer = nil
+        ready?.resume(throwing: CancellationError())
+        ready = nil
+        listenerReady?.resume(throwing: CancellationError())
+        listenerReady = nil
+        localHandoff?.stop()
+        localHandoff = nil
+        gatewayControlIngress?.close()
+        gatewayControlIngress = nil
         gatewayControlProgress.closed = true
         publishGatewayControlProgress()
-        gatewayTasks.forEach { $0.cancel() }; gatewayTasks.removeAll()
-        visibilityTail?.cancel(); visibilityTail = nil
-        visibilityAcknowledgements.values.forEach { $0.cancel() }; visibilityAcknowledgements.removeAll()
-        gatewayConnections.values.forEach { $0.cancel() }; gatewayConnections.removeAll()
-        gatewayWaiting.values.forEach { $0.resume(throwing: GatewayError.closed) }; gatewayWaiting.removeAll()
+        gatewayTasks.forEach { $0.cancel() }
+        gatewayTasks.removeAll()
+        visibilityTail?.cancel()
+        visibilityTail = nil
+        visibilityAcknowledgements.values.forEach { $0.cancel() }
+        visibilityAcknowledgements.removeAll()
+        gatewayConnections.values.forEach { $0.cancel() }
+        gatewayConnections.removeAll()
+        gatewayWaiting.values.forEach { $0.resume(throwing: GatewayError.closed) }
+        gatewayWaiting.removeAll()
         if let gateway, let id = gatewayResource {
             gatewayResource = nil
             let operation: V2HelperOperation = gatewayAudioOnly ? .audioStop : .screenStop
             Task { _ = try? await gateway.request(operation, resourceID: id) }
         }
-        acceptTail?.cancel(); acceptTail = nil
-        let receiver = googleReceiver; googleReceiver = nil
+        acceptTail?.cancel()
+        acceptTail = nil
+        let receiver = googleReceiver
+        googleReceiver = nil
         onQualityChange?()
         output?.readabilityHandler = nil
-        try? input?.close(); input = nil
-        try? output?.close(); output = nil
-        if process?.isRunning == true { process?.terminate() }; process = nil
-        let closing = bridges; bridges = []
+        try? input?.close()
+        input = nil
+        try? output?.close()
+        output = nil
+        if process?.isRunning == true { process?.terminate() }
+        process = nil
+        let closing = bridges
+        bridges = []
         Task {
             for bridge in closing { await bridge.stop() }
             receiver?.stop()
         }
     }
 
-    private func fail(controlError: Error? = nil, gatewayError: Error? = nil,
-                      stage: ScreenGatewayDiagnosticStage? = nil, reason: GoogleScreenFailureReason? = nil) {
+    private func fail(
+        controlError: Error? = nil, gatewayError: Error? = nil,
+        stage: ScreenGatewayDiagnosticStage? = nil, reason: GoogleScreenFailureReason? = nil
+    ) {
         guard !stopped else { return }
         if let gatewayError, let stage, !(gatewayError is CancellationError), !Task.isCancelled {
             preparationDiagnostics.recordScreenGatewayFailure(gatewayError, stage: stage)
@@ -1007,36 +1196,55 @@ final class ScreenStreamSession {
 
     private func received(_ bytes: Data) {
         guard !stopped else { return }
-        if bytes.isEmpty { fail(); return }
+        if bytes.isEmpty {
+            fail()
+            return
+        }
         replyBuffer.append(bytes)
-        guard replyBuffer.count < 4096 else { fail(); return }
+        guard replyBuffer.count < 4096 else {
+            fail()
+            return
+        }
         while let end = replyBuffer.firstIndex(of: 10) {
-            let line = Data(replyBuffer.prefix(upTo: end)); replyBuffer.removeSubrange(...end)
-            guard let reply = try? JSONDecoder().decode(Ready.self, from: line), (35556...35563).contains(reply.streamPort) else { continue }
-            timer?.cancel(); timer = nil
-            ready?.resume(returning: reply.streamPort); ready = nil
+            let line = Data(replyBuffer.prefix(upTo: end))
+            replyBuffer.removeSubrange(...end)
+            guard let reply = try? JSONDecoder().decode(Ready.self, from: line),
+                (35556...35563).contains(reply.streamPort)
+            else { continue }
+            timer?.cancel()
+            timer = nil
+            ready?.resume(returning: reply.streamPort)
+            ready = nil
         }
     }
 
     private func accept(_ connection: NWConnection, lane: RendererLocalHandoff.Lane) {
-        guard !stopped, let client else { connection.cancel(); return }
+        guard !stopped, let client else {
+            connection.cancel()
+            return
+        }
         if let googleReceiver, lane == .video {
             googleReceiver.attachVideo(connection, alreadyStarted: true)
             return
         }
         let lane = lane.rawValue
         let googleControl = googleReceiver != nil
-        let bridge = RelayADBTunnel(remotePort: remotePort, client: client, streamToken: token,
-                                   transportLane: googleControl ? 0 : (lane == 0 ? 3 : 0),
-                                   googleControlGeneration: googleControl ? googleReceiver?.controlGeneration : nil,
-                                   tunnelRoute: tunnelRoute) { [weak self] _ in
+        let bridge = RelayADBTunnel(
+            remotePort: remotePort, client: client, streamToken: token,
+            transportLane: googleControl ? 0 : (lane == 0 ? 3 : 0),
+            googleControlGeneration: googleControl ? googleReceiver?.controlGeneration : nil,
+            tunnelRoute: tunnelRoute
+        ) { [weak self] _ in
             if googleControl || lane == 0 { await MainActor.run { self?.fail() } }
         }
         bridges.append(bridge)
         let previous = acceptTail
         acceptTail = Task { [weak self] in
             await previous?.value
-            guard let self, !stopped, !Task.isCancelled else { connection.cancel(); return }
+            guard let self, !stopped, !Task.isCancelled else {
+                connection.cancel()
+                return
+            }
             await bridge.accept(connection, alreadyStarted: true)
         }
     }

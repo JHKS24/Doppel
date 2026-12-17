@@ -87,12 +87,14 @@ struct MirrorPresentationCache {
 
     mutating func resolve(_ value: MirrorPresentationInput) -> MirrorUIPayload {
         if input == value, let payload { return payload }
-        var next = MirrorUIPayload.make(name: value.name, model: value.model,
+        var next = MirrorUIPayload.make(
+            name: value.name, model: value.model,
             presentation: value.presentation, covering: value.covering, canCover: value.canCover,
             canUndo: value.canUndo, detail: value.detail, status: value.status)
         next.waitForFrame = value.waitForFrame
         next.controls = value.controls
-        input = value; payload = next
+        input = value
+        payload = next
         return next
     }
 }

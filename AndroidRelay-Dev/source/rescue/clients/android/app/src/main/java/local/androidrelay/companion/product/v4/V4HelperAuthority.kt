@@ -3,7 +3,6 @@ package local.androidrelay.companion.product.v4
 import local.androidrelay.companion.UiText
 import java.math.BigDecimal
 
-
 internal enum class HelperApproval { ASK_EACH_TIME, JUDGE }
 
 internal data class HelperAuthorityState(
@@ -111,9 +110,9 @@ internal data class HelperUsagePart(
 
 internal object HelperAuthorityWords {
     fun modeDetail(mode: HelperApplyChoice): String = UiText.text(when (mode) {
-        HelperApplyChoice.PROPOSE_ONLY -> "도우미는 바꿀 것을 제안만 하고, 적용은 내가 해요."
+        HelperApplyChoice.PROPOSE_ONLY -> "Dopp은 바꿀 것을 제안만 하고, 적용은 내가 해요."
         HelperApplyChoice.AUTO_APPLY -> "허용 목록의 설정만 바로 바꿔요."
-        HelperApplyChoice.FULL_AUTHORITY -> "전권을 켜면 도우미가 이 폰에서 진단과 허용된 변경을 여러 단계로 이어서 할 수 있어요. 중단하거나 전권을 끄면 새 작업은 시작하지 않아요."
+        HelperApplyChoice.FULL_AUTHORITY -> "전권을 켜면 Dopp이 이 폰에서 진단과 허용된 변경을 여러 단계로 이어서 할 수 있어요. 중단하거나 전권을 끄면 새 작업은 시작하지 않아요."
     })
 
     fun scopeNote(): String = UiText.text("제안만과 자동 적용은 Mac과 같이 바뀌어요. 전권과 셸은 이 폰에만 적용돼요.")
@@ -173,7 +172,7 @@ internal object HelperAuthorityWords {
         HelperRunStepRow.Approver.JUDGE -> "판정 모델이 허용함"
     })
 
-    fun timedOut(): String = UiText.text("이 명령은 요청한 시간 안에 끝나지 않아 중단했어요. 나온 결과까지 도우미에게 전달하고 질문은 계속했어요.")
+    fun timedOut(): String = UiText.text("이 명령은 요청한 시간 안에 끝나지 않아 중단했어요. 나온 결과까지 Dopp에게 전달하고 질문은 계속했어요.")
 
     fun endNote(reason: String?): String? = when (reason) {
         "appRestart" -> UiText.text("앱이 다시 시작돼 기다리던 명령은 실행하지 않았어요. 이 대화에서 다시 요청할 수 있어요.")
@@ -215,7 +214,7 @@ internal object HelperAuthorityWords {
         HelperUndoState.Working -> false
     }
 
-    fun usagePurpose(purpose: HelperUsagePart.Purpose): String = UiText.text(if (purpose == HelperUsagePart.Purpose.HELPER) "도우미" else "명령 판정")
+    fun usagePurpose(purpose: HelperUsagePart.Purpose): String = UiText.text(if (purpose == HelperUsagePart.Purpose.HELPER) "Dopp" else "명령 판정")
 
     fun grantsCount(count: Int): String = if (count == 0) UiText.text("없음") else UiText.format("{0}개", count)
 

@@ -12,25 +12,49 @@ public final class CGReverseScreenInputPlatform: ReverseScreenInputPlatform, @un
     private let post: @Sendable (ReverseScreenInputEffect, Set<UInt8>) -> Bool
     private var buttons: Set<UInt8> = [], keys: Set<UInt16> = []
     public init(arbiter: MacPhysicalInputArbiter) {
-        self.arbiter = arbiter; safety = Self.preflight; keyboardSafety = { !IsSecureEventInputEnabled() }
-        displayBounds = Self.systemBounds; post = Self.postEvent
+        self.arbiter = arbiter
+        safety = Self.preflight
+        keyboardSafety = { !IsSecureEventInputEnabled() }
+        displayBounds = Self.systemBounds
+        post = Self.postEvent
     }
-    init(arbiter: MacPhysicalInputArbiter, safety: @escaping @Sendable () -> Bool, keyboardSafety: @escaping @Sendable () -> Bool = { true },
-         bounds: @escaping @Sendable (UInt32) -> ReverseScreenInputBounds?, post: @escaping @Sendable (ReverseScreenInputEffect, Set<UInt8>) -> Void) {
-        self.arbiter = arbiter; self.safety = safety; self.keyboardSafety = keyboardSafety; displayBounds = bounds
-        self.post = { effect, buttons in post(effect, buttons); return true }
+    init(
+        arbiter: MacPhysicalInputArbiter, safety: @escaping @Sendable () -> Bool,
+        keyboardSafety: @escaping @Sendable () -> Bool = { true },
+        bounds: @escaping @Sendable (UInt32) -> ReverseScreenInputBounds?,
+        post: @escaping @Sendable (ReverseScreenInputEffect, Set<UInt8>) -> Void
+    ) {
+        self.arbiter = arbiter
+        self.safety = safety
+        self.keyboardSafety = keyboardSafety
+        displayBounds = bounds
+        self.post = { effect, buttons in
+            post(effect, buttons)
+            return true
+        }
     }
-    private func token(_ owner: ReverseScreenInputOwner) -> String { "screen:" + owner.peer + ":" + owner.session + ":" + owner.route + ":" + owner.resource }
+    private func token(_ owner: ReverseScreenInputOwner) -> String {
+        "screen:" + owner.peer + ":" + owner.session + ":" + owner.route + ":" + owner.resource
+    }
     public func available() -> Bool { safety() }
     public func bounds(display: UInt32) -> ReverseScreenInputBounds? { displayBounds(display) }
-    public func acquire(_ owner: ReverseScreenInputOwner, authorized: () -> Bool) -> Bool { safety() && authorized() && arbiter.acquire(token(owner)) }
-    public func apply(_ effect: ReverseScreenInputEffect, owner: ReverseScreenInputOwner, authorized: () -> Bool) -> Bool {
+    public func acquire(_ owner: ReverseScreenInputOwner, authorized: () -> Bool) -> Bool {
+        safety() && authorized() && arbiter.acquire(token(owner))
+    }
+    public func apply(_ effect: ReverseScreenInputEffect, owner: ReverseScreenInputOwner, authorized: () -> Bool)
+        -> Bool
+    {
         var posted = false
         arbiter.withOwner(token(owner)) {
             let release: Bool
-            switch effect { case .button(_, false, _, _), .key(_, false, _): release = true; default: release = false }
+            switch effect {
+            case .button(_, false, _, _), .key(_, false, _): release = true
+            default: release = false
+            }
             if case .text(let text) = effect {
-                guard keys.isEmpty, buttons.isEmpty, let graphemes = ReverseScreenInput.textGraphemes(text) else { return }
+                guard keys.isEmpty, buttons.isEmpty, let graphemes = ReverseScreenInput.textGraphemes(text) else {
+                    return
+                }
                 for grapheme in graphemes {
                     guard authorized(), safety(), keyboardSafety(), post(.text(grapheme), buttons) else { return }
                 }
@@ -54,23 +78,32 @@ public final class CGReverseScreenInputPlatform: ReverseScreenInputPlatform, @un
             let point = CGEvent(source: nil)?.location ?? .zero
             for button in buttons.sorted() { _ = post(.button(button, false, point.x, point.y), []) }
             for key in keys.sorted() { _ = post(.key(key, false, 0), []) }
-            buttons.removeAll(); keys.removeAll(); arbiter.release(token)
+            buttons.removeAll()
+            keys.removeAll()
+            arbiter.release(token)
         }
     }
     @MainActor public static func requestFromLocalUserAction() {
         _ = CGRequestPostEventAccess()
-        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        _ = AXIsProcessTrustedWithOptions(
+            [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
     }
     private static func preflight() -> Bool {
-        safetyAllowsInput(session: CGSessionCopyCurrentDictionary() as? [String: Any], secureInput: false,
+        safetyAllowsInput(
+            session: CGSessionCopyCurrentDictionary() as? [String: Any], secureInput: false,
             accessibility: AXIsProcessTrusted(), postEventAccess: CGPreflightPostEventAccess(), keyboard: false)
     }
-    static func safetyAllowsInput(session: [String: Any]?, secureInput: Bool, accessibility: Bool, postEventAccess: Bool, keyboard: Bool = true) -> Bool {
+    static func safetyAllowsInput(
+        session: [String: Any]?, secureInput: Bool, accessibility: Bool, postEventAccess: Bool, keyboard: Bool = true
+    ) -> Bool {
         guard let session, session["CGSSessionScreenIsLocked"] as? Bool != true,
-              (!keyboard || !secureInput), accessibility, postEventAccess else { return false }; return true
+            (!keyboard || !secureInput), accessibility, postEventAccess
+        else { return false }
+        return true
     }
     private static func systemBounds(_ display: UInt32) -> ReverseScreenInputBounds? {
-        guard CGDisplayIsActive(display) != 0 else { return nil }; let rectangle = CGDisplayBounds(display)
+        guard CGDisplayIsActive(display) != 0 else { return nil }
+        let rectangle = CGDisplayBounds(display)
         return .init(x: rectangle.minX, y: rectangle.minY, width: rectangle.width, height: rectangle.height)
     }
     static func unicodeEvents(_ text: String) -> [CGEvent]? {
@@ -90,7 +123,9 @@ public final class CGReverseScreenInputPlatform: ReverseScreenInputPlatform, @un
         return events
     }
     static func keyboardFlags(_ existing: CGEventFlags, modifiers: UInt8) -> CGEventFlags {
-        let mapping: [(UInt8, CGEventFlags)] = [(1, .maskShift), (2, .maskControl), (4, .maskAlternate), (8, .maskCommand)]
+        let mapping: [(UInt8, CGEventFlags)] = [
+            (1, .maskShift), (2, .maskControl), (4, .maskAlternate), (8, .maskCommand),
+        ]
         var flags = existing
         for (bit, flag) in mapping {
             if modifiers & bit != 0 { flags.insert(flag) } else { flags.remove(flag) }
@@ -100,14 +135,23 @@ public final class CGReverseScreenInputPlatform: ReverseScreenInputPlatform, @un
     private static func postEvent(_ effect: ReverseScreenInputEffect, buttons: Set<UInt8>) -> Bool {
         switch effect {
         case .move(let x, let y):
-            let type: CGEventType = buttons.contains(0) ? .leftMouseDragged : buttons.contains(1) ? .rightMouseDragged : .mouseMoved
-            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: .init(x: x, y: y), mouseButton: buttons.contains(1) ? .right : .left)?.post(tap: .cghidEventTap)
+            let type: CGEventType =
+                buttons.contains(0) ? .leftMouseDragged : buttons.contains(1) ? .rightMouseDragged : .mouseMoved
+            CGEvent(
+                mouseEventSource: nil, mouseType: type, mouseCursorPosition: .init(x: x, y: y),
+                mouseButton: buttons.contains(1) ? .right : .left)?.post(tap: .cghidEventTap)
         case .button(let button, let down, let x, let y):
-            let type: CGEventType = button == 0 ? (down ? .leftMouseDown : .leftMouseUp) : (down ? .rightMouseDown : .rightMouseUp)
-            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: .init(x: x, y: y), mouseButton: button == 0 ? .left : .right)?.post(tap: .cghidEventTap)
+            let type: CGEventType =
+                button == 0 ? (down ? .leftMouseDown : .leftMouseUp) : (down ? .rightMouseDown : .rightMouseUp)
+            CGEvent(
+                mouseEventSource: nil, mouseType: type, mouseCursorPosition: .init(x: x, y: y),
+                mouseButton: button == 0 ? .left : .right)?.post(tap: .cghidEventTap)
         case .scroll(let dx, let dy, let x, let y):
-            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .init(x: x, y: y), mouseButton: .left)?.post(tap: .cghidEventTap)
-            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)?.post(tap: .cghidEventTap)
+            CGEvent(
+                mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .init(x: x, y: y),
+                mouseButton: .left)?.post(tap: .cghidEventTap)
+            CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)?
+                .post(tap: .cghidEventTap)
         case .key(let code, let down, let modifiers):
             let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
             if let event {

@@ -35,9 +35,8 @@ public enum AndroidPackageName {
         guard value.contains("."), value.count <= 255 else { return false }
         return value.unicodeScalars.allSatisfy { scalar in
             let asciiLetterOrDigit =
-                (65...90).contains(scalar.value) ||
-                (97...122).contains(scalar.value) ||
-                (48...57).contains(scalar.value)
+                (65...90).contains(scalar.value) || (97...122).contains(scalar.value)
+                || (48...57).contains(scalar.value)
             return asciiLetterOrDigit || scalar == "." || scalar == "_"
         }
     }

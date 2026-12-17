@@ -1,7 +1,5 @@
 #include <stdatomic.h>
 #include "control_msg.h"
-// Once recording/replay starts, keep queued input private until this renderer
-// exits. A late queued touch must not regain verbose/coordinate diagnostics.
 static atomic_bool unlock_private;
 void sc_control_msg_protect_unlock(void) { atomic_store(&unlock_private, true); }
 bool sc_control_msg_unlock_protected(void) { return atomic_load(&unlock_private); }
@@ -410,7 +408,6 @@ sc_control_msg_log(const struct sc_control_msg *msg) {
 
 bool
 sc_control_msg_is_droppable(const struct sc_control_msg *msg) {
-    // Preserve key/button edges, text, clipboard and UHID ordering.
     return msg->type == SC_CONTROL_MSG_TYPE_INJECT_SCROLL_EVENT
         || (msg->type == SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT
         && (msg->inject_touch_event.action == AMOTION_EVENT_ACTION_MOVE

@@ -1,5 +1,5 @@
-import Foundation
 import AndroidRelayCore
+import Foundation
 
 enum MacOperationalNotificationEvent: String, Sendable {
     case connected, connectionLost, transferCompleted, transferFailed, operationFailed
@@ -28,12 +28,15 @@ struct MacOperationalNotificationPolicy {
     private var emitted: [MacOperationalNotificationEvent: TimeInterval] = [:]
     private var lastEmission: TimeInterval?
     mutating func connection(_ phase: ConnectionPhase) -> MacOperationalNotificationEvent? {
-        let next = phase == .connected, previous = connected; connected = next
+        let next = phase == .connected
+        let previous = connected
+        connected = next
         guard let previous, previous != next else { return nil }
         return nil
     }
     mutating func error(_ present: Bool) -> MacOperationalNotificationEvent? {
-        let previous = failure; failure = present
+        let previous = failure
+        failure = present
         return previous == false && present ? .operationFailed : nil
     }
     mutating func transfers(_ rows: [FileTransferWork]) -> [MacOperationalNotificationEvent] {
@@ -42,12 +45,19 @@ struct MacOperationalNotificationPolicy {
         guard let previous else { return [] }
         return rows.prefix(356).compactMap { row in
             guard previous[row.id] != row.phase else { return nil }
-            switch row.phase { case .completed: return .transferCompleted; case .failed: return .transferFailed; default: return nil }
+            switch row.phase {
+            case .completed: return .transferCompleted
+            case .failed: return .transferFailed
+            default: return nil
+            }
         }
     }
     mutating func admit(_ event: MacOperationalNotificationEvent, now: TimeInterval) -> Bool {
         guard now.isFinite, lastEmission.map({ now - $0 >= 10 }) ?? true,
-            emitted[event].map({ now - $0 >= 60 }) ?? true else { return false }
-        lastEmission = now; emitted[event] = now; return true
+            emitted[event].map({ now - $0 >= 60 }) ?? true
+        else { return false }
+        lastEmission = now
+        emitted[event] = now
+        return true
     }
 }

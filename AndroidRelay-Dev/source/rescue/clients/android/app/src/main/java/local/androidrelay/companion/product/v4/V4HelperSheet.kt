@@ -59,6 +59,7 @@ internal class V4HelperSheet(
     private var modelSheet: Dialog? = null
     private var modelContent: LinearLayout? = null
     private var attachSheet: Dialog? = null
+    private var macChat: Dialog? = null
     private val thumbnails = HashMap<String, Bitmap?>()
     private var drawnAttachments: Any? = null
 
@@ -126,6 +127,7 @@ internal class V4HelperSheet(
             stopObserving?.invoke(); stopObserving = null
             modelSheet?.dismiss()
             attachSheet?.dismiss()
+            macChat?.dismiss(); macChat = null
             dialog = null
         })
         shown.setOnKeyListener { _, keyCode, event ->
@@ -134,13 +136,12 @@ internal class V4HelperSheet(
             true
         }
         dialog = shown
-        column.accessibilityPaneTitle = UiText.text("도우미")
+        column.accessibilityPaneTitle = UiText.text("Dopp")
         draw(HelperScreenModel.state)
         stopObserving = HelperScreenModel.observe { draw(it) }
     }
 
     fun dismiss() { dialog?.dismiss() }
-
 
     private fun draw(state: HelperScreenState) {
         if (!showing) return
@@ -167,7 +168,7 @@ internal class V4HelperSheet(
             head.minimumHeight = dp(72)
             head.addView(iconButton("back", UiText.text("대화로 돌아가기")) { previewing = false; draw(HelperScreenModel.state) })
             val sent = state.preview?.sent == true
-            head.addView(title(UiText.text(if (sent) "보낸 내용" else "보낼 내용")), LinearLayout.LayoutParams(0, -2, 1f))
+            head.addView(title(UiText.text(if (sent) "보낸 내용" else "이번 질문에 포함")), LinearLayout.LayoutParams(0, -2, 1f))
             state.preview?.takeIf { !state.previewLoading }?.let { preview ->
                 val tokens = HelperWords.tokens(preview.estimatedTokens)
                 val line = if (preview.sent) tokens else UiText.format("{0}, 최대 {1}", tokens, HelperWords.money(preview.maxCost))
@@ -177,9 +178,9 @@ internal class V4HelperSheet(
         }
         head.setPadding(dp(24), dp(8), dp(4), 0)
         head.minimumHeight = dp(72)
-        head.addView(title(UiText.text("도우미")), LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(title(UiText.text("Dopp")), LinearLayout.LayoutParams(0, -2, 1f))
         head.addView(applyModes(state.settings.applyMode))
-        head.addView(iconButton("close", UiText.text("도우미 닫기")) { dismiss() })
+        head.addView(iconButton("close", UiText.text("Dopp 닫기")) { dismiss() })
     }
 
     private fun drawStrip(state: HelperScreenState) {
@@ -217,6 +218,18 @@ internal class V4HelperSheet(
     }
 
     private fun drawConversation(state: HelperScreenState) {
+        val mac = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true; isFocusable = true
+            minimumHeight = dp(48)
+            background = theme.ripple(palette.tile, 14, stroke = null)
+            setPadding(dp(14), 0, dp(14), 0)
+            addView(glyph("computer", theme.label), LinearLayout.LayoutParams(dp(20), dp(20)))
+            addView(words(UiText.text("Mac 대화 이어가기"), 15f, theme.label, true),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+            setOnClickListener { macChat = V4DoppConversation(activity, palette).show() }
+        }
+        addBlock(mac)
         if (state.turns.isEmpty()) addBlock(quickQuestions(state))
         state.turns.forEach { addBlock(turn(it)) }
     }
@@ -675,7 +688,6 @@ internal class V4HelperSheet(
         }
     }
 
-
     private fun drawPreview(state: HelperScreenState) {
         val preview = state.preview
         if (preview == null || state.previewLoading) {
@@ -740,7 +752,6 @@ internal class V4HelperSheet(
             item.blocked?.let { add(warningLine(it.reason), top = 4) }
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
     }
-
 
     private fun buildComposer() {
         chips = V4FlowLayout(activity, dp(8))
@@ -815,7 +826,7 @@ internal class V4HelperSheet(
             addView(modelButton, LinearLayout.LayoutParams(-2, dp(48)))
             addView(maxCost, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
             addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
-            previewLink = link(UiText.text("보낼 내용 보기")) {
+            previewLink = link(UiText.text("포함 항목 확인")) {
                 HelperScreenModel.actions?.preparePreview(field.text.toString().trim())
                 previewing = true
                 draw(HelperScreenModel.state)
@@ -1095,7 +1106,6 @@ internal class V4HelperSheet(
         })
     }.apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
 
-
     private fun showModels() {
         if (modelSheet?.isShowing == true) return
         val body = ui.column()
@@ -1113,9 +1123,8 @@ internal class V4HelperSheet(
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         body.addView(link(UiText.text("목록 고르기")) { modelSheet?.dismiss(); settings(V4HelperPages.MODELS) },
             LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
-        body.addView(link(UiText.text("도우미 설정")) { modelSheet?.dismiss(); settings("helper") }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        body.addView(link(UiText.text("Dopp 설정")) { modelSheet?.dismiss(); settings("helper") }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
     }
-
 
     private fun settings(page: String) {
         dismiss()

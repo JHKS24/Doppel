@@ -17,9 +17,10 @@ enum LocalADBRoute {
 
     static func isOnAttachedWiFi(_ endpoint: NetworkEndpoint) -> Bool {
         let client = CWWiFiClient.shared()
-        let names = Set((client.interfaceNames() ?? []).filter {
-            client.interface(withName: $0)?.powerOn() == true
-        })
+        let names = Set(
+            (client.interfaceNames() ?? []).filter {
+                client.interface(withName: $0)?.powerOn() == true
+            })
         return !names.isEmpty && isOnAttachedLAN(endpoint, interfaceNames: names)
     }
 
@@ -36,13 +37,17 @@ enum LocalADBRoute {
             let info = item.pointee
             if let interfaceNames, !interfaceNames.contains(String(cString: info.ifa_name)) { continue }
             guard info.ifa_flags & UInt32(IFF_UP) != 0,
-                  info.ifa_flags & UInt32(IFF_LOOPBACK | IFF_POINTOPOINT) == 0,
-                  let address = info.ifa_addr, address.pointee.sa_family == AF_INET,
-                  let mask = info.ifa_netmask else { continue }
+                info.ifa_flags & UInt32(IFF_LOOPBACK | IFF_POINTOPOINT) == 0,
+                let address = info.ifa_addr, address.pointee.sa_family == AF_INET,
+                let mask = info.ifa_netmask
+            else { continue }
             let local = UnsafeRawPointer(address).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr.s_addr
             let subnet = UnsafeRawPointer(mask).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr.s_addr
             if subnet != 0, candidate.s_addr != local,
-               candidate.s_addr & subnet == local & subnet { return true }
+                candidate.s_addr & subnet == local & subnet
+            {
+                return true
+            }
         }
         return false
     }

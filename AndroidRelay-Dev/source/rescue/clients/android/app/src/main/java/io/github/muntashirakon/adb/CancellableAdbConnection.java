@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Connection flow adapted from libadb-android 3.1.1 AdbConnection (Muntashir Al-Islam).
-// Reuses libadb's packet codec; endpoint authentication is local PAKE/Binder identity, not web PKI.
 package io.github.muntashirakon.adb;
 
 import java.io.Closeable;
@@ -12,14 +11,8 @@ import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 
-/**
- * App-specific, sequential ADB session. The app serializes all commands, so a permanent reader
- * thread and multiplexed stream queues are unnecessary. Every I/O runs inside an owned worker.
- * The instance exists before TCP connect and can be cancelled during connect, TLS, OPEN or a read.
- */
 public final class CancellableAdbConnection implements Closeable {
     @FunctionalInterface public interface PayloadHandler {
-        /** Return true when the command's completion marker has been received. */
         boolean onPayload(byte[] data) throws IOException;
     }
     private final Object lifecycle = new Object();
@@ -48,7 +41,6 @@ public final class CancellableAdbConnection implements Closeable {
         this(host, port, privateKey, certificate, api, identityAuthority, userId, false);
     }
 
-    /** The existing adbd TCP listener is used only inside this phone, with its paired key. */
     public static CancellableAdbConnection forLocalTcp(int port, PrivateKey privateKey,
             Certificate certificate, int api, String identityAuthority, int userId) {
         return new CancellableAdbConnection("127.0.0.1", port, privateKey, certificate,
@@ -75,7 +67,6 @@ public final class CancellableAdbConnection implements Closeable {
         connect(timeoutMillis, AdbProtocol.getProtocolVersion(api), AdbProtocol.getMaxData(api), null);
     }
 
-    /** Host capabilities are supplied only by the already authenticated app relay. */
     public void connect(long timeoutMillis, int hostVersion, int hostMaxData, byte[] hostIdentity) throws Exception {
         begin();
         boolean success = false;
@@ -121,8 +112,6 @@ public final class CancellableAdbConnection implements Closeable {
                         peerIdentity = message.payload == null ? new byte[0] : message.payload.clone();
                         transport.checkOpen();
                         deadline.remainingMillis();
-                        // No application command is permitted until the OS identifies this peer
-                        // as shell/root. stdout, a CNXN packet and a self-signed cert are not proof.
                         try (AdbShellIdentity.Challenge proof = AdbShellIdentity.begin(
                                 identityAuthority, userId, deadline.remainingMillis())) {
                             final int[] received = {0};
@@ -148,8 +137,6 @@ public final class CancellableAdbConnection implements Closeable {
         }
     }
 
-    // The gateway has one reader and one serialized writer. It starts only after
-    // connect() has completed paired-key authentication and the private Binder proof.
     void startRelay() throws IOException {
         begin();
         try {
@@ -176,18 +163,15 @@ public final class CancellableAdbConnection implements Closeable {
     }
     void finishRelay() { cancel(); end(); }
 
-    /** Reads one shell stream; late packets from a previously closed stream cannot satisfy this one. */
     public void readShell(String command, long timeoutMillis, PayloadHandler handler) throws IOException {
         readShell(command, new byte[0], timeoutMillis, handler);
     }
 
-    /** Private stdin for a phone-owned, fixed helper. The caller owns cancellation. */
     public void readShell(String command, byte[] privateInput, long timeoutMillis, PayloadHandler handler) throws IOException {
         if (privateInput.length > 4096) throw new IOException("Helper input too large");
         readShell(command, new java.io.ByteArrayInputStream(privateInput), timeoutMillis, handler);
     }
 
-    /** Streams a locally opened file to the fixed companion installer without a remote path. */
     public void readShell(String command, InputStream privateInput, long timeoutMillis, PayloadHandler handler) throws IOException {
         begin();
         boolean success = false;
@@ -211,8 +195,6 @@ public final class CancellableAdbConnection implements Closeable {
         if (nextStreamId == Integer.MAX_VALUE) throw new IOException("ADB stream IDs exhausted");
         int localId = ++nextStreamId;
         int remoteId = 0;
-        // Samsung still allocates a PTY for legacy shell,raw. V2 is required to
-        // preserve the raw pipe and a detached helper's lifetime on this device.
         byte[] destination = ("shell,v2,raw:" + command + "\u0000").getBytes(StandardCharsets.UTF_8);
         AdbShellV2 shell = new AdbShellV2();
         if (destination.length > maxData) throw new IOException("ADB command is too large");
@@ -220,7 +202,6 @@ public final class CancellableAdbConnection implements Closeable {
         while (true) {
             AdbProtocol.Message message = read(deadline);
             if (message.arg1 != localId) {
-                // A prior command may still have a CLSE in flight when the next command opens.
                 if (message.command == AdbProtocol.A_WRTE && message.arg1 > 0) {
                     write(AdbProtocol.generateClose(message.arg1, message.arg0), deadline);
                 }
@@ -296,7 +277,6 @@ public final class CancellableAdbConnection implements Closeable {
         }
         return false;
     }
-    /** Nonblocking cancellation hook: do not close a TLS wrapper or destroy credentials here. */
     public void cancel() {
         synchronized (lifecycle) { closed = true; }
         connected = false;

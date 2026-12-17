@@ -110,7 +110,6 @@ public final class AudioPlaybackCapture implements AudioCapture {
             // AudioPolicy audioPolicy = audioPolicyBuilder.build();
             Object audioPolicy = audioPolicyBuilderClass.getMethod("build").invoke(audioPolicyBuilder);
 
-            // Resolve cleanup before registering: registration must have a matching release.
             Method unregister = AudioManager.class.getDeclaredMethod("unregisterAudioPolicyAsyncStatic", audioPolicyClass);
             unregister.setAccessible(true);
             // AudioManager.registerAudioPolicyStatic(audioPolicy);

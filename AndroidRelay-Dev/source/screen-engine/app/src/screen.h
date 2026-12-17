@@ -109,7 +109,6 @@ struct sc_screen {
     uint64_t relay_guard_deadline;
     uint64_t relay_guard_frame;
     uint64_t relay_frame_serial;
-    // ANDROID_RELAY_PRESENT_TRACE=1: the trace is installed, and the last frame it counted.
     bool relay_present_trace;
     uint64_t relay_present_trace_serial;
     uint64_t relay_guard_sample_at;
@@ -224,7 +223,6 @@ sc_screen_set_paused(struct sc_screen *screen, bool paused);
 void
 sc_screen_set_host_hold(struct sc_screen *screen, bool held);
 
-// Retire the producer while keeping the recovery window's last texture.
 void
 sc_screen_hold_disconnected(struct sc_screen *screen);
 
@@ -232,13 +230,9 @@ sc_screen_hold_disconnected(struct sc_screen *screen);
 void
 sc_screen_handle_event(struct sc_screen *screen, const SDL_Event *event);
 
-// Window-scoped events must belong to this screen, including terminal input.
-// Engine/session and device-wide events have no window owner.
 bool
 sc_screen_event_is_for_window(struct sc_screen *screen, const SDL_Event *event);
 
-// The shown frame as RGBA pixels at its own resolution and the window's
-// orientation, for copying as an image. NULL without a frame. Destroy the result.
 SDL_Surface *
 sc_screen_read_frame(struct sc_screen *screen);
 
@@ -247,7 +241,6 @@ void
 sc_screen_handle_disconnection(struct sc_screen *screen);
 
 // convert point from window coordinates to frame coordinates
-// x and y are expressed in SDL window points, like screen->rect (not Retina pixels).
 struct sc_point
 sc_screen_convert_window_to_frame_coords(struct sc_screen *screen,
                                         float x, float y);

@@ -4,9 +4,9 @@ import Security
 public enum RelayIdentity: Sendable {
     case real, clone
     #if ANDROID_RELAY_CLONE
-    public static let current: Self = .clone
+        public static let current: Self = .clone
     #else
-    public static let current: Self = .real
+        public static let current: Self = .real
     #endif
 
     public var isClone: Bool { self == .clone }
@@ -41,7 +41,8 @@ public enum RelayIdentity: Sendable {
     }
     public func permitsEmulator(serial: String) -> Bool {
         guard isClone, serial.hasPrefix("emulator-"),
-              let port = UInt16(serial.dropFirst("emulator-".count)) else { return false }
+            let port = UInt16(serial.dropFirst("emulator-".count))
+        else { return false }
         return port >= 1024 && port % 2 == 0
     }
     public var adbDirectory: URL {
@@ -73,11 +74,13 @@ public enum RelayIdentity: Sendable {
     }
     public func prepareProcess(setKeychainInteractionAllowed: (Bool) -> OSStatus = { _ in errSecSuccess }) throws {
         guard isClone else { return }
-        try prepareKeychainInteraction(setAllowed:setKeychainInteractionAllowed)
-        try FileManager.default.createDirectory(at: adbDirectory, withIntermediateDirectories: true,
+        try prepareKeychainInteraction(setAllowed: setKeychainInteractionAllowed)
+        try FileManager.default.createDirectory(
+            at: adbDirectory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         unsetenv("ADB_VENDOR_KEYS")
-        for (key, value) in adbEnvironment(ProcessInfo.processInfo.environment) where key.hasPrefix("ADB_") || key.hasPrefix("ANDROID_") {
+        for (key, value) in adbEnvironment(ProcessInfo.processInfo.environment)
+        where key.hasPrefix("ADB_") || key.hasPrefix("ANDROID_") {
             setenv(key, value, 1)
         }
     }

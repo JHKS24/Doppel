@@ -5,7 +5,6 @@ import java.util.function.Supplier;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 
-/** One control-thread reader; settings/display callbacks only invalidate. */
 final class OneHandSettingsCache<T> {
     private final AtomicLong revision = new AtomicLong();
     private final LongSupplier clock;

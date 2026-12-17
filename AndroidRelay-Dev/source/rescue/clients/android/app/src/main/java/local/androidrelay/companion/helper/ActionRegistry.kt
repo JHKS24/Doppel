@@ -302,7 +302,7 @@ internal class ActionRegistry(private val store: HelperStore, private val rules:
     suspend fun recover() { if(recovered) return;lane.withLock {
         if (!recovered) {
             for (row in store.changes()) {
-            if (row.getString("targetInstallationID") != store.installationID) continue
+                if (row.getString("targetInstallationID") != store.installationID) continue
                 if(row.has("peerRunID") && !row.optBoolean("peerFinished")) {
                     row.put("state",if(row.isNull("startedAtUtcMs")) "cancelledBeforeStart" else "unknown")
                         .put("completion",if(row.isNull("startedAtUtcMs")) "confirmed" else "unknown").put("verification","unavailable")

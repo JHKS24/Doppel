@@ -10,7 +10,9 @@ public struct RelayMacEndpoint: Sendable, Equatable {
         relayVersion = primary.relayVersion
     }
     public init(configuration: RelayConnectionConfiguration, localOrigin: URL? = nil, relayVersion: Int = 1) throws {
-        guard !configuration.localOnly, [1, 2].contains(relayVersion), localOrigin == nil || Self.isLoopbackOrigin(localOrigin!) else {
+        guard !configuration.localOnly, [1, 2].contains(relayVersion),
+            localOrigin == nil || Self.isLoopbackOrigin(localOrigin!)
+        else {
             throw RelayConfigurationError.invalidServerURL
         }
         let origin = localOrigin ?? configuration.serverURL

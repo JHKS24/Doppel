@@ -21,21 +21,24 @@ struct GatewayControlRecovery {
     private mutating func recordDevice(_ frame: Data) {
         guard frame.count >= 3, frame.first == 12 || frame.first == 14 else { return }
         let key = Data([13]) + frame.dropFirst().prefix(2)
-        keyboards.remove(key); held.removeValue(forKey: key)
+        keyboards.remove(key)
+        held.removeValue(forKey: key)
         releases.removeAll { $0.prefix(3) == key }
         guard frame.first == 12, frame.count >= 10 else { return }
         let descriptorOffset = 10 + Int(frame[7])
         guard frame.count >= descriptorOffset else { return }
         let size = Int(frame[descriptorOffset - 2]) << 8 | Int(frame[descriptorOffset - 1])
         guard frame.count == descriptorOffset + size,
-              frame.dropFirst(descriptorOffset) == Self.keyboardDescriptor else { return }
+            frame.dropFirst(descriptorOffset) == Self.keyboardDescriptor
+        else { return }
         keyboards.insert(key)
     }
 
     private func contact(_ frame: Data) -> (Data, Data, Bool)? {
         var release = frame
         if frame.count == 13, frame.first == 13, frame[3] == 0, frame[4] == 8,
-           keyboards.contains(Data(frame.prefix(3))) {
+            keyboards.contains(Data(frame.prefix(3)))
+        {
             release.replaceSubrange(5..<13, with: repeatElement(UInt8(0), count: 8))
             return (Data(frame.prefix(3)), release, frame.dropFirst(5).allSatisfy { $0 == 0 })
         }

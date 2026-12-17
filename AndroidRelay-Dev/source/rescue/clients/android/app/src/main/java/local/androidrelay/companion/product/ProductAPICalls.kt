@@ -39,9 +39,15 @@ internal fun ProductAPI.dispatchCallsV2(
                 }
             }
         }
+        "callContactEditor" -> {
+            check("callFieldsV2" in capabilities) { "capability_required" }
+            val number = PhoneDialPolicy.normalize(p.optString("number"))
+            require(number != null && '*' !in number && '#' !in number) { "invalid" }
+            CallEditorPrompt.contact(context, number)
+        }
         "bluetoothSettings" -> {
             check("bluetoothAudioV2" in capabilities) { "capability_required" }
-            BluetoothSettingsAction.request(context)
+            CallEditorPrompt.bluetooth(context)
         }
         "callAnswer", "callReject", "callEnd", "callDial" -> {
             check("callFieldsV2" in capabilities) { "capability_required" }
@@ -62,7 +68,10 @@ internal fun ProductAPI.appendCallStatusV2(status: JSONObject, capabilities: Set
     contactsObservation: local.androidrelay.companion.protocolv2.V2Observation, localAdapterAddress: String? = null): JSONObject {
     if ("bluetoothAudioV2" in capabilities) status.put("bluetoothAudio",
         platform.bluetooth(ProductCalls.sourceEpoch, null, localAdapterAddress))
-    if ("callFieldsV2" in capabilities) status.put("callCapabilities", CallCapabilityReadiness.snapshot(context))
+    if ("callFieldsV2" in capabilities) {
+        status.put("callCapabilities", CallCapabilityReadiness.snapshot(context))
+        status.put("callContactEditorAvailable", true)
+    }
     if ("contactsRevisionV2" in capabilities) status.put("contactsRevisionV2", JSONObject(
         local.androidrelay.companion.protocolv2.V2ContactsRevision(observation = contactsObservation,
             revision = ProductSignals.contactsRevision().toString()).toMap()))

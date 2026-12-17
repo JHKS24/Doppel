@@ -42,6 +42,7 @@ object OnDeviceAdb {
     @Volatile private var operationStage = "idle"
     private val readiness = LocalAdbReadiness(ProductSignals::changed)
     private val refusedPort = LocalAdbRefusedPort(ProductSignals::changed)
+    @Volatile internal var macListenerPort = 0; private set
     val isBusy: Boolean get() = busy.get()
     private fun prefs(context: Context) = context.getSharedPreferences("local_adb", Context.MODE_PRIVATE)
     fun isPaired(context: Context) = prefs(context).getBoolean("paired", false)
@@ -226,23 +227,27 @@ object OnDeviceAdb {
         runCatching { c.getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
             NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
             object : ConnectivityManager.NetworkCallback() {
-                private val readyNetworks = mutableSetOf<Network>()
+                private val readyNetworks = mutableMapOf<Network, String>()
                 override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) { main.post {
-                    if (properties.linkAddresses.isEmpty() || !readyNetworks.add(network)) return@post
+                    if (properties.linkAddresses.isEmpty()) return@post
+                    val address = properties.linkAddresses.firstOrNull { it.address is java.net.Inet4Address }
+                        ?.address?.hostAddress.orEmpty()
+                    if (readyNetworks.put(network, address) == address) return@post
                     worker.execute {
                         val pending = WirelessAdbBootSettings.observe(c)
                         val wireless = wirelessAvailable(c)
                         main.post {
                             if (pending) recover(c, freshEvent = true, deferIfBusy = true)
                             else readiness.networkAvailable(wireless) {
-                                relocateRefusedPort(c)
+                                locateMacListener(c)
                                 recover(c, freshEvent = true, deferIfBusy = true)
                             }
                         }
                     }
                 } }
                 override fun onLost(network: Network) { main.post {
-                    val lostReadyWifi = readyNetworks.remove(network) && readyNetworks.isEmpty()
+                    val lostReadyWifi = readyNetworks.remove(network) != null && readyNetworks.isEmpty()
+                    if (lostReadyWifi) macListenerPort = 0
                     if (lostReadyWifi) WirelessAdbBootSettings.wifiLost(c, worker)
                     else worker.execute { WirelessAdbBootSettings.observe(c) }
                 } }
@@ -255,8 +260,9 @@ object OnDeviceAdb {
                         val wireless = wirelessAvailable(c)
                         main.post {
                             readiness.wirelessChanged()
+                            if (!wireless) macListenerPort = 0
                             if (wireless) {
-                                relocateRefusedPort(c)
+                                locateMacListener(c)
                                 recover(c, freshEvent = true, deferIfBusy = true)
                             }
                         }
@@ -284,12 +290,18 @@ object OnDeviceAdb {
         android.util.Log.i("RelayLocalAdb", "trust_restored")
         if (failure == AdbSetupGuide.UNTRUSTED_FAILURE) state(phase)
     }
-    private fun relocateRefusedPort(context: Context) {
-        if (!trustRefused) return
+    private fun locateMacListener(context: Context) {
+        macListenerPort = 0
+        if (!trustRefused && isConfigured(context)) return
         worker.execute {
-            if (!trustRefused || !wirelessAvailable(context)) return@execute
-            val found = runCatching { LocalAdbDiscovery(context, "_adb-tls-connect._tcp.").await() }.getOrDefault(0)
+            if (!wirelessAvailable(context) || !ProductSettings(context).connected) return@execute
+            if (!trustRefused && NativeClipboardBridge.wirelessAdbPort() != 0) return@execute
+            val found = LocalAdbDiscovery(context, "_adb-tls-connect._tcp.").await(8)
             if (trustRefused) refusedPort.relocated(found)
+            else if (found != 0 && wirelessAvailable(context)) {
+                macListenerPort = found
+                ProductSignals.changed()
+            }
         }
     }
     fun statusText(context: Context): String = when {

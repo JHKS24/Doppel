@@ -40,14 +40,15 @@ internal object NotificationExactClear {
         catch (_: Exception) { return failed(V2ClearOutcome.FAILED) }
         val selected = request.items.associate { it.id to it.logicalRevision }
         val completed = mutableMapOf<String, V2ClearOutcome>()
-        val ordered = request.items.sortedBy { item -> initial.firstOrNull { it.id == item.id }?.summary == true }
-        for (item in ordered) {
+        val byID = initial.asReversed().associateBy { it.id }
+        val (summaries, childrenFirst) = request.items.partition { byID[it.id]?.summary == true }
+        for (item in childrenFirst + summaries) {
             completed[item.id] = try {
                 if (!current()) { completed[item.id] = V2ClearOutcome.FAILED; continue }
-                val known = initial.firstOrNull { it.id == item.id }
+                val known = byID[item.id]
                 val active = if (cancelVerified != null && known?.summary == false) initial else read()
                 if (!current()) { completed[item.id] = V2ClearOutcome.FAILED; continue }
-                val value = active.firstOrNull { it.id == item.id }
+                val value = if (cancelVerified != null && known?.summary == false) known else active.firstOrNull { it.id == item.id }
                 when {
                     value == null -> V2ClearOutcome.ALREADY_ABSENT
                     value.revision != item.logicalRevision -> V2ClearOutcome.STALE

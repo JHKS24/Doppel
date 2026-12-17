@@ -26,12 +26,14 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
     private let prepareADB: (URL, URL) async throws -> Void
     private let chromeStore: MirrorChromeStore
 
-    init(environment: [String: String] = ProcessInfo.processInfo.environment,
-         diagnostics: MirrorEngineDiagnostics = .shared,
-         chromeStore: MirrorChromeStore = .shared(),
-         prepareADB: @escaping (URL, URL) async throws -> Void = {
-             try await ADBServerStartupGate.prepare(executableURL: $0, engineURL: $1)
-         }) {
+    init(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        diagnostics: MirrorEngineDiagnostics = .shared,
+        chromeStore: MirrorChromeStore = .shared(),
+        prepareADB: @escaping (URL, URL) async throws -> Void = {
+            try await ADBServerStartupGate.prepare(executableURL: $0, engineURL: $1)
+        }
+    ) {
         inheritedEnvironment = environment
         self.prepareADB = prepareADB
         self.chromeStore = chromeStore
@@ -116,7 +118,8 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
             wakeDevice: wakeDevice
         )
         if let stream { arguments += ["--tunnel-host=127.0.0.1", "--tunnel-port=\(stream.port)"] }
-        return try await launch(executableURL: executableURL, arguments: arguments, stream: stream,
+        return try await launch(
+            executableURL: executableURL, arguments: arguments, stream: stream,
             scrollSensitivity: options.scrollSensitivity,
             trackpadSensitivity: options.trackpadSensitivity,
             onWindowClosed: onWindowClosed,
@@ -125,8 +128,10 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
 
     func isRunning(_ handle: ExternalProcessHandle) -> Bool { processes[handle.id]?.isRunning == true }
 
-    func observeVideoVisibility(_ handle: ExternalProcessHandle,
-                                changed: @escaping @MainActor @Sendable (Bool) -> Void) {
+    func observeVideoVisibility(
+        _ handle: ExternalProcessHandle,
+        changed: @escaping @MainActor @Sendable (Bool) -> Void
+    ) {
         guard isRunning(handle) else { return }
         visibilityCallbacks[handle.id] = changed
         changed(visibilityStates[handle.id] ?? false)
@@ -138,20 +143,28 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
         NSRunningApplication(processIdentifier: handle.processID)?.activate(options: [.activateAllWindows])
     }
 
-    func launchAudio(executableURL: URL, serial: String, androidSDK: Int, captureMode: AudioCaptureMode,
-                     onReady: @escaping @MainActor () -> Void,
-                     onTermination: @escaping @MainActor (Int32) -> Void) async throws -> ExternalProcessHandle {
-        try await launch(executableURL: executableURL,
+    func launchAudio(
+        executableURL: URL, serial: String, androidSDK: Int, captureMode: AudioCaptureMode,
+        onReady: @escaping @MainActor () -> Void,
+        onTermination: @escaping @MainActor (Int32) -> Void
+    ) async throws -> ExternalProcessHandle {
+        try await launch(
+            executableURL: executableURL,
             arguments: AudioShareArguments.make(serial: serial, androidSDK: androidSDK, captureMode: captureMode),
             scrollSensitivity: 1, trackpadSensitivity: 1, readinessMarker: "ANDROID_RELAY_AUDIO_READY_V1",
             onFirstFrame: onReady, onTermination: onTermination)
     }
-    func launchGatewayAudio(executableURL: URL, stream: ScreenStreamSession.Launch,
-                            onReady: @escaping @MainActor () -> Void,
-                            onTermination: @escaping @MainActor (Int32) -> Void) async throws -> ExternalProcessHandle {
-        try await launch(executableURL: executableURL,
-            arguments: ["--no-video", "--no-control", "--no-window", "--audio-codec=opus",
-                        "--tunnel-host=127.0.0.1", "--tunnel-port=\(stream.port)"],
+    func launchGatewayAudio(
+        executableURL: URL, stream: ScreenStreamSession.Launch,
+        onReady: @escaping @MainActor () -> Void,
+        onTermination: @escaping @MainActor (Int32) -> Void
+    ) async throws -> ExternalProcessHandle {
+        try await launch(
+            executableURL: executableURL,
+            arguments: [
+                "--no-video", "--no-control", "--no-window", "--audio-codec=opus",
+                "--tunnel-host=127.0.0.1", "--tunnel-port=\(stream.port)",
+            ],
             stream: stream, scrollSensitivity: 1, trackpadSensitivity: 1,
             readinessMarker: "ANDROID_RELAY_AUDIO_READY_V1", onFirstFrame: onReady, onTermination: onTermination)
     }
@@ -160,13 +173,17 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
         try sendCommand("RESET_VIDEO", to: handle)
     }
 
-    func awaitPresentedFrame(_ handle: ExternalProcessHandle,
-                             completion: @escaping @MainActor () -> Void) throws {
+    func awaitPresentedFrame(
+        _ handle: ExternalProcessHandle,
+        completion: @escaping @MainActor () -> Void
+    ) throws {
         guard isRunning(handle) else { throw MirrorCommandFailure.closed }
         let token = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(16))
         frameWaiters[handle.id] = (token, completion)
-        do { try sendCommand("AWAIT_FRAME " + token, to: handle) }
-        catch { frameWaiters[handle.id] = nil; throw error }
+        do { try sendCommand("AWAIT_FRAME " + token, to: handle) } catch {
+            frameWaiters[handle.id] = nil
+            throw error
+        }
     }
 
     func rotateDevice(_ handle: ExternalProcessHandle) throws {
@@ -175,26 +192,31 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
 
     func guardVerification(_ handle: ExternalProcessHandle) -> MirrorRendererVerification {
         var token = ""
-        return MirrorRendererVerification(begin: { [weak self] in
-            guard let self else { throw ScreenGuardError.unavailable }
-            token = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(16))
-            guardReceipts[handle.id] = (token, [])
-            try sendCommand("GUARD_HOLD " + token, to: handle)
-            try await waitForGuard(handle, token: token, phase: "held")
-        }, black: { [weak self] in
-            guard let self else { throw ScreenGuardError.unavailable }
-            try await waitForGuard(handle, token: token, phase: "black")
-        }, beginContent: { [weak self] in
-            guard let self else { throw ScreenGuardError.unavailable }
-            try sendCommand("GUARD_CONTENT " + token, to: handle)
-        }, content: { [weak self] in
-            guard let self else { throw ScreenGuardError.unavailable }
-            try await waitForGuard(handle, token: token, phase: "content")
-        }, end: { [weak self] in
-            guard let self, guardReceipts[handle.id]?.token == token else { return }
-            try? sendCommand("GUARD_END " + token, to: handle)
-            guardReceipts[handle.id] = nil
-        })
+        return MirrorRendererVerification(
+            begin: { [weak self] in
+                guard let self else { throw ScreenGuardError.unavailable }
+                token = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(16))
+                guardReceipts[handle.id] = (token, [])
+                try sendCommand("GUARD_HOLD " + token, to: handle)
+                try await waitForGuard(handle, token: token, phase: "held")
+            },
+            black: { [weak self] in
+                guard let self else { throw ScreenGuardError.unavailable }
+                try await waitForGuard(handle, token: token, phase: "black")
+            },
+            beginContent: { [weak self] in
+                guard let self else { throw ScreenGuardError.unavailable }
+                try sendCommand("GUARD_CONTENT " + token, to: handle)
+            },
+            content: { [weak self] in
+                guard let self else { throw ScreenGuardError.unavailable }
+                try await waitForGuard(handle, token: token, phase: "content")
+            },
+            end: { [weak self] in
+                guard let self, guardReceipts[handle.id]?.token == token else { return }
+                try? sendCommand("GUARD_END " + token, to: handle)
+                guardReceipts[handle.id] = nil
+            })
     }
 
     private func waitForGuard(_ handle: ExternalProcessHandle, token: String, phase: String) async throws {
@@ -202,7 +224,8 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             guard isRunning(handle), let receipt = guardReceipts[handle.id], receipt.token == token,
-                  !receipt.phases.contains("expired") else { throw ScreenGuardError.unavailable }
+                !receipt.phases.contains("expired")
+            else { throw ScreenGuardError.unavailable }
             if receipt.phases.contains(phase) { return }
             try await Task.sleep(for: MirrorTiming.rendererReceiptPoll)
         }
@@ -223,8 +246,10 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
 
     func sendRecordedUnlock(_ packet: RecordedUnlockPacket, to handle: ExternalProcessHandle) throws {
         guard let process = processes[handle.id], process.isRunning, process.processIdentifier == handle.processID,
-              let writer = commandInputs[handle.id] else { throw MirrorCommandFailure.closed }
-        var bytes = packet.command(); defer { bytes.resetBytes(in: 0..<bytes.count) }
+            let writer = commandInputs[handle.id]
+        else { throw MirrorCommandFailure.closed }
+        var bytes = packet.command()
+        defer { bytes.resetBytes(in: 0..<bytes.count) }
         try writer.submit(bytes)
     }
 
@@ -232,7 +257,8 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
         guard let process = processes[id], let parser = unlockParsers[id] else { return }
         if bytes.isEmpty {
             onRecordedUnlock?(.init(id: id, processID: process.processIdentifier), nil)
-            closeRecordedUnlock(id); return
+            closeRecordedUnlock(id)
+            return
         }
         parser.consume(bytes) { [weak self] packet in
             self?.onRecordedUnlock?(.init(id: id, processID: process.processIdentifier), packet)
@@ -244,19 +270,22 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
     }
     private func closeRecordedUnlock(_ id: UUID) {
         if let parser = unlockParsers.removeValue(forKey: id) { parser.clear() }
-        if let file = unlockReaders.removeValue(forKey: id) { file.readabilityHandler = nil; try? file.close() }
+        if let file = unlockReaders.removeValue(forKey: id) {
+            file.readabilityHandler = nil
+            try? file.close()
+        }
     }
 
     private func sendCommand(_ command: String, to handle: ExternalProcessHandle) throws {
         guard let process = processes[handle.id], process.isRunning,
-              process.processIdentifier == handle.processID,
-              let writer = commandInputs[handle.id] else {
+            process.processIdentifier == handle.processID,
+            let writer = commandInputs[handle.id]
+        else {
             onCommandFailure?(handle, .closed)
             throw MirrorCommandFailure.closed
         }
         let data = Data((command + "\n").utf8)
-        do { try writer.submit(data) }
-        catch {
+        do { try writer.submit(data) } catch {
             onCommandFailure?(handle, (error as? MirrorCommandFailure) ?? .writeFailed)
             throw error
         }
@@ -272,7 +301,8 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard let self, processes[handle.id] === process, process.isRunning,
-                  process.processIdentifier == handle.processID else { return }
+                process.processIdentifier == handle.processID
+            else { return }
             Darwin.kill(handle.processID, SIGKILL)
         }
     }
@@ -351,22 +381,29 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
             let hasBytes = output.withLock { state in
                 guard !state.ended else { return false }
                 let bytes = (try? ScreenGuardPipe.readChunk(from: file)) ?? Data()
-                guard !bytes.isEmpty else { file.readabilityHandler = nil; return false }
+                guard !bytes.isEmpty else {
+                    file.readabilityHandler = nil
+                    return false
+                }
                 state.pending.append(bytes)
                 return true
             }
             guard hasBytes else { return }
             Task { @MainActor in
                 let bytes = output.withLock { state in
-                    let bytes = state.pending; state.pending.removeAll(); return bytes
+                    let bytes = state.pending
+                    state.pending.removeAll()
+                    return bytes
                 }
                 self?.recordEngineOutput(bytes, id: id)
             }
         }
 
-        let allowed = Set(["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
-                           "ADB", "ANDROID_HOME", "ANDROID_SDK_ROOT", "ADB_SERVER_SOCKET",
-                           "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT", "ADB_VENDOR_KEYS"])
+        let allowed = Set([
+            "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+            "ADB", "ANDROID_HOME", "ANDROID_SDK_ROOT", "ADB_SERVER_SOCKET",
+            "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT", "ADB_VENDOR_KEYS",
+        ])
         var environment = RelayIdentity.current.adbEnvironment(inheritedEnvironment.filter { allowed.contains($0.key) })
         environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         environment["ANDROID_RELAY_COMMANDS"] = "1"
@@ -378,7 +415,9 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
         if let zeroCopy = inheritedEnvironment["ANDROID_RELAY_ZERO_COPY"], zeroCopy == "0" || zeroCopy == "1" {
             environment["ANDROID_RELAY_ZERO_COPY"] = zeroCopy
         }
-        if inheritedEnvironment["ANDROID_RELAY_SOFTWARE_DECODE"] == "1" { environment["ANDROID_RELAY_SOFTWARE_DECODE"] = "1" }
+        if inheritedEnvironment["ANDROID_RELAY_SOFTWARE_DECODE"] == "1" {
+            environment["ANDROID_RELAY_SOFTWARE_DECODE"] = "1"
+        }
         MirrorPresentTrace.pass(from: inheritedEnvironment, to: &environment)
         if let encoded = mirrorUI?.encoded { environment["ANDROID_RELAY_UI_STATE"] = encoded }
         if !presentOnStart {
@@ -386,7 +425,8 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
             environment["SDL_WINDOW_ACTIVATE_WHEN_SHOWN"] = "0"
         }
         environment["ANDROID_RELAY_SCROLL_SCALE"] = String(ScrcpyOptions.normalizedScrollSensitivity(scrollSensitivity))
-        environment["ANDROID_RELAY_TRACKPAD_SCALE"] = String(ScrcpyOptions.normalizedTrackpadSensitivity(trackpadSensitivity))
+        environment["ANDROID_RELAY_TRACKPAD_SCALE"] = String(
+            ScrcpyOptions.normalizedTrackpadSensitivity(trackpadSensitivity))
         if let stream { environment["ANDROID_RELAY_SCID"] = stream.scid }
         if let profile = stream?.gatewayProfile { environment["ANDROID_RELAY_GATEWAY_PROFILE"] = profile }
         if stream?.authority != nil { environment["ANDROID_RELAY_PRIVATE_HANDOFF"] = "1" }
@@ -409,16 +449,24 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
             environment["SCRCPY_SERVER_PATH"] = engineServer.path
         }
         if let iconDirectory = Bundle.main.resourceURL?.appending(path: "ScrcpyIcons").path,
-           FileManager.default.fileExists(atPath: iconDirectory) {
+            FileManager.default.fileExists(atPath: iconDirectory)
+        {
             environment["SCRCPY_ICON_DIR"] = iconDirectory
         }
         let traceRequested = InputCoordinateTrace.runtimeEnabled(environment: inheritedEnvironment)
-        let traceSupported = stream.map(\.inputTraceSupported) ?? InputCoordinateTrace.adbServerSupported(environment["SCRCPY_SERVER_PATH"].map { URL(fileURLWithPath: $0) })
+        let traceSupported =
+            stream.map(\.inputTraceSupported)
+            ?? InputCoordinateTrace.adbServerSupported(
+                environment["SCRCPY_SERVER_PATH"].map { URL(fileURLWithPath: $0) })
         environment["ANDROID_RELAY_INPUT_TRACE"] = traceRequested && traceSupported ? "1" : "0"
-        let suspensionSupported = stream.map(\.videoSuspensionSupported)
-            ?? ScreenVideoSuspension.adbServerSupported(environment["SCRCPY_SERVER_PATH"].map { URL(fileURLWithPath: $0) })
+        let suspensionSupported =
+            stream.map(\.videoSuspensionSupported)
+            ?? ScreenVideoSuspension.adbServerSupported(
+                environment["SCRCPY_SERVER_PATH"].map { URL(fileURLWithPath: $0) })
         environment[ScreenVideoSuspension.environmentKey] = suspensionSupported ? "1" : "0"
-        if suspensionSupported && stream?.videoVisibility != nil { environment[ScreenVideoSuspension.environmentKey] = "owner" }
+        if suspensionSupported && stream?.videoVisibility != nil {
+            environment[ScreenVideoSuspension.environmentKey] = "owner"
+        }
         if !suspensionSupported {
             Task { await engineDiagnostics.append(Data("video_suspension unavailable selected_video_owner\n".utf8)) }
         }
@@ -434,7 +482,9 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
                     reader.readabilityHandler = nil
                     var bytes = output.withLock { state in
                         state.ended = true
-                        let bytes = state.pending; state.pending.removeAll(); return bytes
+                        let bytes = state.pending
+                        state.pending.removeAll()
+                        return bytes
                     }
                     do {
                         let tail = try await BackgroundWork.run {
@@ -478,10 +528,13 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
                 self?.visibilityParsers.removeValue(forKey: id)
                 self?.visibilityCallbacks.removeValue(forKey: id)
                 self?.visibilityStates.removeValue(forKey: id)
-                if let self { Task {
-                    await self.engineDiagnostics.append(Data((MirrorDiagnosticEvent.terminated.rawValue + "\n").utf8))
-                    await self.engineDiagnostics.flush()
-                } }
+                if let self {
+                    Task {
+                        await self.engineDiagnostics.append(
+                            Data((MirrorDiagnosticEvent.terminated.rawValue + "\n").utf8))
+                        await self.engineDiagnostics.flush()
+                    }
+                }
                 if let reader = self?.diagnosticPipes.removeValue(forKey: id) {
                     try? reader.close()
                 }
@@ -496,24 +549,32 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
             diagnostics.fileHandleForWriting.closeFile()
             unlock.fileHandleForWriting.closeFile()
             if let handoff { try commandInputs[id]?.submit(handoff) }
-        }
-        catch {
+        } catch {
             closeRecordedUnlock(id)
             unlock.fileHandleForWriting.closeFile()
             processes.removeValue(forKey: id)
             diagnosticPipes.removeValue(forKey: id)
             inputTraceParsers.removeValue(forKey: id)
-            visibilityParsers.removeValue(forKey: id); visibilityCallbacks.removeValue(forKey: id)
+            visibilityParsers.removeValue(forKey: id)
+            visibilityCallbacks.removeValue(forKey: id)
             visibilityStates.removeValue(forKey: id)
             readiness.removeValue(forKey: id)
-            uiParsers.removeValue(forKey: id); uiCallbacks.removeValue(forKey: id)
-            guardParsers.removeValue(forKey: id); guardReceipts.removeValue(forKey: id)
+            uiParsers.removeValue(forKey: id)
+            uiCallbacks.removeValue(forKey: id)
+            guardParsers.removeValue(forKey: id)
+            guardReceipts.removeValue(forKey: id)
             firstFrameCallbacks.removeValue(forKey: id)
-            frameReceiptParsers.removeValue(forKey: id); frameWaiters.removeValue(forKey: id)
-            closeParsers.removeValue(forKey: id); closeCallbacks.removeValue(forKey: id)
+            frameReceiptParsers.removeValue(forKey: id)
+            frameWaiters.removeValue(forKey: id)
+            closeParsers.removeValue(forKey: id)
+            closeCallbacks.removeValue(forKey: id)
             commandInputs.removeValue(forKey: id)?.close()
-            if process.isRunning { process.terminate(); Darwin.kill(process.processIdentifier, SIGKILL) }
-            reader.readabilityHandler = nil; try? reader.close()
+            if process.isRunning {
+                process.terminate()
+                Darwin.kill(process.processIdentifier, SIGKILL)
+            }
+            reader.readabilityHandler = nil
+            try? reader.close()
             throw error
         }
         Task { await engineDiagnostics.append(Data((MirrorDiagnosticEvent.launched.rawValue + "\n").utf8)) }
@@ -527,7 +588,8 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
         }
         guard diagnosticPipes[id] != nil else { return }
         for paused in visibilityParsers[id]?.append(data) ?? [] {
-            visibilityStates[id] = paused; visibilityCallbacks[id]?(paused)
+            visibilityStates[id] = paused
+            visibilityCallbacks[id]?(paused)
         }
         for event in uiParsers[id]?.append(data) ?? [] { uiCallbacks[id]?(event) }
         for receipt in guardParsers[id]?.append(data) ?? [] {
@@ -542,7 +604,9 @@ final class ExternalLauncher: MirrorFrameEvidenceLaunching, MirrorVideoVisibilit
             firstFrameCallbacks.removeValue(forKey: id)?()
         }
         let traces = inputTraceParsers[id]?.append(data) ?? []
-        if !traces.isEmpty { Task { await engineDiagnostics.append(Data((traces.joined(separator: "\n") + "\n").utf8)) } }
+        if !traces.isEmpty {
+            Task { await engineDiagnostics.append(Data((traces.joined(separator: "\n") + "\n").utf8)) }
+        }
         let events = diagnosticParsers[id]?.append(data) ?? []
         let benchReceipts = diagnosticParsers[id]?.benchReceipts ?? []
         if !benchReceipts.isEmpty {
@@ -572,6 +636,9 @@ enum MirrorRendererLook {
 private final class RecordedUnlockReadBuffer: @unchecked Sendable {
     var bytes: Data
     init(_ bytes: Data) { self.bytes = bytes.withUnsafeBytes { Data($0) } }
-    func clear() { bytes.resetBytes(in: 0..<bytes.count); bytes.removeAll(keepingCapacity: false) }
+    func clear() {
+        bytes.resetBytes(in: 0..<bytes.count)
+        bytes.removeAll(keepingCapacity: false)
+    }
     deinit { clear() }
 }

@@ -11,7 +11,9 @@ enum KeyboardLanguage: String, Sendable {
     }
     static func source(languages: [String], ascii: Bool) -> Self? {
         if languages.contains(where: { phone($0) == .korean }) { return .korean }
-        if ascii && languages.contains(where: { Locale.Language(identifier: $0).script?.identifier == "Latn" }) { return .english }
+        if ascii && languages.contains(where: { Locale.Language(identifier: $0).script?.identifier == "Latn" }) {
+            return .english
+        }
         return nil
     }
 }
@@ -30,20 +32,32 @@ enum KeyboardLanguage: String, Sendable {
     private var generation = UUID()
     private var task: Task<Void, Never>?
 
-    init(window: @escaping @MainActor () -> Window?, phone: @escaping @MainActor (String) async throws -> PhoneControlWireState,
-         settle: @escaping @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(300)) }) {
-        self.window = window; self.phone = phone; self.settle = settle
+    init(
+        window: @escaping @MainActor () -> Window?,
+        phone: @escaping @MainActor (String) async throws -> PhoneControlWireState,
+        settle: @escaping @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(300)) }
+    ) {
+        self.window = window
+        self.phone = phone
+        self.settle = settle
     }
-    func cancel() { generation = UUID(); state = .idle }
+    func cancel() {
+        generation = UUID()
+        state = .idle
+    }
     func sourceChanged(_ language: KeyboardLanguage?) {
         let previous = task
         cancel()
-        guard let language, let owner = window() else { state = .idle; return }
+        guard let language, let owner = window() else {
+            state = .idle
+            return
+        }
         let token = generation
         func current() -> Bool {
             guard self.generation == token else { return false }
             guard !Task.isCancelled, let live = self.window(), live.id == owner.id, live.device == owner.device else {
-                self.state = .idle; return false
+                self.state = .idle
+                return false
             }
             return true
         }
@@ -56,15 +70,20 @@ enum KeyboardLanguage: String, Sendable {
                 let before = try await phone(owner.device)
                 guard current() else { return }
                 guard before.keyboardHasKorean == true else {
-                    state = before.keyboardHasKorean == false ? .noKorean : .unavailable; return
+                    state = before.keyboardHasKorean == false ? .noKorean : .unavailable
+                    return
                 }
-                if KeyboardLanguage.phone(before.keyboardLanguageTag) == language { state = .matched; return }
+                if KeyboardLanguage.phone(before.keyboardLanguageTag) == language {
+                    state = .matched
+                    return
+                }
                 try owner.toggle()
                 try await settle()
                 guard current() else { return }
                 let after = try await phone(owner.device)
                 guard current() else { return }
-                state = after.keyboardHasKorean == true && KeyboardLanguage.phone(after.keyboardLanguageTag) == language
+                state =
+                    after.keyboardHasKorean == true && KeyboardLanguage.phone(after.keyboardLanguageTag) == language
                     ? .confirmed : .unconfirmed
             } catch { if current() { state = .unavailable } }
         }
@@ -81,7 +100,8 @@ enum KeyboardLanguage: String, Sendable {
         self.changed = changed
         lastID = Self.selected()?.id
         observer = DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main
+            forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil,
+            queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.selectionChanged() }
         }
@@ -98,8 +118,12 @@ enum KeyboardLanguage: String, Sendable {
             return Unmanaged<AnyObject>.fromOpaque(pointer).takeUnretainedValue()
         }
         guard let id = property(kTISPropertyInputSourceID) as? String else { return nil }
-        return (id, KeyboardLanguage.source(languages: property(kTISPropertyInputSourceLanguages) as? [String] ?? [],
-            ascii: property(kTISPropertyInputSourceIsASCIICapable) as? Bool ?? false))
+        return (
+            id,
+            KeyboardLanguage.source(
+                languages: property(kTISPropertyInputSourceLanguages) as? [String] ?? [],
+                ascii: property(kTISPropertyInputSourceIsASCIICapable) as? Bool ?? false)
+        )
     }
     isolated deinit { if let observer { DistributedNotificationCenter.default().removeObserver(observer) } }
 }

@@ -9,12 +9,21 @@ import Foundation
         let package: String
         private(set) var revision: String
         private(set) var isLegacy = false
-        init(generation: UUID, owner: String, sourceDevice: String, profile: String?, package: String, revision: String) {
-            self.generation = generation; self.owner = owner; self.sourceDevice = sourceDevice
-            self.profile = profile; self.package = package; self.revision = revision
+        init(generation: UUID, owner: String, sourceDevice: String, profile: String?, package: String, revision: String)
+        {
+            self.generation = generation
+            self.owner = owner
+            self.sourceDevice = sourceDevice
+            self.profile = profile
+            self.package = package
+            self.revision = revision
         }
         var legacy: Self {
-            var value = self; value.profile = nil; value.revision = ""; value.isLegacy = true; return value
+            var value = self
+            value.profile = nil
+            value.revision = ""
+            value.isLegacy = true
+            return value
         }
     }
     struct Load {
@@ -38,14 +47,24 @@ import Foundation
     private let date: () -> Date
     private let wait: (Task<Data?, Never>, Duration) async -> Data?
     private let onAvailable: (Key) -> Void
-    init(budget: Duration = .milliseconds(150), now: @escaping () -> ContinuousClock.Instant = { .now },
-         date: @escaping () -> Date = { Date() },
-         wait: @escaping (Task<Data?, Never>, Duration) async -> Data? = { await NotificationIconBudgetWaiter.value($0, budget: $1) },
-         onAvailable: @escaping (Key) -> Void = { _ in }) {
-        self.budget = budget; self.now = now; self.date = date; self.wait = wait; self.onAvailable = onAvailable
+    init(
+        budget: Duration = .milliseconds(150), now: @escaping () -> ContinuousClock.Instant = { .now },
+        date: @escaping () -> Date = { Date() },
+        wait: @escaping (Task<Data?, Never>, Duration) async -> Data? = {
+            await NotificationIconBudgetWaiter.value($0, budget: $1)
+        },
+        onAvailable: @escaping (Key) -> Void = { _ in }
+    ) {
+        self.budget = budget
+        self.now = now
+        self.date = date
+        self.wait = wait
+        self.onAvailable = onAvailable
     }
     func cached(for key: Key) -> Data? { cache[key] }
-    func hasWorkOrCached(for key: Key) -> Bool { cache[key] != nil || active[key] != nil || legacy[key] != nil || pending[key] != nil }
+    func hasWorkOrCached(for key: Key) -> Bool {
+        cache[key] != nil || active[key] != nil || legacy[key] != nil || pending[key] != nil
+    }
     func value(for load: Load) async -> Data? {
         guard !load.key.isLegacy, load.isCurrent(), !Task.isCancelled else { return nil }
         if let cached = cache[load.key] { return cached }
@@ -58,7 +77,8 @@ import Foundation
         return value
     }
     func warmLegacy(_ load: Load) {
-        guard load.key.isLegacy, load.isCurrent(), cache[load.key] == nil, legacy[load.key] == nil, legacy.count < 4 else { return }
+        guard load.key.isLegacy, load.isCurrent(), cache[load.key] == nil, legacy[load.key] == nil, legacy.count < 4
+        else { return }
         _ = launch(load)
     }
     func warmSource(_ load: Load) {
@@ -66,12 +86,18 @@ import Foundation
         _ = start(load)
     }
     isolated deinit {
-        active.values.forEach { $0.task.cancel() }; legacy.values.forEach { $0.task.cancel() }
+        active.values.forEach { $0.task.cancel() }
+        legacy.values.forEach { $0.task.cancel() }
     }
     func invalidate() {
         epoch = UUID()
-        active.values.forEach { $0.task.cancel() }; legacy.values.forEach { $0.task.cancel() }
-        active = [:]; legacy = [:]; pending = [:]; cache = [:]; failures = [:]
+        active.values.forEach { $0.task.cancel() }
+        legacy.values.forEach { $0.task.cancel() }
+        active = [:]
+        legacy = [:]
+        pending = [:]
+        cache = [:]
+        failures = [:]
     }
     private func start(_ load: Load) -> Job? {
         guard load.isCurrent(), failures[load.key].map({ $0 <= date() }) ?? true else { return nil }
@@ -83,24 +109,33 @@ import Foundation
         return launch(load)
     }
     private func launch(_ load: Load) -> Job {
-        let capturedEpoch = epoch, id = UUID(), key = load.key
+        let capturedEpoch = epoch
+        let id = UUID()
+        let key = load.key
         let task = Task { [weak self] () -> Data? in
             defer { self?.finish(key: key, epoch: capturedEpoch, job: id) }
             guard !Task.isCancelled, load.isCurrent(), self?.epoch == capturedEpoch,
-                  (key.isLegacy ? self?.legacy[key]?.id : self?.active[key]?.id) == id else { return nil }
+                (key.isLegacy ? self?.legacy[key]?.id : self?.active[key]?.id) == id
+            else { return nil }
             let bytes = await load.provider()
             guard let self, self.epoch == capturedEpoch,
-                  (key.isLegacy ? self.legacy[key]?.id : self.active[key]?.id) == id else { return nil }
+                (key.isLegacy ? self.legacy[key]?.id : self.active[key]?.id) == id
+            else { return nil }
             guard !Task.isCancelled, load.isCurrent() else { return nil }
-            let valid = bytes.map { key.isLegacy ? $0.count <= 262_144 : NotificationCustomizationStore.validPNG($0) } ?? false
+            let valid =
+                bytes.map { key.isLegacy ? $0.count <= 262_144 : NotificationCustomizationStore.validPNG($0) } ?? false
             if valid, let bytes {
-                if self.cache.count >= 128, self.cache[key] == nil, let old = self.cache.keys.first { self.cache[old] = nil }
+                if self.cache.count >= 128, self.cache[key] == nil, let old = self.cache.keys.first {
+                    self.cache[old] = nil
+                }
                 self.cache[key] = bytes
                 if !key.isLegacy { self.onAvailable(key) }
                 return bytes
             }
             if !key.isLegacy {
-                if self.failures.count >= 128, self.failures[key] == nil, let old = self.failures.keys.first { self.failures[old] = nil }
+                if self.failures.count >= 128, self.failures[key] == nil, let old = self.failures.keys.first {
+                    self.failures[old] = nil
+                }
                 self.failures[key] = self.date().addingTimeInterval(30)
             }
             return nil
@@ -111,8 +146,12 @@ import Foundation
     }
     private func finish(key: Key, epoch capturedEpoch: UUID, job id: UUID) {
         guard epoch == capturedEpoch, (key.isLegacy ? legacy[key]?.id : active[key]?.id) == id else { return }
-        if key.isLegacy { legacy[key] = nil }
-        else { active[key] = nil; pump() }
+        if key.isLegacy {
+            legacy[key] = nil
+        } else {
+            active[key] = nil
+            pump()
+        }
     }
     private func pump() {
         while active.count < 4, let key = pending.keys.first, let next = pending.removeValue(forKey: key) {

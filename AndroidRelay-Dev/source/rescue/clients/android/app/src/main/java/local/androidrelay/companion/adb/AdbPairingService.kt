@@ -66,7 +66,7 @@ class AdbPairingService : Service() {
         if (stopped || ownsOperation || OnDeviceAdb.isBusy) return
         if (!code.matches(Regex("[0-9]{6}"))) { hint = "숫자 6자리를 입력해 주세요"; refresh(); return }
         val port = pairingPort
-        if (port == 0) { hint = "페어링 코드 화면을 다시 열어 주세요. 입력 창이 준비되면 코드를 입력해 주세요."; refresh(); return }
+        if (port == 0) { hint = "‘페어링 코드로 기기 페어링’을 다시 눌러 주세요. 입력 창이 준비되면 코드를 입력해 주세요."; refresh(); return }
         stopDiscovery()
         hint = null; ownsOperation = true
         val started = OnDeviceAdb.pair(this, code, port) { success ->

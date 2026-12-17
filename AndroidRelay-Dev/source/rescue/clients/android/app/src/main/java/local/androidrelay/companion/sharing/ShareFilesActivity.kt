@@ -14,12 +14,9 @@ import local.androidrelay.companion.product.ProductSettings
 
 class ShareFilesActivity : local.androidrelay.companion.LocalizedActivity() {
     companion object {
-        internal fun showRejected(activity: Activity, error: Throwable) {
-            val problem = (error as? ShareIntentAdmission.Rejected)?.problem
-            val message = if (problem == ShareIntentAdmission.Problem.TOO_MANY_ITEMS)
-                UiText.format("한 번에 {0}개까지 보낼 수 있어요. 나눠서 다시 공유해 주세요.", ShareIntentAdmission.MAX_ITEMS)
-                else UiText.text("이 앱이 넘긴 항목은 보낼 수 없는 형식이에요. 다른 앱에서 골라 다시 공유해 주세요.")
-            AlertDialog.Builder(activity).setTitle(UiText.text("파일을 보낼 수 없어요")).setMessage(message)
+        internal fun showRejected(activity: Activity) {
+            AlertDialog.Builder(activity).setTitle(UiText.text("파일을 보낼 수 없어요"))
+                .setMessage(UiText.text("이 앱이 넘긴 항목은 보낼 수 없는 형식이에요. 다른 앱에서 골라 다시 공유해 주세요."))
                 .setPositiveButton(UiText.text("확인")) { _, _ -> activity.finish() }
                 .setOnCancelListener { activity.finish() }.show()
         }
@@ -39,7 +36,7 @@ class ShareFilesActivity : local.androidrelay.companion.LocalizedActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val bounded = ShareIntentAdmission.sanitizeFilesResult(intent).getOrElse { showRejected(this, it); return }
+        val bounded = ShareIntentAdmission.sanitizeFilesResult(intent).getOrElse { showRejected(this); return }
         setIntent(bounded)
         val uris = ShareIntentAdmission.uris(bounded)
         val settings = ProductSettings(this)
@@ -79,7 +76,7 @@ class ShareFilesActivity : local.androidrelay.companion.LocalizedActivity() {
 
     private fun confirmOriginal(uris: List<Uri>) {
         AlertDialog.Builder(this).setTitle(UiText.text("Mac으로 보내기"))
-            .setMessage(UiText.format("선택한 파일 {0}개를 전송 대기 목록에 추가해요.", uris.size))
+            .setMessage(UiText.format("선택한 파일 {0}개를 Mac 저장 폴더로 보내요.", uris.size))
             .setPositiveButton(UiText.text("보내기")) { _, _ -> stage(uris) }
             .setNegativeButton(UiText.text("취소")) { _, _ -> finish() }
             .setOnCancelListener { finish() }.show()
@@ -132,7 +129,7 @@ class ShareFilesActivity : local.androidrelay.companion.LocalizedActivity() {
     }
 
     private fun stage(uris: List<Uri>) {
-        setContentView(TextView(this).apply { text = UiText.text("파일 준비 중"); setPadding(24, 48, 24, 24) })
+        setContentView(TextView(this).apply { text = UiText.text("파일 준비 중"); gravity = android.view.Gravity.CENTER })
         val application = applicationContext
         val declared = intent.type
         confirmedWork({ check ->
@@ -165,8 +162,8 @@ class ShareFilesActivity : local.androidrelay.companion.LocalizedActivity() {
             val (staged, problem) = answer.getOrElse { 0 to ShareFileProblems.classify(it, null) }
             val reason = problem?.let(ShareFileProblems::message)
             AlertDialog.Builder(this)
-                .setTitle(if (reason == null) UiText.text("전송 대기 중") else if (staged > 0) UiText.text("일부 파일을 준비하지 못했어요") else UiText.text("파일을 준비하지 못했어요"))
-                .setMessage(if (reason == null) UiText.text("Mac의 파일 목록에서 새로고침한 뒤 받기를 눌러 주세요.") else if (staged > 0) UiText.format("{0}개는 대기 목록에 있어요.", staged) + " " + reason else reason)
+                .setTitle(if (reason == null) UiText.text("Mac으로 보내요") else if (staged > 0) UiText.text("일부 파일을 준비하지 못했어요") else UiText.text("파일을 준비하지 못했어요"))
+                .setMessage(if (reason == null) UiText.text("Mac 저장 폴더로 바로 받아요. Mac이 연결되어 있지 않으면 연결될 때 받아요.") else if (staged > 0) UiText.format("{0}개는 Mac 저장 폴더로 보내요.", staged) + " " + reason else reason)
                 .setPositiveButton(UiText.text("확인")) { _, _ -> finish() }.setOnCancelListener { finish() }.show()
         }
     }

@@ -20,8 +20,6 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Supplier;
 
-/** Read-only OEM geometry cached until a setting or display change. No polling,
- * settings writes or logging of settings values/input positions. */
 final class SamsungOneHandInput {
     private static final int OUTSIDE_ONE_HAND = 0x20000000;
     private final boolean samsung;
@@ -83,7 +81,6 @@ final class SamsungOneHandInput {
         }
     }
 
-    // The same adapter is exercised without providers, a HandlerThread or UHID.
     SamsungOneHandInput(Supplier<OneHandGeometry> geometry, OneHandTouchDevice device) {
         samsung = true; suppliedGeometry = geometry; touchDevice = device;
     }
@@ -122,16 +119,12 @@ final class SamsungOneHandInput {
     }
 
     Mapped mapTouch(Point point, int displayId, int action, long pointerId, boolean finger, long traceId) {
-        // The owner of a DOWN also owns its release when secondary buttons
-        // change the current event's mouse/finger classification.
         if (!samsung || displayId != 0 || (!finger && !pointers.contains(pointerId))) {
             return map(point, displayId, action);
         }
         final OneHandGeometry current;
         try { current = geometry(); }
         catch (RuntimeException error) { return new Mapped(point, 0, true, cancelGesture()); }
-        // A new DOWN replaces a cancelled stream whose final
-        // UP belonged to the old capture raster and was discarded by the mapper.
         if (cancelled && action == MotionEvent.ACTION_DOWN) { pointers.clear(); }
         if (action == MotionEvent.ACTION_DOWN) {
             if (pointers.isEmpty()) {
@@ -156,7 +149,6 @@ final class SamsungOneHandInput {
                     }
                 }
             }
-            // The control protocol normally sends at most two contacts.
             if (pointers.size() < 16) { pointers.add(pointerId); }
         }
         boolean cancelSDK = false;
@@ -182,7 +174,6 @@ final class SamsungOneHandInput {
                 }
                 if (end || second) { nativeCancelled = true; }
             }
-            // Never replay a partially delivered gesture through SDK injection.
             result = new Mapped(point, 0, true);
         }
         if (action == MotionEvent.ACTION_CANCEL) { pointers.clear(); }
@@ -195,7 +186,6 @@ final class SamsungOneHandInput {
         return result;
     }
 
-    /** Called on a stale capture raster too, before PositionMapper discards UP. */
     boolean cancelGesture() {
         if (pointers.isEmpty() || cancelled) { return false; }
         cancelled = true;
@@ -213,7 +203,6 @@ final class SamsungOneHandInput {
 
     Mapped map(Point point, int displayId, int action) {
         if (!samsung || displayId != 0) { return new Mapped(point, 0); }
-        // Hover/scroll never replace the geometry of an active touch gesture.
         int savedRotation = rotation;
         final OneHandGeometry current;
         try { current = geometry(); }
@@ -227,16 +216,15 @@ final class SamsungOneHandInput {
                 : new Mapped(geometry.toLogical(point), outside ? OUTSIDE_ONE_HAND : 0);
     }
 
-    // Observer retries do not own an active input gesture or its touch device.
     void closeObservers() {
         if (settingsObserver != null) {
             try { FakeContext.get().getContentResolver().unregisterContentObserver(settingsObserver); }
-            catch (RuntimeException ignored) { /* Partial observer setup still owns the other resources. */ }
+            catch (RuntimeException ignored) { }
             settingsObserver = null;
         }
         if (displayListener != null) {
             try { ServiceManager.getDisplayManager().unregisterDisplayListener(displayListener); }
-            catch (RuntimeException ignored) { /* Continue exact local cleanup. */ }
+            catch (RuntimeException ignored) { }
             displayListener = null;
         }
         if (observationThread != null) { observationThread.quitSafely(); observationThread = null; }

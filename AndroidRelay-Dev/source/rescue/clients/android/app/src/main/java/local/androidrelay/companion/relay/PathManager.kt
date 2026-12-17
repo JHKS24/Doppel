@@ -29,7 +29,7 @@ internal class PathManager(private val now: () -> Long = SystemClock::elapsedRea
         val requiresPrimary: Boolean = false, val video: ResumableVideo.Admission? = null, val videoEnd: Boolean = false,
         val admissionLive: () -> Boolean = { true })
     private class Carrier(val id: String, val kind: Kind, val send: (Packet) -> Boolean,
-        val close: () -> Unit, var nextPing: Long, val wakeSenders: () -> Unit) {
+        val close: () -> Unit, var nextPing: Long, val wakeSenders: () -> Unit, val heartbeatMs: Long?) {
         var session: RelayPhoneSession? = null
         var since = 0L
         var received = 0L
@@ -61,15 +61,16 @@ internal class PathManager(private val now: () -> Long = SystemClock::elapsedRea
         if (active) activatedAt = time
         carriers[current]?.let { carrier ->
             carrier.nextPing = if (active) minOf(carrier.nextPing, time)
-                else carrier.lastPing?.let { it + carrier.kind.interval(false) } ?: time
+                else carrier.lastPing?.let { it + interval(carrier) } ?: time
         }
         return true
     }
-    private fun interval(carrier: Carrier) = carrier.kind.interval(wasActive && carrier.id == current)
+    private fun interval(carrier: Carrier) = if (wasActive && carrier.id == current)
+        carrier.heartbeatMs ?: carrier.kind.interval(true) else if (carrier.heartbeatMs != null) 5_000 else carrier.kind.interval(false)
     private fun receivedDeadline(carrier: Carrier): Long {
         val active = wasActive && carrier.id == current
         val evidence = if (active) maxOf(carrier.received, selectedAt, activatedAt) else carrier.received
-        return evidence + 3 * interval(carrier)
+        return evidence + (if (active || carrier.heartbeatMs == null) 3 else 2) * interval(carrier)
     }
     private var sequence = 0L
     private var peerControlRoute: String? = null
@@ -79,9 +80,9 @@ internal class PathManager(private val now: () -> Long = SystemClock::elapsedRea
     private val pending = java.util.ArrayDeque<Packet>()
     private var flushing = false
 
-    fun add(id: String, kind: Kind, send: (Packet) -> Boolean, close: () -> Unit, wakeSenders: () -> Unit = {}) {
+    fun add(id: String, kind: Kind, send: (Packet) -> Boolean, close: () -> Unit, wakeSenders: () -> Unit = {}, heartbeatMs: Long? = null) {
         synchronized(this) {
-            carriers[id] = Carrier(id, kind, send, close, now(), wakeSenders)
+            carriers[id] = Carrier(id, kind, send, close, now(), wakeSenders, heartbeatMs)
             arm()
         }
     }

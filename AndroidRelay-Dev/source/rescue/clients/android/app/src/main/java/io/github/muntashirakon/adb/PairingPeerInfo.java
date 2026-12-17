@@ -3,7 +3,6 @@ package io.github.muntashirakon.adb;
 
 import java.io.IOException;
 
-/** The authenticated server peer-info is a type-1, nonempty NUL-terminated ADB device GUID. */
 final class PairingPeerInfo {
     private PairingPeerInfo() { }
     static void requireDeviceGuid(byte[] info) throws IOException {

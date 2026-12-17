@@ -1,5 +1,5 @@
-import Foundation
 import CryptoKit
+import Foundation
 
 public enum ScreenVideoSuspension {
     public static let capability = "screenVideoSuspensionV1"
@@ -20,8 +20,11 @@ public enum ScreenVideoSuspension {
             while let end = buffer.firstIndex(of: 10) {
                 let line = String(decoding: buffer[..<end], as: UTF8.self)
                 buffer.removeSubrange(...end)
-                if line == "ANDROID_RELAY_VIDEO_VISIBILITY_V1 1" { result.append(true) }
-                else if line == "ANDROID_RELAY_VIDEO_VISIBILITY_V1 0" { result.append(false) }
+                if line == "ANDROID_RELAY_VIDEO_VISIBILITY_V1 1" {
+                    result.append(true)
+                } else if line == "ANDROID_RELAY_VIDEO_VISIBILITY_V1 0" {
+                    result.append(false)
+                }
             }
             return result
         }
@@ -29,11 +32,13 @@ public enum ScreenVideoSuspension {
 
     public static func adbServerSupported(_ server: URL?) -> Bool {
         guard let server,
-              let manifest = try? Data(contentsOf: server.deletingLastPathComponent().appendingPathComponent("DEPENDENCIES.json")),
-              let metadata = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any],
-              let expected = metadata["videoSuspensionServerSHA256"] as? String, expected.count == 64,
-              let size = try? server.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 16 * 1024 * 1024,
-              let bytes = try? Data(contentsOf: server) else { return false }
+            let manifest = try? Data(
+                contentsOf: server.deletingLastPathComponent().appendingPathComponent("DEPENDENCIES.json")),
+            let metadata = try? JSONSerialization.jsonObject(with: manifest) as? [String: Any],
+            let expected = metadata["videoSuspensionServerSHA256"] as? String, expected.count == 64,
+            let size = try? server.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 16 * 1024 * 1024,
+            let bytes = try? Data(contentsOf: server)
+        else { return false }
         return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == expected
     }
 }

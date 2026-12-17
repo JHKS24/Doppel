@@ -19,7 +19,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.0.1</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -34,9 +34,13 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>317</string>
+	<string>335</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+	<string>Dopp에서 확인한 일정을 기본 캘린더에 추가합니다.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Dopp에서 확인한 할 일을 기본 미리 알림 목록에 추가합니다.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>페어링한 휴대폰에서 Music 및 Spotify 재생을 제어합니다.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>

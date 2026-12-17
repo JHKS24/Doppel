@@ -5,7 +5,10 @@ import Foundation
     private var pending: UUID?
     public init() {}
     public func begin(_ generation: UUID) -> Bool {
-        guard running == nil else { pending = generation; return false }
+        guard running == nil else {
+            pending = generation
+            return false
+        }
         running = generation
         return true
     }

@@ -36,8 +36,6 @@ echo "Build-tools: $BUILD_TOOLS"
 echo "Build dir: $BUILD_DIR"
 
 clean_generated() {
-    # Only exact, direct children owned by this builder. No traversal, trailing
-    # slash or arbitrary caller path; rm removes a symlink itself, not its target.
     [[ -n "$BUILD_DIR" && "$BUILD_DIR" != / && "$BUILD_DIR" = /* ]] || return 1
     case "$1" in
         "$BUILD_DIR/classes"|"$BUILD_DIR/gen"|"$BUILD_DIR/tests"|"$BUILD_DIR/classes.jar"|"$BUILD_DIR/classes.zip"|"$BUILD_DIR/scrcpy-server"|"$BUILD_DIR/classes.dex") ;;
@@ -95,8 +93,6 @@ javac -encoding UTF-8 -bootclasspath "$ANDROID_JAR" \
     ${FAKE_SRC[@]} \
     ${SRC[@]}
 
-# javac also generates anonymous, nested and AIDL proxy classes. Dex the full
-# class tree, not just the top-level names derived from source filenames.
 jar cf "$BUILD_DIR/classes.jar" -C "$CLASSES_DIR" .
 
 echo "Dexing..."

@@ -8,19 +8,24 @@ import Foundation
 
     init(root: ProductRoot, resourceURL: URL? = Bundle.main.resourceURL) throws {
         guard let resourceURL else { throw HelperError.unavailable }
-        self.root = root; self.resourceURL = resourceURL
+        self.root = root
+        self.resourceURL = resourceURL
     }
 
-    func configuration(rules: HelperRules, timeoutSeconds: Double = 30,
-                       workingDirectory: URL? = nil,
-                       scratchLimit: Int64 = Int64(HelperMacShellExecutionConfiguration.defaultScratchLimit)) async throws
-    -> HelperMacShellExecutionConfiguration {
+    func configuration(
+        rules: HelperRules, timeoutSeconds: Double = 30,
+        workingDirectory: URL? = nil,
+        scratchLimit: Int64 = Int64(HelperMacShellExecutionConfiguration.defaultScratchLimit)
+    ) async throws
+        -> HelperMacShellExecutionConfiguration
+    {
         let protected = try await Self.protectedPaths()
         let preview = try await PreviewDiskCache.shared.currentDirectory()
         let work = try workingDirectory ?? Self.makeWorkingDirectory()
         let ownsWork = workingDirectory == nil
         do {
-            return try .bundled(rules: rules, workingDirectory: work,
+            return try .bundled(
+                rules: rules, workingDirectory: work,
                 protectedPaths: protected, protectedPreferenceDomains: Self.preferenceDomains,
                 timeoutSeconds: timeoutSeconds, scratchLimit: scratchLimit,
                 cleanupWorkingDirectory: ownsWork,
@@ -32,30 +37,35 @@ import Foundation
                     }
                 })
         } catch {
-            if ownsWork {try? FileManager.default.removeItem(at: work)}
+            if ownsWork { try? FileManager.default.removeItem(at: work) }
             throw error
         }
     }
 
-    func makeWorkingDirectory() throws -> URL {try Self.makeWorkingDirectory()}
+    func makeWorkingDirectory() throws -> URL { try Self.makeWorkingDirectory() }
 
     func adbPath() -> String? {
-        ToolDiscovery.locateBundledADB(resourceURL:resourceURL)?.path
+        ToolDiscovery.locateBundledADB(resourceURL: resourceURL)?.path
     }
 
     func localBindings() -> HelperShellBindings {
-        HelperShellBindings(["B":[Bundle.main.bundleURL.standardizedFileURL.path],"P":[String(getpid())]])
+        HelperShellBindings(["B": [Bundle.main.bundleURL.standardizedFileURL.path], "P": [String(getpid())]])
     }
 
     func phoneBindings() throws -> HelperShellBindings {
-        guard let adb=ToolDiscovery.locateBundledADB(resourceURL:resourceURL) else {throw HelperMacShellExecutionError.adbUnavailable}
-        let value=try Self.target(root,adb:adb)
-        return HelperShellBindings(["package":[value.appPackage],"userId":[value.appUserID]])
+        guard let adb = ToolDiscovery.locateBundledADB(resourceURL: resourceURL) else {
+            throw HelperMacShellExecutionError.adbUnavailable
+        }
+        let value = try Self.target(root, adb: adb)
+        return HelperShellBindings(["package": [value.appPackage], "userId": [value.appUserID]])
     }
 
-    func adbContext(configuration: HelperMacShellExecutionConfiguration,
-                    bindings: @escaping @Sendable () async throws -> HelperShellBindings) async throws
-    -> HelperMacADBExecutionContext {
+    func adbContext(
+        configuration: HelperMacShellExecutionConfiguration,
+        bindings: @escaping @Sendable () async throws -> HelperShellBindings
+    ) async throws
+        -> HelperMacADBExecutionContext
+    {
         do {
             guard let adb = ToolDiscovery.locateBundledADB(resourceURL: resourceURL) else {
                 throw HelperMacShellExecutionError.adbUnavailable
@@ -64,7 +74,8 @@ import Foundation
             let initial = try Self.target(root, adb: adb)
             let environment = RelayIdentity.current.adbEnvironment(configuration.cleanEnvironment)
             let serial = initial.serial
-            return .init(executableURL: adb, resourceURL: resourceURL, target: initial,
+            return .init(
+                executableURL: adb, resourceURL: resourceURL, target: initial,
                 environment: environment,
                 prepareServer: { try await ADBServerStartupGate.prepare(executableURL: adb) },
                 acquireServerLease: {
@@ -73,9 +84,12 @@ import Foundation
                 currentTarget: { [weak root] in try await MainActor.run { try Self.target(root, adb: adb) } },
                 currentBindings: bindings,
                 shellUID: {
-                    let result = try await LiveCommandRunner(timeout: 3, outputLimit: 64,
-                        environment: environment).run(executableURL: adb,
-                            arguments: ["-s", serial, "shell", "id -u"])
+                    let result = try await LiveCommandRunner(
+                        timeout: 3, outputLimit: 64,
+                        environment: environment
+                    ).run(
+                        executableURL: adb,
+                        arguments: ["-s", serial, "shell", "id -u"])
                     guard result.exitCode == 0, result.standardError.isEmpty else {
                         throw HelperMacShellExecutionError.targetChanged
                     }
@@ -89,21 +103,23 @@ import Foundation
 
     private static func target(_ root: ProductRoot?, adb: URL) throws -> HelperMacADBTarget {
         guard let root, !root.isPhone, root.preferences.isAuthority,
-              let paired = root.pairings.main, let pairingID = paired.pairingID,
-              let pairedDeviceID = paired.deviceID,
-              let status = root.service.status, status.connected,
-              status.deviceID == pairedDeviceID,
-              let installationID = status.helperInstallationID, !installationID.isEmpty,
-              status.appPackage == RelayIdentity.current.companionPackage,
-              let appUserID = status.appUserId, appUserID >= 0,
-              let trust = ADBServerStartupGate.helperExecutionIdentity(executableURL: adb),
-              let snapshot = Optional(root.connection.helperADBDeviceSnapshot()),
-              !snapshot.devicesAreStale, snapshot.targetVerification == "verifiedCached",
-              snapshot.mainDeviceID == pairedDeviceID,
-              let device = snapshot.device, device.isReady else {
+            let paired = root.pairings.main, let pairingID = paired.pairingID,
+            let pairedDeviceID = paired.deviceID,
+            let status = root.service.status, status.connected,
+            status.deviceID == pairedDeviceID,
+            let installationID = status.helperInstallationID, !installationID.isEmpty,
+            status.appPackage == RelayIdentity.current.companionPackage,
+            let appUserID = status.appUserId, appUserID >= 0,
+            let trust = ADBServerStartupGate.helperExecutionIdentity(executableURL: adb),
+            let snapshot = Optional(root.connection.helperADBDeviceSnapshot()),
+            !snapshot.devicesAreStale, snapshot.targetVerification == "verifiedCached",
+            snapshot.mainDeviceID == pairedDeviceID,
+            let device = snapshot.device, device.isReady
+        else {
             throw HelperMacShellExecutionError.adbUnavailable
         }
-        return .init(installationID: installationID, pairingID: pairingID,
+        return .init(
+            installationID: installationID, pairingID: pairingID,
             deviceID: pairedDeviceID, serial: device.serial,
             transport: device.transport.rawValue, serverPort: RelayIdentity.current.adbPort,
             serverTrustIdentity: trust,
@@ -125,7 +141,7 @@ import Foundation
             caches.appending(path: RelayIdentity.clone.bundleIdentifier),
             caches.appending(path: RelayIdentity.real.storageName),
             caches.appending(path: RelayIdentity.clone.storageName),
-            preview
+            preview,
         ].map { $0.standardizedFileURL.path }
         return Array(Set(paths)).sorted()
     }
@@ -142,7 +158,7 @@ import Foundation
         RelayIdentity.clone.scoped("local.androidrelay.phone"),
         RelayIdentity.real.scoped("local.androidrelay.mirrorlab.lan"),
         RelayIdentity.clone.scoped("local.androidrelay.mirrorlab.lan"),
-        IndependentStageTrace.defaultsDomain
+        IndependentStageTrace.defaultsDomain,
     ]
 
     private static func makeWorkingDirectory() throws -> URL {

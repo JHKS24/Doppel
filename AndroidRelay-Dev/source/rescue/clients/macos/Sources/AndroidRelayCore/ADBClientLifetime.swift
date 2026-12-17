@@ -1,6 +1,6 @@
 import AppKit
-import Foundation
 import Darwin
+import Foundation
 
 final class ADBClientLifetime: @unchecked Sendable {
     static let shared = ADBClientLifetime(center: .default)
@@ -19,18 +19,30 @@ final class ADBClientLifetime: @unchecked Sendable {
     deinit { if let observation { center.removeObserver(observation) } }
     @discardableResult func insert(stop: @escaping @Sendable () -> Void) -> UUID {
         let id = UUID()
-        let ended = lock.withLock { if ending { return true }; clients[id] = stop; return false }
+        let ended = lock.withLock {
+            if ending { return true }
+            clients[id] = stop
+            return false
+        }
         if ended { stop() }
         return id
     }
     func remove(_ id: UUID?) {
         guard let id else { return }
-        let receipt = lock.withLock { clients[id] = nil; return receipts.removeValue(forKey: id) }
+        let receipt = lock.withLock {
+            clients[id] = nil
+            return receipts.removeValue(forKey: id)
+        }
         if let receipt { ADBClientReceipt.release(receipt) }
     }
     var count: Int { lock.withLock { clients.count } }
     func stop() {
-        let pending = lock.withLock { ending = true; let all = Array(clients.values); clients.removeAll(); return all }
+        let pending = lock.withLock {
+            ending = true
+            let all = Array(clients.values)
+            clients.removeAll()
+            return all
+        }
         for stop in pending { stop() }
     }
     func insert(_ process: Process) -> UUID {

@@ -16,13 +16,15 @@ extension MirrorConnectionProviding {
 }
 
 @MainActor protocol MirrorEngineLaunching: AnyObject {
-    func launchScrcpy(executableURL: URL, serial: String, options: ScrcpyOptions,
-                      stream: ScreenStreamSession.Launch?, wakeDevice: Bool,
-                      mirrorUI: MirrorUIPayload?, presentOnStart: Bool,
-                      onUIEvent: @escaping @MainActor (MirrorUIEvent) -> Void,
-                      onWindowClosed: @escaping @MainActor () -> Void,
-                      onFirstFrame: @escaping @MainActor () -> Void,
-                      onTermination: @escaping @MainActor (Int32) -> Void) async throws -> ExternalProcessHandle
+    func launchScrcpy(
+        executableURL: URL, serial: String, options: ScrcpyOptions,
+        stream: ScreenStreamSession.Launch?, wakeDevice: Bool,
+        mirrorUI: MirrorUIPayload?, presentOnStart: Bool,
+        onUIEvent: @escaping @MainActor (MirrorUIEvent) -> Void,
+        onWindowClosed: @escaping @MainActor () -> Void,
+        onFirstFrame: @escaping @MainActor () -> Void,
+        onTermination: @escaping @MainActor (Int32) -> Void
+    ) async throws -> ExternalProcessHandle
     func isRunning(_ handle: ExternalProcessHandle) -> Bool
     func activate(_ handle: ExternalProcessHandle)
     func refreshCapture(_ handle: ExternalProcessHandle) throws

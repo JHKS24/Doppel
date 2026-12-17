@@ -30,7 +30,6 @@ import java.util.Date
 import java.util.Locale
 import local.androidrelay.companion.helper.HelperFailure as EngineFailure
 
-
 private fun JSONObject?.child(key: String): JSONObject? = this?.optJSONObject(key)
 private fun JSONObject?.string(key: String): String? = this?.opt(key) as? String
 private fun JSONObject?.present(key: String): Boolean = this != null && has(key) && !isNull(key)
@@ -41,7 +40,6 @@ private fun JSONObject?.decimal(key: String): BigDecimal? = (this?.opt(key) as? 
 
 internal object HelperEngineMapping {
     const val DEFAULT_MODEL = "gpt-6.1-sol"
-
 
     fun dollars(nano: Any?): BigDecimal {
         val text = when (nano) {
@@ -65,7 +63,6 @@ internal object HelperEngineMapping {
 
     fun effort(name: String?): HelperEffort? = HelperEffort.values().firstOrNull { token(it) == name }
     fun token(effort: HelperEffort): String = effort.name.lowercase(Locale.ROOT)
-
 
     fun failure(error: HelperError, settings: HelperSettingsState, retryAtMillis: Long?, spentBefore: BigDecimal? = null): HelperFailure = when (error) {
         HelperError.OFFLINE -> HelperFailure.Offline
@@ -95,7 +92,6 @@ internal object HelperEngineMapping {
         HelperError.UNEXPECTED_LOCAL_FAILURE -> HelperFailure.AppProblem
         else -> routeFailure(error.wireCode) ?: HelperFailure.Other(UiText.text("질문을 마치지 못했어요"))
     }
-
 
     fun routeFailure(code: String): HelperFailure? = when (code) {
         "credentialRequired", "noKey" -> HelperFailure.CredentialRequired
@@ -265,7 +261,6 @@ internal object HelperEngineMapping {
         HelperApplyProblem.WRONG_PEER, HelperApplyProblem.UNSUPPORTED, HelperApplyProblem.COOLDOWN, HelperApplyProblem.USER_UNDONE,
         HelperApplyProblem.NOT_FOUND -> false
     }
-
 
     class SentContext(request: JSONObject?, readResults: List<JSONObject> = emptyList()) {
         var context: JSONObject? = null
@@ -442,7 +437,6 @@ internal object HelperEngineMapping {
         else -> value.toString()
     }
 
-
     fun verdict(token: String?): HelperVerdict = when (token) {
         "found" -> HelperVerdict.FOUND
         "likely" -> HelperVerdict.LIKELY
@@ -488,7 +482,6 @@ internal object HelperEngineMapping {
         return result.toString()
     }
 
-
     fun knownCases(entries: List<HelperKnowledgeEntry>): List<HelperKnownCase> =
         entries.distinctBy { it.id }.filter { it.title.isNotBlank() }.map { entry ->
             fun lines(key: String): List<String> = when (val value = entry.content.opt(key)) {
@@ -512,7 +505,6 @@ internal object HelperEngineMapping {
 
     fun webHost(url: String): String? = webAddress.find(url.trim())?.groupValues?.get(1)?.lowercase(Locale.ROOT)
         ?.removePrefix("www.")?.takeIf { it.isNotEmpty() }
-
 
     fun modelName(id: String): String {
         val parts = id.split("-")
@@ -612,7 +604,6 @@ internal object HelperEngineMapping {
         }
     }
 
-
     fun logRange(token: String?): HelperLogRange = when (token) {
         "2h" -> HelperLogRange.TWO_HOURS
         "today" -> HelperLogRange.TODAY
@@ -672,7 +663,6 @@ internal object HelperEngineMapping {
         }
         return ids
     }
-
 
     fun authority(value: HelperLocalAuthority?): HelperAuthorityState = value?.let {
         HelperAuthorityState(loaded = true, fullAuthority = it.fullAuthority, shellEnabled = it.shellEnabled,
@@ -903,7 +893,7 @@ internal object HelperEngineWords {
         "state" -> UiText.text("연결 상태")
         "settings" -> UiText.text("설정")
         "recentActions" -> UiText.text("최근에 누른 것")
-        "recentChanges" -> UiText.text("도우미가 바꾼 것")
+        "recentChanges" -> UiText.text("Dopp이 바꾼 것")
         "events" -> UiText.text("기록")
         "aggregate" -> UiText.text("기록 요약")
         "coverage" -> UiText.text("기록 범위")

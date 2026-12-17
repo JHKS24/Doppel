@@ -12,7 +12,8 @@ enum ScreenOperationFailure: Equatable, Sendable {
     var offersConnectionRepair: Bool {
         switch self {
         case .unavailable, .gateway(.timedOut), .gateway(.closed): return true
-        case .gateway(.rejected(let code)): return code == .unavailable || code == .shell_bootstrap_required || code == .busy || code == .expired
+        case .gateway(.rejected(let code)):
+            return code == .unavailable || code == .shell_bootstrap_required || code == .busy || code == .expired
         default: return false
         }
     }
@@ -119,7 +120,8 @@ enum ScreenPreparationDiagnosticReason: Int64, Sendable {
                 case .busy: return .phoneBusy
                 case .expired: return .phoneExpired
                 case .authentication, .downgrade_refused, .replay: return .phoneAuthentication
-                case .capability_required, .unsupported_operation, .unsupported_version, .update_phone: return .phoneUnsupported
+                case .capability_required, .unsupported_operation, .unsupported_version, .update_phone:
+                    return .phoneUnsupported
                 case .invalid, .size: return .phoneInvalid
                 default: return .phoneOther
                 }

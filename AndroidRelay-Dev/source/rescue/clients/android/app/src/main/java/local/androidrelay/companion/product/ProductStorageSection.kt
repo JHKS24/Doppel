@@ -196,4 +196,3 @@ internal class ProductStorageSection(
             .show()
     }
 }
-

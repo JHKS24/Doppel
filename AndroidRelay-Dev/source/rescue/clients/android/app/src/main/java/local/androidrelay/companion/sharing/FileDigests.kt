@@ -1,5 +1,6 @@
 package local.androidrelay.companion.sharing
 
+import local.androidrelay.companion.protocolv2.V2Bytes
 import java.io.File
 import java.security.MessageDigest
 
@@ -14,6 +15,6 @@ object FileDigests {
                 digest.update(buffer, 0, count)
             }
         }
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return V2Bytes.hex(digest.digest())
     }
 }

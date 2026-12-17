@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Protocol flow adapted from libadb-android 3.1.1 PairingConnectionCtx (Muntashir Al-Islam).
-// Cryptography remains in libadb; this adapter changes transport ownership and cleanup only.
 package io.github.muntashirakon.adb;
 
 import java.io.Closeable;
@@ -15,7 +14,6 @@ import java.util.Arrays;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLSocket;
 
-/** Single-use pairing client. close() aborts I/O; only start()'s worker destroys native PAKE state. */
 public final class CancellablePairingConnection implements Closeable {
     private static final int PEER_INFO_SIZE = 8192;
     private static final int MAX_PAYLOAD = 2 * PEER_INFO_SIZE;
@@ -71,7 +69,6 @@ public final class CancellablePairingConnection implements Closeable {
             byte[] publicKey = AndroidPubkey.encodeWithName((RSAPublicKey) keys.getPublicKey(), deviceName);
             if (publicKey.length >= PEER_INFO_SIZE) throw new IOException("Pairing public key is too large");
             byte[] peerInfo = new byte[PEER_INFO_SIZE];
-            // Type 0 is ADB_RSA_PUB_KEY; the remaining bytes contain the null-terminated key/name.
             System.arraycopy(publicKey, 0, peerInfo, 1, publicKey.length);
             byte[] encrypted = auth.encrypt(peerInfo);
             if (encrypted == null) throw new IOException("Unable to encrypt pairing peer info");
@@ -81,7 +78,6 @@ public final class CancellablePairingConnection implements Closeable {
             transport.checkOpen();
             deadline.remainingMillis();
         } finally {
-            // Never race native state destruction against a crypto call on another thread.
             try {
                 if (auth != null) auth.destroy();
             } finally {

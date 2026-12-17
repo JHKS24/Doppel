@@ -49,8 +49,9 @@ public struct RelayPeerHandshakeGate: Sendable {
         deviceID: String,
         peerRequested: Bool
     ) {
-        pending = Pending(replyTo: replyTo, generation: generation, clientSession: clientSession,
-                          deviceID: deviceID, peerRequested: peerRequested)
+        pending = Pending(
+            replyTo: replyTo, generation: generation, clientSession: clientSession,
+            deviceID: deviceID, peerRequested: peerRequested)
     }
 
     public mutating func consume(
@@ -65,16 +66,18 @@ public struct RelayPeerHandshakeGate: Sendable {
             return .rejected
         }
         guard generation == expected.generation,
-              clientSession == expected.clientSession,
-              deviceID == expected.deviceID,
-              payload["peerHandshakeFormat"] == Self.format,
-              payload["clientSession"] == expected.clientSession,
-              payload["deviceID"] == expected.deviceID else {
+            clientSession == expected.clientSession,
+            deviceID == expected.deviceID,
+            payload["peerHandshakeFormat"] == Self.format,
+            payload["clientSession"] == expected.clientSession,
+            payload["deviceID"] == expected.deviceID
+        else {
             return .rejected
         }
         pending = nil
         guard expected.peerRequested,
-              payload["peerTransport"] == Self.peerTransportFormat else {
+            payload["peerTransport"] == Self.peerTransportFormat
+        else {
             return .unavailable
         }
         return .available
@@ -103,8 +106,10 @@ public struct RelayTransportFailureDiagnostic: Equatable, Sendable {
     public let frameBytes: Int
     public let bufferedBytes: Int
 
-    public init(source: RelayTransportFailureSource, code: Int = 0, lane: Int = -1,
-                frameBytes: Int = 0, bufferedBytes: Int = -1) {
+    public init(
+        source: RelayTransportFailureSource, code: Int = 0, lane: Int = -1,
+        frameBytes: Int = 0, bufferedBytes: Int = -1
+    ) {
         self.source = source
         self.code = code
         self.lane = lane
@@ -114,12 +119,14 @@ public struct RelayTransportFailureDiagnostic: Equatable, Sendable {
 
     public var eventName: String? {
         guard (-1_000_000...1_000_000).contains(code),
-              (-1...3).contains(lane),
-              (0...2_097_152).contains(frameBytes),
-              (-1...(16 * 1_024 * 1_024)).contains(bufferedBytes) else { return nil }
-        let value = "direct.peer.\(source.rawValue).code.\(code).lane.\(lane).bytes.\(frameBytes).buffered.\(bufferedBytes)"
+            (-1...3).contains(lane),
+            (0...2_097_152).contains(frameBytes),
+            (-1...(16 * 1_024 * 1_024)).contains(bufferedBytes)
+        else { return nil }
+        let value =
+            "direct.peer.\(source.rawValue).code.\(code).lane.\(lane).bytes.\(frameBytes).buffered.\(bufferedBytes)"
         guard value.utf8.count <= 100,
-              value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") })
+            value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") })
         else { return nil }
         return value
     }
@@ -131,12 +138,14 @@ struct RelayPeerCandidateSuperseded: Error, Sendable {
     let previousNonce: String
 }
 
-public enum RelaySecureChannelState: Sendable { case unclassified, handshaking, legacyLimited, established, draining, closed }
+public enum RelaySecureChannelState: Sendable {
+    case unclassified, handshaking, legacyLimited, established, draining, closed
+}
 
 struct RelayHandshakeFailureDiagnostic: Sendable {
     enum Step: String, Sendable {
         case deadline, state, frame, helloDecode, identity, localHello, negotiation, keySchedule,
-             peerFinished, changedNonce, candidateSession, finishedDecode, finishedProof, persistFloor, reply
+            peerFinished, changedNonce, candidateSession, finishedDecode, finishedProof, persistFloor, reply
     }
     let state: RelaySecureChannelState
     let peerHelloPresent: Bool
@@ -153,9 +162,11 @@ struct RelayHandshakeFailureDiagnostic: Sendable {
         case .draining: stateName = "draining"
         case .closed: stateName = "closed"
         }
-        return ["receiveChannelState": stateName, "receiveHandshakeStep": step.rawValue,
+        return [
+            "receiveChannelState": stateName, "receiveHandshakeStep": step.rawValue,
             "receiveHadPeerHello": String(peerHelloPresent), "receivePeerVerified": String(peerVerified),
-            "receiveRebootstrapNegotiated": String(rebootstrapNegotiated)]
+            "receiveRebootstrapNegotiated": String(rebootstrapNegotiated),
+        ]
     }
 }
 
@@ -192,29 +203,40 @@ public final class RelaySecureChannel: @unchecked Sendable {
     private var legacyReplay = RelayReplayWindow()
     private var legacyTunnelEnabled = false
 
-    public init(role: V2Role, psk: Data, pairingID: String, sourceEpoch: String,
-                capabilities: [String] = [V2Capabilities.secure], minimumPeerProtocol: Int,
-                route: V2Transport, persistMinimumPeerProtocol: @escaping @Sendable (Int) throws -> Void,
-                monotonicNow: @escaping @Sendable () -> TimeInterval = V2MonotonicClock.now,
-                legacyNowEpochMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
-                requiresV2ApplicationTraffic: Bool = false) throws {
+    public init(
+        role: V2Role, psk: Data, pairingID: String, sourceEpoch: String,
+        capabilities: [String] = [V2Capabilities.secure], minimumPeerProtocol: Int,
+        route: V2Transport, persistMinimumPeerProtocol: @escaping @Sendable (Int) throws -> Void,
+        monotonicNow: @escaping @Sendable () -> TimeInterval = V2MonotonicClock.now,
+        legacyNowEpochMilliseconds: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) },
+        requiresV2ApplicationTraffic: Bool = false
+    ) throws {
         guard psk.count == 32, (1...2).contains(minimumPeerProtocol) else { throw V2Error.invalid }
         let offer = try V2CapabilityOffer(capabilities)
-        _ = try V2Hello(role: role, pairingID: pairingID, versions: V2VersionRange(min: 2, max: 2),
-                        capabilities: offer.base, nonce: String(repeating: "0", count: 64), sourceEpoch: sourceEpoch,
-                        extendedCapabilities: offer.extended)
+        _ = try V2Hello(
+            role: role, pairingID: pairingID, versions: V2VersionRange(min: 2, max: 2),
+            capabilities: offer.base, nonce: String(repeating: "0", count: 64), sourceEpoch: sourceEpoch,
+            extendedCapabilities: offer.extended)
         guard capabilities.contains(V2Capabilities.secure) else { throw V2Error.capabilityRequired }
-        self.role = role; self.psk = psk; self.pairingID = pairingID; self.sourceEpoch = sourceEpoch
-        self.capabilities = capabilities; self.minimumPeerProtocol = minimumPeerProtocol; self.route = route
+        self.role = role
+        self.psk = psk
+        self.pairingID = pairingID
+        self.sourceEpoch = sourceEpoch
+        self.capabilities = capabilities
+        self.minimumPeerProtocol = minimumPeerProtocol
+        self.route = route
         self.capabilityOffer = offer
-        self.persistMinimumPeerProtocol = persistMinimumPeerProtocol; self.monotonicNow = monotonicNow
+        self.persistMinimumPeerProtocol = persistMinimumPeerProtocol
+        self.monotonicNow = monotonicNow
         self.legacyNowEpochMilliseconds = legacyNowEpochMilliseconds
         self.requiresV2ApplicationTraffic = requiresV2ApplicationTraffic
     }
     public var state: RelaySecureChannelState { lock.withLock { currentState } }
     public var negotiatedCapabilities: [String] { lock.withLock { peerVerified ? selected : [] } }
     public var authenticatedPeerHello: V2Hello? { lock.withLock { currentState == .established ? peerHello : nil } }
-    public var authenticatedSessionID: String? { lock.withLock { currentState == .established ? session?.sessionID : nil } }
+    public var authenticatedSessionID: String? {
+        lock.withLock { currentState == .established ? session?.sessionID : nil }
+    }
     public var initiatedRelayBootstrap: Bool { lock.withLock { initiatedRelay } }
     public var needsRekey: Bool { lock.withLock { currentState == .draining || (session?.needsRekey ?? false) } }
 
@@ -231,11 +253,14 @@ public final class RelaySecureChannel: @unchecked Sendable {
             }
             if initiatingRelay {
                 guard role == .mac, route == .relay, minimumPeerProtocol == 2,
-                      capabilities.contains(V2Capabilities.relayRebootstrap) else { throw V2Error.handshakeRequired }
+                    capabilities.contains(V2Capabilities.relayRebootstrap)
+                else { throw V2Error.handshakeRequired }
                 initiatedRelay = true
             }
-            started = monotonicNow(); currentState = .handshaking
-            let hello = try makeHello(); localHello = hello
+            started = monotonicNow()
+            currentState = .handshaking
+            let hello = try makeHello()
+            localHello = hello
             return [try V2HandshakeFrame.encode(hello)]
         }
     }
@@ -249,14 +274,17 @@ public final class RelaySecureChannel: @unchecked Sendable {
     func discardsPreviousRelayRecord(_ frame: Data) -> Bool {
         lock.withLock {
             guard route == .relay, currentState == .handshaking,
-                  frame.count >= 56, frame.starts(with: [65, 82, 86, 50, 2]) else { return false }
+                frame.count >= 56, frame.starts(with: [65, 82, 86, 50, 2])
+            else { return false }
             return session?.sessionID != V2Bytes.hex(Data(frame.dropFirst(8).prefix(16)))
         }
     }
     private func makeHello() throws -> V2Hello {
-        try V2Hello(role: role, pairingID: pairingID, versions: V2VersionRange(min: 2, max: 2),
-                    capabilities: capabilityOffer.base, nonce: V2Bytes.hex(V2KeySchedule.freshNonce()), sourceEpoch: sourceEpoch,
-                    extendedCapabilities: capabilityOffer.extended)
+        try V2Hello(
+            role: role, pairingID: pairingID, versions: V2VersionRange(min: 2, max: 2),
+            capabilities: capabilityOffer.base, nonce: V2Bytes.hex(V2KeySchedule.freshNonce()),
+            sourceEpoch: sourceEpoch,
+            extendedCapabilities: capabilityOffer.extended)
     }
     public var handshakeRemaining: TimeInterval? {
         lock.withLock {
@@ -267,45 +295,59 @@ public final class RelaySecureChannel: @unchecked Sendable {
     private func checkDeadline() throws {
         guard currentState != .closed else { throw V2Error.closed }
         if currentState == .draining, let drainingSince, monotonicNow() - drainingSince >= 2 {
-            closeLocked(); throw V2Error.rekeyRequired
+            closeLocked()
+            throw V2Error.rekeyRequired
         }
         if currentState == .handshaking, let started, monotonicNow() - started >= V2SecureSession.handshakeTimeout {
-            closeLocked(); throw V2Error.handshakeTimeout
+            closeLocked()
+            throw V2Error.handshakeTimeout
         }
     }
     public func receive(_ frame: Data) throws -> RelaySecureReceive {
         var diagnostic: RelayHandshakeFailureDiagnostic?
         return try receive(frame, failureDiagnostic: &diagnostic)
     }
-    func receive(_ frame: Data, failureDiagnostic: inout RelayHandshakeFailureDiagnostic?) throws -> RelaySecureReceive {
+    func receive(_ frame: Data, failureDiagnostic: inout RelayHandshakeFailureDiagnostic?) throws -> RelaySecureReceive
+    {
         try lock.withLock {
             failureDiagnostic = nil
-            let handshake = frame.starts(with: [65,82,72,50])
-            var diagnostic: RelayHandshakeFailureDiagnostic? = handshake ? .init(state: currentState,
-                peerHelloPresent: peerHello != nil, peerVerified: peerVerified,
-                rebootstrapNegotiated: selected.contains(V2Capabilities.relayRebootstrap)) : nil
+            let handshake = frame.starts(with: [65, 82, 72, 50])
+            var diagnostic: RelayHandshakeFailureDiagnostic? =
+                handshake
+                ? .init(
+                    state: currentState,
+                    peerHelloPresent: peerHello != nil, peerVerified: peerVerified,
+                    rebootstrapNegotiated: selected.contains(V2Capabilities.relayRebootstrap)) : nil
             var step = RelayHandshakeFailureDiagnostic.Step.deadline
-            do { try checkDeadline() }
-            catch { if handshake { failureDiagnostic = diagnostic }; throw error }
-            do { return try receiveLocked(frame, step: &step) }
-            catch {
-                if handshake { diagnostic?.step = step; failureDiagnostic = diagnostic }
+            do { try checkDeadline() } catch {
+                if handshake { failureDiagnostic = diagnostic }
+                throw error
+            }
+            do { return try receiveLocked(frame, step: &step) } catch {
+                if handshake {
+                    diagnostic?.step = step
+                    failureDiagnostic = diagnostic
+                }
                 if currentState == .handshaking { closeLocked() }
                 throw error
             }
         }
     }
-    private func receiveLocked(_ frame: Data, step: inout RelayHandshakeFailureDiagnostic.Step) throws -> RelaySecureReceive {
-        if frame.starts(with: [65,82,72,50]) {
+    private func receiveLocked(_ frame: Data, step: inout RelayHandshakeFailureDiagnostic.Step) throws
+        -> RelaySecureReceive
+    {
+        if frame.starts(with: [65, 82, 72, 50]) {
             step = .state
             guard currentState == .unclassified || currentState == .handshaking else { throw V2Error.invalid }
             if currentState == .unclassified {
-                started = monotonicNow(); currentState = .handshaking
+                started = monotonicNow()
+                currentState = .handshaking
             }
             step = .frame
             let payload = try V2HandshakeFrame.payload(frame)
             if route == .relay, let peerHello, selected.contains(V2Capabilities.relayRebootstrap),
-               let repeated = try? V2JSON.decode(V2Hello.self, from: payload), repeated == peerHello {
+                let repeated = try? V2JSON.decode(V2Hello.self, from: payload), repeated == peerHello
+            {
                 return RelaySecureReceive()
             }
             if peerHello == nil {
@@ -319,23 +361,30 @@ public final class RelaySecureChannel: @unchecked Sendable {
                 }
                 if role == .phone, localHello == nil {
                     guard route == .relay, minimumPeerProtocol == 2,
-                          capabilities.contains(V2Capabilities.relayRebootstrap),
-                          hello.capabilities.contains(V2Capabilities.relayRebootstrap) else { throw V2Error.handshakeRequired }
+                        capabilities.contains(V2Capabilities.relayRebootstrap),
+                        hello.capabilities.contains(V2Capabilities.relayRebootstrap)
+                    else { throw V2Error.handshakeRequired }
                     localHello = try makeHello()
                 }
                 guard let localHello else { throw V2Error.handshakeRequired }
-                let mac = role == .mac ? localHello : hello, phone = role == .phone ? localHello : hello
+                let mac = role == .mac ? localHello : hello
+                let phone = role == .phone ? localHello : hello
                 step = .negotiation
                 selected = try V2Capabilities.negotiate(mac: mac, phone: phone)
                 step = .keySchedule
-                let next = try V2SecureSession(psk: psk, mac: mac, phone: phone, role: role, monotonicNow: monotonicNow,
+                let next = try V2SecureSession(
+                    psk: psk, mac: mac, phone: phone, role: role, monotonicNow: monotonicNow,
                     handshakeDeadline: started! + V2SecureSession.handshakeTimeout)
-                session = next; cipher = RelayFrameCipher(secureSession: next); peerHello = hello
-                psk.resetBytes(in: psk.startIndex..<psk.endIndex); psk.removeAll()
+                session = next
+                cipher = RelayFrameCipher(secureSession: next)
+                peerHello = hello
+                psk.resetBytes(in: psk.startIndex..<psk.endIndex)
+                psk.removeAll()
                 let symmetric = route == .relay && selected.contains(V2Capabilities.relayRebootstrap)
                 step = .reply
                 if role == .mac {
-                    return RelaySecureReceive(outbound: initiatedRelay || initiatedLocal ? [] : [try V2HandshakeFrame.encode(localHello)])
+                    return RelaySecureReceive(
+                        outbound: initiatedRelay || initiatedLocal ? [] : [try V2HandshakeFrame.encode(localHello)])
                 }
                 var outbound = symmetric ? [try V2HandshakeFrame.encode(localHello)] : []
                 outbound.append(try V2HandshakeFrame.encode(next.finished()))
@@ -344,18 +393,22 @@ public final class RelaySecureChannel: @unchecked Sendable {
             step = .peerFinished
             guard let session else { throw V2Error.invalid }
             if role == .mac, route == .relay, selected.contains(V2Capabilities.relayRebootstrap),
-               let previous = peerHello, let localHello,
-               let hello = try? V2JSON.decode(V2Hello.self, from: payload) {
+                let previous = peerHello, let localHello,
+                let hello = try? V2JSON.decode(V2Hello.self, from: payload)
+            {
                 step = .changedNonce
                 guard hello.nonce != previous.nonce else { throw V2Error.invalid }
                 step = .identity
                 guard hello.role == .phone, hello.pairingID == pairingID else { throw V2Error.authentication }
                 step = .negotiation
                 let nextCapabilities = try V2Capabilities.negotiate(mac: localHello, phone: hello)
-                guard nextCapabilities.contains(V2Capabilities.relayRebootstrap) else { throw V2Error.capabilityRequired }
+                guard nextCapabilities.contains(V2Capabilities.relayRebootstrap) else {
+                    throw V2Error.capabilityRequired
+                }
                 step = .candidateSession
                 guard let sessionID = session.sessionID else { throw V2Error.invalid }
-                throw RelayPeerCandidateSuperseded(hello: frame,
+                throw RelayPeerCandidateSuperseded(
+                    hello: frame,
                     previousSessionID: try V2Bytes.unhex(sessionID), previousNonce: previous.nonce)
             }
             guard !peerVerified else { throw V2Error.invalid }
@@ -365,23 +418,31 @@ public final class RelaySecureChannel: @unchecked Sendable {
             try session.acceptFinished(finished)
             step = .persistFloor
             try persistMinimumPeerProtocol(2)
-            minimumPeerProtocol = 2; peerVerified = true
+            minimumPeerProtocol = 2
+            peerVerified = true
             step = .deadline
             try checkDeadline()
             step = .reply
-            return RelaySecureReceive(outbound: [try role == .mac ? V2HandshakeFrame.encode(session.finished()) : session.readyRecord()])
+            return RelaySecureReceive(outbound: [
+                try role == .mac ? V2HandshakeFrame.encode(session.finished()) : session.readyRecord()
+            ])
         }
         guard frame.count <= 2_097_152 else { throw V2Error.size }
         if frame.first == 1 { return try receiveLegacy(frame) }
         guard let cipher, let session else { throw V2Error.handshakeRequired }
         let record: V2OpenedRecord
-        do { record = try cipher.openRecord(frame) }
-        catch is V2PreviousTrafficEpoch { return RelaySecureReceive(discarded: true) }
+        do { record = try cipher.openRecord(frame) } catch is V2PreviousTrafficEpoch {
+            return RelaySecureReceive(discarded: true)
+        }
         if record.kind == .ready {
-            let ack = try session.readyAcknowledgement(); currentState = .established
+            let ack = try session.readyAcknowledgement()
+            currentState = .established
             return RelaySecureReceive(outbound: [ack])
         }
-        if record.kind == .readyAck { currentState = .established; return RelaySecureReceive() }
+        if record.kind == .readyAck {
+            currentState = .established
+            return RelaySecureReceive()
+        }
         try requireCapability(record.kind)
         if record.kind == .screenSignal {
             _ = try RealtimeScreenSignal.envelope(record.plaintext, sender: role == .mac ? .phone : .mac)
@@ -389,27 +450,47 @@ public final class RelaySecureChannel: @unchecked Sendable {
         if record.kind == .macControlRequest || record.kind == .macControlReply {
             guard role == (record.kind == .macControlRequest ? .mac : .phone) else { throw V2Error.invalid }
         }
-        if record.kind == .close { closeLocked(); return RelaySecureReceive(record: record) }
-        if record.kind == .rekey { currentState = .draining; drainingSince = drainingSince ?? monotonicNow() }
-        if (currentState == .draining || needsRekeyLocked) && [.productRequest, .macControlRequest].contains(record.kind) { throw V2Error.rekeyRequired }
+        if record.kind == .close {
+            closeLocked()
+            return RelaySecureReceive(record: record)
+        }
+        if record.kind == .rekey {
+            currentState = .draining
+            drainingSince = drainingSince ?? monotonicNow()
+        }
+        if (currentState == .draining || needsRekeyLocked)
+            && [.productRequest, .macControlRequest].contains(record.kind)
+        {
+            throw V2Error.rekeyRequired
+        }
         if let ping = record.message as? V2Ping {
             let leaseID = ping.leaseForMs == nil ? nil : V2Bytes.hex(try V2KeySchedule.freshNonce().prefix(16))
-            let pong = try V2Pong(sequence: ping.sequence, leaseID: leaseID,
+            let pong = try V2Pong(
+                sequence: ping.sequence, leaseID: leaseID,
                 leaseForMs: leaseID == nil ? nil : ping.leaseForMs)
             return RelaySecureReceive(outbound: [try cipher.seal(V2JSON.encode(pong), kind: .pong)], record: record)
         }
         return RelaySecureReceive(record: record)
     }
     private func receiveLegacy(_ frame: Data) throws -> RelaySecureReceive {
-        if requiresV2ApplicationTraffic { throw minimumPeerProtocol >= 2 ? V2Error.downgradeRefused : V2Error.updatePhone }
+        if requiresV2ApplicationTraffic {
+            throw minimumPeerProtocol >= 2 ? V2Error.downgradeRefused : V2Error.updatePhone
+        }
         guard minimumPeerProtocol == 1 else { throw V2Error.downgradeRefused }
-        guard role == .mac, currentState == .unclassified || currentState == .legacyLimited else { throw V2Error.handshakeRequired }
-        guard V2Compatibility.legacyDisposition(hasSpokenV2: false, route: route) == .allowWithUpdatePrompt else { throw V2Error.updatePhone }
+        guard role == .mac, currentState == .unclassified || currentState == .legacyLimited else {
+            throw V2Error.handshakeRequired
+        }
+        guard V2Compatibility.legacyDisposition(hasSpokenV2: false, route: route) == .allowWithUpdatePrompt else {
+            throw V2Error.updatePhone
+        }
         let legacy = try cipher ?? RelayFrameCipher(keyData: psk)
         let bytes = try legacy.open(frame)
         if currentState == .legacyLimited, legacyTunnelEnabled, let tunnel = try RelayTunnelWire.decodeRecord(bytes) {
-            guard legacyReplay.accept(id: tunnel.id, sentAtEpochMilliseconds: tunnel.sentAtEpochMilliseconds,
-                nowEpochMilliseconds: legacyNowEpochMilliseconds()) else { throw V2Error.replay }
+            guard
+                legacyReplay.accept(
+                    id: tunnel.id, sentAtEpochMilliseconds: tunnel.sentAtEpochMilliseconds,
+                    nowEpochMilliseconds: legacyNowEpochMilliseconds())
+            else { throw V2Error.replay }
             return RelaySecureReceive(tunnelRecord: tunnel)
         }
         let envelope = try JSONDecoder().decode(RelayEnvelope.self, from: bytes)
@@ -420,8 +501,13 @@ public final class RelaySecureChannel: @unchecked Sendable {
             guard hello.platform == "android", !hello.deviceID.isEmpty else { throw V2Error.invalid }
             legacyTunnelEnabled = hello.tunnelFormat == RelayTunnelWire.format
         }
-        guard legacyReplay.accept(id: envelope.id, sentAtEpochMilliseconds: envelope.sentAtEpochMilliseconds, nowEpochMilliseconds: legacyNowEpochMilliseconds()) else { throw V2Error.replay }
-        cipher = legacy; currentState = .legacyLimited
+        guard
+            legacyReplay.accept(
+                id: envelope.id, sentAtEpochMilliseconds: envelope.sentAtEpochMilliseconds,
+                nowEpochMilliseconds: legacyNowEpochMilliseconds())
+        else { throw V2Error.replay }
+        cipher = legacy
+        currentState = .legacyLimited
         return RelaySecureReceive(legacyEnvelope: envelope)
     }
     public func seal(_ plaintext: Data, kind: V2RecordKind) throws -> Data {
@@ -430,11 +516,16 @@ public final class RelaySecureChannel: @unchecked Sendable {
             guard currentState == .established || currentState == .draining else { throw V2Error.handshakeRequired }
             try requireCapability(kind)
         }
-        if kind == .screenSignal { _ = try RealtimeScreenSignal.envelope(plaintext, sender: role) }
-        else { _ = try V2RecordPayload.decode(plaintext, kind: kind) }
+        if kind == .screenSignal {
+            _ = try RealtimeScreenSignal.envelope(plaintext, sender: role)
+        } else {
+            _ = try V2RecordPayload.decode(plaintext, kind: kind)
+        }
         return try lock.withLock {
             try checkDeadline()
-            guard (currentState == .established || currentState == .draining), let session else { throw V2Error.handshakeRequired }
+            guard (currentState == .established || currentState == .draining), let session else {
+                throw V2Error.handshakeRequired
+            }
             try requireCapability(kind)
             if kind == .macControlRequest || kind == .macControlReply {
                 guard role == (kind == .macControlRequest ? .phone : .mac) else { throw V2Error.invalid }
@@ -443,7 +534,10 @@ public final class RelaySecureChannel: @unchecked Sendable {
                 throw V2Error.rekeyRequired
             }
             let frame = try session.seal(plaintext, kind: kind)
-            if kind == .rekey { currentState = .draining; drainingSince = drainingSince ?? monotonicNow() }
+            if kind == .rekey {
+                currentState = .draining
+                drainingSince = drainingSince ?? monotonicNow()
+            }
             if kind == .close { closeLocked() }
             return frame
         }
@@ -468,7 +562,9 @@ public final class RelaySecureChannel: @unchecked Sendable {
         try lock.withLock {
             guard currentState == .legacyLimited, envelope.isValid, let cipher else { throw V2Error.handshakeRequired }
             if envelope.kind == .productRequest,
-               try envelope.decodedPayload(as: RelayProductRequestPayload.self).request.parameters["oneTimeSensitive"] != nil {
+                try envelope.decodedPayload(as: RelayProductRequestPayload.self).request.parameters["oneTimeSensitive"]
+                    != nil
+            {
                 throw V2Error.capabilityRequired
             }
             return try cipher.seal(JSONEncoder().encode(envelope))
@@ -476,14 +572,25 @@ public final class RelaySecureChannel: @unchecked Sendable {
     }
     public func sealLegacyTunnel(_ record: RelayTunnelRecord) throws -> Data {
         try lock.withLock {
-            guard currentState == .legacyLimited, legacyTunnelEnabled, let cipher else { throw V2Error.handshakeRequired }
+            guard currentState == .legacyLimited, legacyTunnelEnabled, let cipher else {
+                throw V2Error.handshakeRequired
+            }
             return try cipher.seal(RelayTunnelWire.encodeRecord(record))
         }
     }
     public func close() { lock.withLock { closeLocked() } }
     private func closeLocked() {
-        session?.close(); session = nil; cipher = nil; selected.removeAll()
-        peerVerified = false; peerHello = nil; localHello = nil; initiatedRelay = false; initiatedLocal = false
-        psk.resetBytes(in: psk.startIndex..<psk.endIndex); psk.removeAll(); currentState = .closed
+        session?.close()
+        session = nil
+        cipher = nil
+        selected.removeAll()
+        peerVerified = false
+        peerHello = nil
+        localHello = nil
+        initiatedRelay = false
+        initiatedLocal = false
+        psk.resetBytes(in: psk.startIndex..<psk.endIndex)
+        psk.removeAll()
+        currentState = .closed
     }
 }

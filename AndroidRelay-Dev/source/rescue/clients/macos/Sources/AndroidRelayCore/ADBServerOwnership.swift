@@ -1,5 +1,5 @@
-import Foundation
 import Darwin
+import Foundation
 
 enum ADBServerOwnership {
     struct Receipt: Codable, Equatable {
@@ -17,21 +17,26 @@ enum ADBServerOwnership {
         }
     }
     static func settings(_ environment: [String: String]) -> [String: String] {
-        let keys = ["HOME", "ANDROID_USER_HOME", "ADB_SERVER_SOCKET", "ADB_MDNS", "ADB_MDNS_AUTO_CONNECT",
-                    "ADB_USB", "ADB_LIBUSB", "ADB_EMU", "ADB_TCP_KEEPALIVE_INTERVAL"]
+        let keys = [
+            "HOME", "ANDROID_USER_HOME", "ADB_SERVER_SOCKET", "ADB_MDNS", "ADB_MDNS_AUTO_CONNECT",
+            "ADB_USB", "ADB_LIBUSB", "ADB_EMU", "ADB_TCP_KEEPALIVE_INTERVAL",
+        ]
         return environment.filter { keys.contains($0.key) }
     }
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cached: [URL: Receipt] = [:]
-    static func cachedProbeOwnership(_ file: URL, port: UInt16, environment: [String: String], executable: URL) -> Bool? {
-        lock.withLock { cached[file] }?.probeOwnership(port: port, settings: settings(environment), executable: executable)
+    static func cachedProbeOwnership(_ file: URL, port: UInt16, environment: [String: String], executable: URL) -> Bool?
+    {
+        lock.withLock { cached[file] }?.probeOwnership(
+            port: port, settings: settings(environment), executable: executable)
     }
     static func trustIdentity(key: URL) -> String? {
         guard let metadata = try? FileManager.default.attributesOfItem(atPath: key.path),
-              metadata[.type] as? FileAttributeType == .typeRegular,
-              let inode = metadata[.systemFileNumber] as? NSNumber,
-              let size = metadata[.size] as? NSNumber, size.intValue > 0,
-              let modified = metadata[.modificationDate] as? Date else { return nil }
+            metadata[.type] as? FileAttributeType == .typeRegular,
+            let inode = metadata[.systemFileNumber] as? NSNumber,
+            let size = metadata[.size] as? NSNumber, size.intValue > 0,
+            let modified = metadata[.modificationDate] as? Date
+        else { return nil }
         return "key:\(inode):\(size):\(modified.timeIntervalSince1970)"
     }
     static func listenerOwner(port: UInt16) -> ADBServerHandoff.Owner? {
@@ -48,27 +53,35 @@ enum ADBServerOwnership {
         }
         return found
     }
-    static func owns(_ file: URL, port: UInt16, environment: [String: String], executable: URL? = ToolDiscovery.locate(.adb)) -> Bool {
+    static func owns(
+        _ file: URL, port: UInt16, environment: [String: String], executable: URL? = ToolDiscovery.locate(.adb)
+    ) -> Bool {
         guard let executable else { return false }
         let expected = settings(environment)
         let saved = lock.withLock { cached[file] }
         if let saved, saved.matches(ADBServerHandoff.owner(saved.owner.pid), port: port, settings: expected),
-           ownsListener(saved.owner.pid, port: port),
-           ADBProvisioningTransport.trustedProcess(saved.owner.pid, executable: executable) { return true }
+            ownsListener(saved.owner.pid, port: port),
+            ADBProvisioningTransport.trustedProcess(saved.owner.pid, executable: executable)
+        {
+            return true
+        }
         guard let data = try? Data(contentsOf: file),
-              let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
-              receipt.matches(ADBServerHandoff.owner(receipt.owner.pid), port: port, settings: expected),
-              ownsListener(receipt.owner.pid, port: port),
-              ADBProvisioningTransport.trustedProcess(receipt.owner.pid, executable: executable) else {
-            lock.withLock { cached[file] = nil }; return false
+            let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
+            receipt.matches(ADBServerHandoff.owner(receipt.owner.pid), port: port, settings: expected),
+            ownsListener(receipt.owner.pid, port: port),
+            ADBProvisioningTransport.trustedProcess(receipt.owner.pid, executable: executable)
+        else {
+            lock.withLock { cached[file] = nil }
+            return false
         }
         lock.withLock { cached[file] = receipt }
         return true
     }
     static func isCurrentExecutable(_ file: URL, executable: URL) -> Bool {
         guard let receipt = lock.withLock({ cached[file] }),
-              let running = ADBServerHandoff.owner(receipt.owner.pid),
-              running.started == receipt.owner.started else { return false }
+            let running = ADBServerHandoff.owner(receipt.owner.pid),
+            running.started == receipt.owner.started
+        else { return false }
         return URL(fileURLWithPath: running.executable).resolvingSymlinksInPath()
             == executable.resolvingSymlinksInPath()
     }
@@ -76,7 +89,9 @@ enum ADBServerOwnership {
         let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         guard size > 0, size <= 1_048_576 else { return false }
         var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / MemoryLayout<proc_fdinfo>.stride + 32)
-        let count = fds.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
+        let count = fds.withUnsafeMutableBytes {
+            proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count))
+        }
         guard count > 0 else { return false }
         for fd in fds.prefix(Int(count) / MemoryLayout<proc_fdinfo>.stride) where fd.proc_fdtype == PROX_FDTYPE_SOCKET {
             var socket = socket_fdinfo()
@@ -85,18 +100,25 @@ enum ADBServerOwnership {
             }
             guard read == MemoryLayout<socket_fdinfo>.size, socket.psi.soi_kind == SOCKINFO_TCP else { continue }
             let tcp = socket.psi.soi_proto.pri_tcp
-            if tcp.tcpsi_state == TSI_S_LISTEN && UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_lport).bigEndian == port { return true }
+            if tcp.tcpsi_state == TSI_S_LISTEN && UInt16(truncatingIfNeeded: tcp.tcpsi_ini.insi_lport).bigEndian == port
+            {
+                return true
+            }
         }
         return false
     }
-    static func record(_ file: URL, port: UInt16, executable: URL, startedAfter: UInt64,
-                       environment: [String: String]) async throws {
+    static func record(
+        _ file: URL, port: UInt16, executable: URL, startedAfter: UInt64,
+        environment: [String: String]
+    ) async throws {
         guard let owner = listenerOwner(port: port), owner.started >= startedAfter,
-              URL(fileURLWithPath: owner.executable).resolvingSymlinksInPath() == executable.resolvingSymlinksInPath() else {
+            URL(fileURLWithPath: owner.executable).resolvingSymlinksInPath() == executable.resolvingSymlinksInPath()
+        else {
             throw ADBServerStartupGate.Failure.serverConflict(version: 41)
         }
         guard ADBProvisioningTransport.trustedProcess(owner.pid, executable: executable),
-              ADBServerHandoff.owner(owner.pid) == owner, ownsListener(owner.pid, port: port) else {
+            ADBServerHandoff.owner(owner.pid) == owner, ownsListener(owner.pid, port: port)
+        else {
             throw ADBServerStartupGate.Failure.serverConflict(version: 41)
         }
         let receipt = Receipt(owner: owner, port: port, settings: settings(environment))

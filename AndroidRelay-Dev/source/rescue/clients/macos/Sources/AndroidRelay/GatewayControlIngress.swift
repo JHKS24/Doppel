@@ -13,7 +13,8 @@ final class GatewayControlIngress: @unchecked Sendable {
     private let frameLimit: Int
     private let byteLimit: Int
     init(frameLimit: Int = 256, byteLimit: Int = ProtocolLimits.maxClipboardBytes) {
-        self.frameLimit = frameLimit; self.byteLimit = byteLimit
+        self.frameLimit = frameLimit
+        self.byteLimit = byteLimit
     }
     var queuedFrames: Int { lock.withLock { frames.count } }
 
@@ -22,14 +23,24 @@ final class GatewayControlIngress: @unchecked Sendable {
         var rejected: CheckedContinuation<Data, Error>?
         var error: Failure?
         lock.lock()
-        if let failure { lock.unlock(); throw failure }
+        if let failure {
+            lock.unlock()
+            throw failure
+        }
         for frame in input {
-            guard !frame.isEmpty, frame.count <= (frame.first == 9 ? ProtocolLimits.maxClipboardBytes : 2048) else { error = .overflow; break }
+            guard !frame.isEmpty, frame.count <= (frame.first == 9 ? ProtocolLimits.maxClipboardBytes : 2048) else {
+                error = .overflow
+                break
+            }
             if let tail = frames.last, let merged = Self.merge(tail, frame, trackpadDown: trackpadDown) {
                 frames[frames.count - 1] = merged
             } else {
-                guard frames.count < frameLimit, frame.count <= byteLimit - bytes else { error = .overflow; break }
-                frames.append(frame); bytes += frame.count
+                guard frames.count < frameLimit, frame.count <= byteLimit - bytes else {
+                    error = .overflow
+                    break
+                }
+                frames.append(frame)
+                bytes += frame.count
             }
             if frame.count == 32, frame.first == 2, frame.dropFirst(2).prefix(8) == Self.trackpadPointer {
                 switch frame.dropFirst().first {
@@ -40,37 +51,61 @@ final class GatewayControlIngress: @unchecked Sendable {
             }
         }
         if let error {
-            failure = error; frames.removeAll(); bytes = 0; trackpadDown = false
-            rejected = waiter; waiter = nil
+            failure = error
+            frames.removeAll()
+            bytes = 0
+            trackpadDown = false
+            rejected = waiter
+            waiter = nil
         } else if let waiter, !frames.isEmpty {
             self.waiter = nil
-            let frame = frames.removeFirst(); bytes -= frame.count
+            let frame = frames.removeFirst()
+            bytes -= frame.count
             delivery = (waiter, frame)
         }
         lock.unlock()
-        if let error { rejected?.resume(throwing: error); throw error }
+        if let error {
+            rejected?.resume(throwing: error)
+            throw error
+        }
         if let delivery { delivery.0.resume(returning: delivery.1) }
     }
 
     func offerWhenReady(_ input: [Data]) async throws {
         for frame in input {
-            guard !frame.isEmpty, frame.count <= min(frame.first == 9 ? ProtocolLimits.maxClipboardBytes : 2048, byteLimit) else { throw Failure.overflow }
+            guard !frame.isEmpty,
+                frame.count <= min(frame.first == 9 ? ProtocolLimits.maxClipboardBytes : 2048, byteLimit)
+            else { throw Failure.overflow }
             try await withTaskCancellationHandler {
                 try Task.checkCancellation()
                 while true {
                     let ready = try await withCheckedThrowingContinuation { (done: CheckedContinuation<Bool, Error>) in
                         lock.lock()
-                        if let failure { lock.unlock(); done.resume(throwing: failure); return }
-                        if Task.isCancelled { lock.unlock(); done.resume(throwing: CancellationError()); return }
+                        if let failure {
+                            lock.unlock()
+                            done.resume(throwing: failure)
+                            return
+                        }
+                        if Task.isCancelled {
+                            lock.unlock()
+                            done.resume(throwing: CancellationError())
+                            return
+                        }
                         let merges = frames.last.flatMap { Self.merge($0, frame, trackpadDown: trackpadDown) } != nil
                         if merges || (frames.count < frameLimit && frame.count <= byteLimit - bytes) {
-                            lock.unlock(); done.resume(returning: true)
-                        } else { capacityWaiter = done; lock.unlock() }
+                            lock.unlock()
+                            done.resume(returning: true)
+                        } else {
+                            capacityWaiter = done
+                            lock.unlock()
+                        }
                     }
                     if ready { break }
                 }
                 try offer([frame])
-            } onCancel: { self.close() }
+            } onCancel: {
+                self.close()
+            }
         }
     }
 
@@ -79,21 +114,38 @@ final class GatewayControlIngress: @unchecked Sendable {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
                 lock.lock()
-                if let failure { lock.unlock(); continuation.resume(throwing: failure) }
-                else if !frames.isEmpty {
-                    let frame = frames.removeFirst(); bytes -= frame.count
-                    let capacity = capacityWaiter; capacityWaiter = nil
-                    lock.unlock(); capacity?.resume(returning: false); continuation.resume(returning: frame)
-                } else if waiter != nil { lock.unlock(); continuation.resume(throwing: V2Error.busy) }
-                else { waiter = continuation; lock.unlock() }
+                if let failure {
+                    lock.unlock()
+                    continuation.resume(throwing: failure)
+                } else if !frames.isEmpty {
+                    let frame = frames.removeFirst()
+                    bytes -= frame.count
+                    let capacity = capacityWaiter
+                    capacityWaiter = nil
+                    lock.unlock()
+                    capacity?.resume(returning: false)
+                    continuation.resume(returning: frame)
+                } else if waiter != nil {
+                    lock.unlock()
+                    continuation.resume(throwing: V2Error.busy)
+                } else {
+                    waiter = continuation
+                    lock.unlock()
+                }
             }
-        } onCancel: { self.close() }
+        } onCancel: {
+            self.close()
+        }
     }
 
     func wakeForRecovery() {
         lock.lock()
-        guard failure == nil else { lock.unlock(); return }
-        let waiting = waiter; waiter = nil
+        guard failure == nil else {
+            lock.unlock()
+            return
+        }
+        let waiting = waiter
+        waiter = nil
         if waiting == nil && frames.isEmpty { frames.append(Data()) }
         lock.unlock()
         waiting?.resume(returning: Data())
@@ -102,8 +154,13 @@ final class GatewayControlIngress: @unchecked Sendable {
     func close(_ reason: Failure = .closed) {
         lock.lock()
         if failure == nil { failure = reason }
-        let waiting = waiter, capacity = capacityWaiter
-        waiter = nil; capacityWaiter = nil; frames.removeAll(); bytes = 0; trackpadDown = false
+        let waiting = waiter
+        let capacity = capacityWaiter
+        waiter = nil
+        capacityWaiter = nil
+        frames.removeAll()
+        bytes = 0
+        trackpadDown = false
         lock.unlock()
         capacity?.resume(throwing: reason)
         waiting?.resume(throwing: reason)
@@ -116,9 +173,10 @@ final class GatewayControlIngress: @unchecked Sendable {
             return mergeWheel(older, newer)
         }
         guard older.count == 32, newer.count == 32,
-              Array(older.prefix(2)) == [2, 2] || Array(older.prefix(2)) == [2, 7],
-              older.prefix(10) == newer.prefix(10),
-              older.dropFirst(18) == newer.dropFirst(18) else { return nil }
+            Array(older.prefix(2)) == [2, 2] || Array(older.prefix(2)) == [2, 7],
+            older.prefix(10) == newer.prefix(10),
+            older.dropFirst(18) == newer.dropFirst(18)
+        else { return nil }
         let pointer = older.dropFirst(2).prefix(8)
         let mouse = pointer.allSatisfy { $0 == 255 }
         let trackpad = trackpadDown && pointer == trackpadPointer && older.dropFirst().first == 2
@@ -137,7 +195,8 @@ final class GatewayControlIngress: @unchecked Sendable {
             let sum = a + b
             guard sum >= Int32(Int16.min), sum <= Int32(Int16.max) else { return nil }
             let bits = UInt16(bitPattern: Int16(sum))
-            result[offset] = UInt8(bits >> 8); result[offset + 1] = UInt8(truncatingIfNeeded: bits)
+            result[offset] = UInt8(bits >> 8)
+            result[offset + 1] = UInt8(truncatingIfNeeded: bits)
         }
         return Data(result)
     }

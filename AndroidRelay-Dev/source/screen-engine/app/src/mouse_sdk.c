@@ -108,8 +108,6 @@ sc_mouse_processor_process_mouse_click(struct sc_mouse_processor *mp,
     }
 }
 
-// scrcpy's signed 16-bit field covers [-16, 16): one unit is 1/2048.
-// Keep only the unsent fraction, not a backlog of saturated motion.
 static float
 sc_scroll_wire_delta(double *remainder, float delta) {
     double total = CLAMP(*remainder + delta, -16., 32767. / 2048.);

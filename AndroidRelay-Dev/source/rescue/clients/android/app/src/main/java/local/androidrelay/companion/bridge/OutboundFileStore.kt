@@ -41,7 +41,7 @@ data class OutboundFileRecord(
             ).takeIf {
                 TransferContract.isValidTransferID(it.id) &&
                     TransferContract.isValidSHA256(it.sha256) &&
-                    it.byteCount in 0..TransferContract.MAX_FILE_BYTES
+                    it.byteCount >= 0
             }
         } catch (_: Exception) {
             null
@@ -81,7 +81,6 @@ object OutboundFileStore {
                         val count = input.read(buffer)
                         if (count < 0) break
                         byteCount += count
-                        require(byteCount <= TransferContract.MAX_FILE_BYTES) { UiText.text("파일이 2 GB 전송 한도를 넘어요.") }
                         digest.update(buffer, 0, count)
                         output.write(buffer, 0, count)
                     }

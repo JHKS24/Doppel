@@ -10,12 +10,14 @@ import java.util.Base64
 internal object RelayProvisioning {
     fun info(deviceID: String): ByteArray = JSONObject().put("version", 2).put("multiMac", true).put("localPairing", true)
         .put("localTransport", true)
+        .put("fallbackRelayURL", true)
         .put("deviceID", deviceID).toString().toByteArray(Charsets.UTF_8)
 
     internal fun configuration(proposal: V2Provisioning, identity: String): RelayConfiguration {
         require(proposal.expectedDeviceID == identity) { "authentication" }
         return checkNotNull(RelayConfiguration.fromJSON(JSONObject()
             .put("serverURL", proposal.relayURL).put("channelID", proposal.channelID)
+            .put("fallbackServerURL", proposal.fallbackRelayURL)
             .put("authorizationToken", proposal.bearer)
             .put("encryptionKey", Base64.getUrlEncoder().withoutPadding().encodeToString(V2Bytes.unhex(proposal.psk)))
             .put("pairingID", proposal.pairingID).put("macID", proposal.macID)
@@ -39,12 +41,12 @@ internal object RelayProvisioning {
         val next = configuration(proposal, identity)
         RelayConfigurationStore.save(context, next, proposal.macName)
         ProductSettings(context).apply {
-            if (enableMobileDataForFirstPairing(profiles.isNotEmpty(), prefs.contains("mobileDataEnabled"), next.localOnly))
+            if (enableMobileDataForFirstPairing(profiles.isNotEmpty(), prefs.contains("mobileDataEnabled"), next.localOnly, previous?.localOnly == true))
                 setMobileData(true, updateService = false)
             resume()
         }
         return V2JSON.encode(V2ProvisioningResult(pairingID = next.pairingID, deviceID = identity, stored = true))
     }
-    internal fun enableMobileDataForFirstPairing(hasProfiles: Boolean, hasPreference: Boolean, localOnly: Boolean) =
-        !hasProfiles && !hasPreference && !localOnly
+    internal fun enableMobileDataForFirstPairing(hasProfiles: Boolean, hasPreference: Boolean, localOnly: Boolean, previousLocalOnly: Boolean = false) =
+        !hasPreference && !localOnly && (!hasProfiles || previousLocalOnly)
 }

@@ -5,39 +5,37 @@ import Darwin
 import Foundation
 
 @MainActor final class RelayEnrollmentController: ObservableObject {
-    enum InterpreterRepairState: Equatable {
-        case idle
-        case running(RelayHostInstallation.InterpreterRepairProgress)
-        case succeeded
-        case failed(RelayHostInstallation.InterpreterRepairFailure)
-    }
-
-    @Published private(set) var hostRepairReason: RelayHostInstallation.RepairReason?
-    @Published private(set) var interpreterRepairState: InterpreterRepairState = .idle
-    var canRepairInterpreter: Bool {
-        if case .running = interpreterRepairState { return false }
-        return hostRepairReason == .interpreterDigestChanged && repairTask == nil
-    }
+    enum HostOperation: Equatable { case idle, installing, removing, failed }
+    @Published private(set) var hostOperation = HostOperation.idle
 
     private let installation: RelayHostInstallation
     private let client: RelayAdmissionClient
     private let registered: @Sendable (String) async throws -> Bool
     private let configure: (URL, Data, RelayAdmissionClient) throws -> Void
     private let invalidate: (RelayEnrollmentAvailability) -> Void
+    private let clearAddress: () -> Void
+    private let tailscale: Tailscale
     private var refreshTask: Task<Void, Never>?
-    private var repairTask: Task<RelayHostInstallation.Verified, Error>?
     private var generation = UUID()
     private var observing = false
     private var observationPaths: [URL]
     private var monitor: RelayHostFileMonitor?
     private var activation: AnyCancellable?
 
-    init(installation: RelayHostInstallation = .current, client: RelayAdmissionClient = RelayAdmissionClient(),
-         registered: @escaping @Sendable (String) async throws -> Bool = RelayHostInstallation.isRegistered,
-         configure: @escaping (URL, Data, RelayAdmissionClient) throws -> Void,
-         invalidate: @escaping (RelayEnrollmentAvailability) -> Void) {
-        self.installation = installation; self.client = client; self.registered = registered
-        self.configure = configure; self.invalidate = invalidate
+    init(
+        installation: RelayHostInstallation = .current, client: RelayAdmissionClient = RelayAdmissionClient(),
+        registered: @escaping @Sendable (String) async throws -> Bool = RelayHostInstallation.isRegistered,
+        tailscale: Tailscale = Tailscale(), clearAddress: @escaping () -> Void = {},
+        configure: @escaping (URL, Data, RelayAdmissionClient) throws -> Void,
+        invalidate: @escaping (RelayEnrollmentAvailability) -> Void
+    ) {
+        self.installation = installation
+        self.client = client
+        self.registered = registered
+        self.configure = configure
+        self.invalidate = invalidate
+        self.clearAddress = clearAddress
+        self.tailscale = tailscale
         observationPaths = installation.observationPaths
     }
 
@@ -45,7 +43,10 @@ import Foundation
     func refreshOnActivation() async {
         let signature = RelayHostFileMonitor.signature(observationPaths)
         if let activationCheck, activationCheck.signature == signature,
-           ProcessInfo.processInfo.systemUptime - activationCheck.at < 30 { return }
+            ProcessInfo.processInfo.systemUptime - activationCheck.at < 30
+        {
+            return
+        }
         await refresh()
     }
 
@@ -59,54 +60,54 @@ import Foundation
     }
 
     func stop() {
-        observing = false; activation = nil; monitor = nil; activationCheck = nil
-        generation = UUID(); refreshTask?.cancel(); refreshTask = nil
-        repairTask?.cancel(); hostRepairReason = nil
+        observing = false
+        activation = nil
+        monitor = nil
+        activationCheck = nil
+        generation = UUID()
+        refreshTask?.cancel()
+        refreshTask = nil
         invalidate(.unavailable(.notConfigured))
     }
 
-    func refreshHostRepair() async {
-        await updateRepairDiagnosis(generation)
-        observeFiles()
-    }
-
-    func repairInterpreter() async {
-        guard canRepairInterpreter else { return }
-        interpreterRepairState = .running(.validatingInstallation)
-        let installation = installation
-        let task = Task.detached { [weak self] in
-            try await installation.refreshInterpreter { [weak self] progress in
-                await self?.setRepairProgress(progress)
-            }
+    func installHost(tunnel: Bool) async -> Bool {
+        guard let resources = Bundle.main.resourceURL,
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        else {
+            hostOperation = .failed
+            return false
         }
-        repairTask = task
+        hostOperation = .installing
+        let installation = installation
         do {
-            let verified = try await task.value
-            repairTask = nil
-            guard !task.isCancelled else { interpreterRepairState = .failed(.cancelled); return }
-            hostRepairReason = nil
-            observationPaths = verified.observationPaths
-            interpreterRepairState = .succeeded
-            generation = UUID(); refreshTask?.cancel(); refreshTask = nil; activationCheck = nil
+            try await Task.detached {
+                try await installation.install(
+                    bundled: resources.appending(path: "HostServices"), version: version, tunnel: tunnel)
+            }.value
             await refresh()
+            hostOperation = .idle
+            return true
         } catch {
-            repairTask = nil
-            interpreterRepairState = .failed(task.isCancelled ? .cancelled
-                : (error as? RelayHostInstallation.InterpreterRepairFailure ?? .inspectionFailed))
-            if !task.isCancelled { await refreshHostRepair() }
+            hostOperation = .failed
+            await refresh()
+            return false
         }
     }
 
-    private func setRepairProgress(_ progress: RelayHostInstallation.InterpreterRepairProgress) {
-        interpreterRepairState = .running(progress)
-    }
-
-    private func updateRepairDiagnosis(_ token: UUID) async {
-        let installation = installation
-        let diagnosis = await Task.detached { try? installation.inspectRepair() }.value
-        guard current(token) else { return }
-        hostRepairReason = diagnosis?.reason
-        observationPaths = diagnosis?.observationPaths ?? installation.observationPaths
+    func removeHost() async -> Bool {
+        hostOperation = .removing
+        do {
+            try await installation.uninstall()
+            if try await tailscale.status() != .notInstalled { try await tailscale.setServe(on: false) }
+            clearAddress()
+            await refresh()
+            hostOperation = .idle
+            return true
+        } catch {
+            hostOperation = .failed
+            await refresh()
+            return false
+        }
     }
 
     func refresh() async {
@@ -116,7 +117,8 @@ import Foundation
             if generation != token, observing, !Task.isCancelled { await refresh() }
             return
         }
-        let token = UUID(); generation = token
+        let token = UUID()
+        generation = token
         invalidate(.checking)
         let task = Task { await check(token) }
         refreshTask = task
@@ -132,12 +134,11 @@ import Foundation
     private func check(_ token: UUID) async {
         defer { if current(token) { observeFiles() } }
         do {
-            await updateRepairDiagnosis(token)
-            guard current(token) else { return }
             let installation = installation
             let verified: RelayHostInstallation.AdministrationVerified
-            do { verified = try await Task.detached { try installation.inspectAdministration() }.value }
-            catch RelayAdmissionError.unavailable(.hostUnmanaged) {
+            do {
+                verified = try await Task.detached { try installation.inspectAdministration() }.value
+            } catch RelayAdmissionError.unavailable(.hostUnmanaged) {
                 if try await client.supportsAdmission(origin: installation.httpOrigin) {
                     throw RelayAdmissionError.unavailable(.hostUnmanaged)
                 }
@@ -148,8 +149,9 @@ import Foundation
             observeFiles()
             for label in [RelayHostInstallation.labels[0]] {
                 let loaded: Bool
-                do { loaded = try await registered(label) }
-                catch { throw RelayAdmissionError.unavailable(.hostStatusUnavailable) }
+                do { loaded = try await registered(label) } catch {
+                    throw RelayAdmissionError.unavailable(.hostStatusUnavailable)
+                }
                 guard loaded else { throw RelayAdmissionError.unavailable(.hostStopped) }
             }
             guard try await client.supportsAdmission(origin: installation.httpOrigin) else {
@@ -157,7 +159,9 @@ import Foundation
             }
             guard current(token) else { return }
             let key = try await Task.detached {
-                guard try installation.inspectAdministration() == verified else { throw RelayAdmissionError.unavailable(.hostChanged) }
+                guard try installation.inspectAdministration() == verified else {
+                    throw RelayAdmissionError.unavailable(.hostChanged)
+                }
                 return try RelayAdmissionKeyFile.load(from: verified.admissionFile)
             }.value
             guard current(token) else { return }
@@ -170,11 +174,10 @@ import Foundation
             case RelayAdmissionError.relayAuthenticationFailed: invalidate(.unavailable(.invalidRelayResponse))
             case RelayAdmissionError.relayUpdateRequired: invalidate(.relayUpdateRequired)
             case RelayAdmissionError.unavailable(let reason):
-                if reason == .hostNeedsRepair { hostRepairReason = .otherHostChanges }
                 invalidate(.unavailable(reason))
             case is URLError: invalidate(.unavailable(.relayUnreachable))
             case is V2Error: invalidate(.unavailable(.invalidRelayResponse))
-            default: hostRepairReason = .otherHostChanges; invalidate(.unavailable(.hostNeedsRepair))
+            default: invalidate(.unavailable(.hostNeedsRepair))
             }
         }
     }
@@ -187,7 +190,10 @@ import Foundation
     }
     private func hostServicesChanged() {
         guard observing else { return }
-        generation = UUID(); refreshTask?.cancel(); refreshTask = nil; activationCheck = nil
+        generation = UUID()
+        refreshTask?.cancel()
+        refreshTask = nil
+        activationCheck = nil
         invalidate(.checking)
         Task { await refresh() }
     }
@@ -200,7 +206,9 @@ final class RelayHostFileMonitor: @unchecked Sendable {
     private var signature: [String]
     private var sources: [DispatchSourceFileSystemObject] = []
     init(paths: [URL], changed: @escaping @Sendable () -> Void) {
-        self.paths = paths; self.changed = changed; signature = Self.signature(paths)
+        self.paths = paths
+        self.changed = changed
+        signature = Self.signature(paths)
         var watched = Set<String>()
         for path in paths {
             for candidate in [path, path.deletingLastPathComponent()] {
@@ -211,8 +219,12 @@ final class RelayHostFileMonitor: @unchecked Sendable {
                     fd = Darwin.open(url.path, O_EVTONLY | O_CLOEXEC)
                 }
                 guard fd >= 0 else { continue }
-                guard watched.insert(url.path).inserted else { Darwin.close(fd); continue }
-                let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
+                guard watched.insert(url.path).inserted else {
+                    Darwin.close(fd)
+                    continue
+                }
+                let source = DispatchSource.makeFileSystemObjectSource(
+                    fileDescriptor: fd,
                     eventMask: [.write, .delete, .rename, .attrib, .extend, .link, .revoke],
                     queue: DispatchQueue.global(qos: .utility))
                 source.setEventHandler { [weak self] in
@@ -220,12 +232,14 @@ final class RelayHostFileMonitor: @unchecked Sendable {
                     let different = lock.withLock {
                         let next = Self.signature(paths)
                         guard next != signature else { return false }
-                        signature = next; return true
+                        signature = next
+                        return true
                     }
                     if different { changed() }
                 }
                 source.setCancelHandler { Darwin.close(fd) }
-                sources.append(source); source.resume()
+                sources.append(source)
+                source.resume()
             }
         }
     }
@@ -239,7 +253,8 @@ final class RelayHostFileMonitor: @unchecked Sendable {
                 while lstat(ancestor.path, &value) != 0, ancestor.path != "/" { ancestor.deleteLastPathComponent() }
                 return "missing:\(failure):\(ancestor.path):\(value.st_dev):\(value.st_ino)"
             }
-            return "\(value.st_dev):\(value.st_ino):\(value.st_mode):\(value.st_uid):\(value.st_nlink):\(value.st_size):\(value.st_mtimespec.tv_sec):\(value.st_mtimespec.tv_nsec):\(value.st_ctimespec.tv_sec):\(value.st_ctimespec.tv_nsec)"
+            return
+                "\(value.st_dev):\(value.st_ino):\(value.st_mode):\(value.st_uid):\(value.st_nlink):\(value.st_size):\(value.st_mtimespec.tv_sec):\(value.st_mtimespec.tv_nsec):\(value.st_ctimespec.tv_sec):\(value.st_ctimespec.tv_nsec)"
         }
     }
 }

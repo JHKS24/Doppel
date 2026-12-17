@@ -71,7 +71,7 @@ internal class RelayRequestDispatcher(private val channel: RelaySecureChannel, p
             require(reply.prepared().bytes.size <= V2JSON.MAXIMUM_BYTES - 32) { "size" }; reply
         }
             catch (_: Exception) { RelayDispatchReply(V2ProductReply(requestID = reply.requestID, ok = false, code = V2ErrorCode.SIZE)) }
-        val MUTATIONS = setOf("phoneFeatureEnable", "adbUserEnable", "connectionDebugging", "wirelessAdbRestoreConsent", "callAnswer", "callReject", "callEnd", "callDial", "sendSMS", "sendMMS",
+        val MUTATIONS = setOf("createFolder", "phoneFeatureEnable", "adbUserEnable", "connectionDebugging", "wirelessAdbRestoreConsent", "callAnswer", "callReject", "callEnd", "callDial", "sendSMS", "sendMMS",
             "notification", "notificationAction", "notificationClearAll", "mediaCommand", "clipboardSet", "clipboardAck",
             "clipboardImageFinish", "clipboardImageAck", "findPhone", "findPhoneStop", "setDnd", "finish", "ackFile", "phoneControl", "latencyProbeStart", "notificationPolicySet", "notificationRetainedAck", "notificationRetainedDelete")
     }

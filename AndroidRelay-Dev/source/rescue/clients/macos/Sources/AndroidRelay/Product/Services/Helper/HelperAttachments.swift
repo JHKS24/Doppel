@@ -41,9 +41,10 @@ struct HelperAttachmentDescriptor: Equatable, Sendable, Identifiable {
     let availability: HelperAttachmentAvailability
 
     func withAvailability(_ value: HelperAttachmentAvailability) -> Self {
-        .init(id: id, conversationID: conversationID, turnID: turnID, name: name, kind: kind,
-              sourceBytes: sourceBytes, preparedBytes: preparedBytes, pixelWidth: pixelWidth,
-              pixelHeight: pixelHeight, preview: preview, redaction: redaction, availability: value)
+        .init(
+            id: id, conversationID: conversationID, turnID: turnID, name: name, kind: kind,
+            sourceBytes: sourceBytes, preparedBytes: preparedBytes, pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight, preview: preview, redaction: redaction, availability: value)
     }
 }
 
@@ -74,17 +75,23 @@ struct HelperAttachmentFailure: Error, Equatable, Sendable {
     static let notFound = Self(code: "attachment_not_found", reason: "첨부 파일을 찾지 못했어요.")
     static let store = Self(code: "attachment_store_failed", reason: "첨부 파일을 저장하지 못했어요.")
     static let model = Self(code: "attachment_model_unsupported", reason: "선택한 모델은 사진이나 파일을 받을 수 없어요.")
-    static let peer = Self(code: "attachment_peer_unsupported", reason: "연결된 Mac을 업데이트하거나 이 기기의 모델 경로를 선택해야 첨부를 보낼 수 있어요.")
+    static let peer = Self(
+        code: "attachment_peer_unsupported", reason: "연결된 Mac을 업데이트하거나 이 기기의 모델 경로를 선택해야 첨부를 보낼 수 있어요.")
 }
 
 enum HelperAttachmentSupport {
     static func availability(model: String) -> HelperAttachmentAvailability {
-        do { try validate(model: model); return .ready }
-        catch let failure as HelperAttachmentFailure { return .unavailable(code: failure.code, reason: failure.reason) }
-        catch { return .unavailable(code: HelperAttachmentFailure.model.code, reason: HelperAttachmentFailure.model.reason) }
+        do {
+            try validate(model: model)
+            return .ready
+        } catch let failure as HelperAttachmentFailure {
+            return .unavailable(code: failure.code, reason: failure.reason)
+        } catch {
+            return .unavailable(code: HelperAttachmentFailure.model.code, reason: HelperAttachmentFailure.model.reason)
+        }
     }
     static func validate(model: String) throws {
-        guard ["gpt-4o", "gpt-4.1", "gpt-5", "gpt-6"].contains(where:model.hasPrefix) else {
+        guard ["gpt-4o", "gpt-4.1", "gpt-5", "gpt-6"].contains(where: model.hasPrefix) else {
             throw HelperAttachmentFailure.model
         }
     }
@@ -101,48 +108,52 @@ enum HelperAttachmentReference {
     }
 
     static func providerCopy(_ value: HelperJSON) -> HelperJSON {
-        if let object=value.object {
-            return .object(object.reduce(into: [:]) { result, entry in
-                guard entry.key != idKey, entry.key != estimatedTokensKey else { return }
-                result[entry.key] = providerCopy(entry.value)
-            })
+        if let object = value.object {
+            return .object(
+                object.reduce(into: [:]) { result, entry in
+                    guard entry.key != idKey, entry.key != estimatedTokensKey else { return }
+                    result[entry.key] = providerCopy(entry.value)
+                })
         }
         if let array = value.array { return .array(array.map(providerCopy)) }
         return value
     }
 
-    static func redactedProviderInput(_ value:HelperJSON,redactor:inout HelperRedactor,known:[String:String]=[:]) -> HelperJSON {
-        func stripped(_ item:HelperJSON) -> HelperJSON {
-            if let object=item.object {
-                return .object(object.reduce(into:[:]) {result,entry in
-                    guard entry.key != idKey,entry.key != estimatedTokensKey else {return}
-                    result[entry.key]=stripped(entry.value)
-                })
+    static func redactedProviderInput(
+        _ value: HelperJSON, redactor: inout HelperRedactor, known: [String: String] = [:]
+    ) -> HelperJSON {
+        func stripped(_ item: HelperJSON) -> HelperJSON {
+            if let object = item.object {
+                return .object(
+                    object.reduce(into: [:]) { result, entry in
+                        guard entry.key != idKey, entry.key != estimatedTokensKey else { return }
+                        result[entry.key] = stripped(entry.value)
+                    })
             }
-            if let array=item.array {return .array(array.map(stripped))}
+            if let array = item.array { return .array(array.map(stripped)) }
             return item
         }
-        func restoring(_ original:HelperJSON,_ masked:HelperJSON) -> HelperJSON {
-            if let source=original.object,var result=masked.object {
-                for key in [idKey,estimatedTokensKey] {if let value=source[key] {result[key]=value}}
-                for (key,value) in source where key != idKey && key != estimatedTokensKey {
-                    if let redacted=result[key] {result[key]=restoring(value,redacted)}
+        func restoring(_ original: HelperJSON, _ masked: HelperJSON) -> HelperJSON {
+            if let source = original.object, var result = masked.object {
+                for key in [idKey, estimatedTokensKey] { if let value = source[key] { result[key] = value } }
+                for (key, value) in source where key != idKey && key != estimatedTokensKey {
+                    if let redacted = result[key] { result[key] = restoring(value, redacted) }
                 }
                 return .object(result)
             }
-            if let source=original.array,let result=masked.array,source.count==result.count {
-                return .array(zip(source,result).map(restoring))
+            if let source = original.array, let result = masked.array, source.count == result.count {
+                return .array(zip(source, result).map(restoring))
             }
             return masked
         }
-        return restoring(value,redactor.redactProviderInput(stripped(value),known:known))
+        return restoring(value, redactor.redactProviderInput(stripped(value), known: known))
     }
 
     static func storageCopy(_ value: HelperJSON) -> HelperJSON {
         if let object = value.object, let id = object[idKey]?.string {
             var kept: [String: HelperJSON] = [
                 "type": object["type"] ?? .string("input_file"),
-                idKey: .string(id)
+                idKey: .string(id),
             ]
             for key in ["filename", "detail", estimatedTokensKey] {
                 if let item = object[key] { kept[key] = item }
@@ -179,45 +190,51 @@ struct HelperMacAttachmentImagePreparer: HelperAttachmentImagePreparing {
     static let previewEdge = 256
     private static let acceptedTypes: Set<String> = [
         "public.png", "public.jpeg", "public.heic", "public.heif",
-        "org.webmproject.webp", "com.compuserve.gif"
+        "org.webmproject.webp", "com.compuserve.gif",
     ]
 
     func prepare(_ data: Data) throws -> HelperPreparedImage {
         guard !data.isEmpty else { throw HelperAttachmentFailure.empty }
         guard data.count <= Self.maximumInputBytes else { throw HelperAttachmentFailure.fileTooLarge }
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              CGImageSourceGetCount(source) > 0,
-              let sourceType = CGImageSourceGetType(source) as String?, Self.acceptedTypes.contains(sourceType),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
-              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
-              width > 0, height > 0
+        guard
+            let source = CGImageSourceCreateWithData(
+                data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+            CGImageSourceGetCount(source) > 0,
+            let sourceType = CGImageSourceGetType(source) as String?, Self.acceptedTypes.contains(sourceType),
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+            let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+            width > 0, height > 0
         else { throw HelperAttachmentFailure.invalidImage }
         guard width <= Self.maximumSourceEdge, height <= Self.maximumSourceEdge,
-              Int64(width) * Int64(height) <= Int64(Self.maximumSourcePixels)
+            Int64(width) * Int64(height) <= Int64(Self.maximumSourcePixels)
         else { throw HelperAttachmentFailure.imageTooLarge }
 
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: Self.largestEdge
+            kCGImageSourceThumbnailMaxPixelSize: Self.largestEdge,
         ]
         guard let oriented = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             throw HelperAttachmentFailure.invalidImage
         }
         let candidates: [(Int, CGFloat)] = [
-            (2_048, 0.88), (2_048, 0.78), (1_600, 0.82), (1_280, 0.80), (1_024, 0.78)
+            (2_048, 0.88), (2_048, 0.78), (1_600, 0.82), (1_280, 0.80), (1_024, 0.78),
         ]
         var prepared: (Data, Int, Int)?
         for (edge, quality) in candidates {
             let encoded = try Self.jpeg(oriented, maximumEdge: edge, quality: quality)
-            if encoded.0.count <= Self.maximumOutputBytes { prepared = encoded; break }
+            if encoded.0.count <= Self.maximumOutputBytes {
+                prepared = encoded
+                break
+            }
         }
         guard let prepared else { throw HelperAttachmentFailure.imageTooLarge }
         let preview = try Self.jpeg(oriented, maximumEdge: Self.previewEdge, quality: 0.72).0
-        return .init(data: prepared.0, preview: preview, width: prepared.1, height: prepared.2,
-                     sourceWidth: width, sourceHeight: height, mimeType: "image/jpeg", filenameExtension: "jpg")
+        return .init(
+            data: prepared.0, preview: preview, width: prepared.1, height: prepared.2,
+            sourceWidth: width, sourceHeight: height, mimeType: "image/jpeg", filenameExtension: "jpg")
     }
 
     private static func jpeg(_ image: CGImage, maximumEdge: Int, quality: CGFloat) throws -> (Data, Int, Int) {
@@ -225,9 +242,10 @@ struct HelperMacAttachmentImagePreparer: HelperAttachmentImagePreparing {
         let width = max(1, Int((CGFloat(image.width) * scale).rounded()))
         let height = max(1, Int((CGFloat(image.height) * scale).rounded()))
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: 0, space: colorSpace,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: 0, space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { throw HelperAttachmentFailure.invalidImage }
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
@@ -238,8 +256,9 @@ struct HelperMacAttachmentImagePreparer: HelperAttachmentImagePreparing {
         guard let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil) else {
             throw HelperAttachmentFailure.invalidImage
         }
-        CGImageDestinationAddImage(destination, rendered,
-                                   [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        CGImageDestinationAddImage(
+            destination, rendered,
+            [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(destination), output.length > 0 else {
             throw HelperAttachmentFailure.invalidImage
         }
@@ -253,10 +272,14 @@ struct HelperAttachmentPolicy: Sendable {
     var maximumPreparedBytesPerTurn = 40 * 1_024 * 1_024
 
     static let textExtensions: Set<String> = [
-        "asm", "astro", "awk", "bat", "c", "cc", "clj", "cljs", "cmake", "conf", "cpp", "cs", "css", "cxx", "dart", "def", "dic", "diff", "dockerfile",
-        "eex", "el", "eml", "erb", "erl", "ex", "exs", "go", "gradle", "graphql", "groovy", "h", "hbs", "hcl", "hh", "hs", "htm", "html", "ics", "ifb", "in", "ini", "java", "js", "json", "json5", "jsx", "kt",
-        "ksh", "kts", "less", "liquid", "list", "log", "lua", "markdown", "md", "mht", "mhtml", "mime", "mjs", "mm", "m", "mustache", "nws", "ndjson", "patch", "php", "pl", "properties", "proto", "ps1", "pug", "py", "r", "rb", "rst", "rs", "s", "sass", "scala", "scss", "sh", "sql", "srt", "swift", "tex", "text",
-        "toml", "ts", "tsx", "twig", "txt", "vcf", "vtt", "xml", "yaml", "yml", "zsh", "csv", "tsv"
+        "asm", "astro", "awk", "bat", "c", "cc", "clj", "cljs", "cmake", "conf", "cpp", "cs", "css", "cxx", "dart",
+        "def", "dic", "diff", "dockerfile",
+        "eex", "el", "eml", "erb", "erl", "ex", "exs", "go", "gradle", "graphql", "groovy", "h", "hbs", "hcl", "hh",
+        "hs", "htm", "html", "ics", "ifb", "in", "ini", "java", "js", "json", "json5", "jsx", "kt",
+        "ksh", "kts", "less", "liquid", "list", "log", "lua", "markdown", "md", "mht", "mhtml", "mime", "mjs", "mm",
+        "m", "mustache", "nws", "ndjson", "patch", "php", "pl", "properties", "proto", "ps1", "pug", "py", "r", "rb",
+        "rst", "rs", "s", "sass", "scala", "scss", "sh", "sql", "srt", "swift", "tex", "text",
+        "toml", "ts", "tsx", "twig", "txt", "vcf", "vtt", "xml", "yaml", "yml", "zsh", "csv", "tsv",
     ]
     static let binaryMIMETypes: [String: String] = [
         "pdf": "application/pdf", "doc": "application/msword", "dot": "application/msword",
@@ -270,7 +293,7 @@ struct HelperAttachmentPolicy: Sendable {
         "xlb": "application/vnd.ms-excel", "xlc": "application/vnd.ms-excel",
         "xlm": "application/vnd.ms-excel", "xlt": "application/vnd.ms-excel", "xlw": "application/vnd.ms-excel",
         "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "iif": "application/x-iif", "pages": "application/vnd.apple.pages", "key": "application/vnd.apple.keynote"
+        "iif": "application/x-iif", "pages": "application/vnd.apple.pages", "key": "application/vnd.apple.keynote",
     ]
 }
 
@@ -302,19 +325,24 @@ actor HelperAttachmentStore {
     private let makeID: @Sendable () -> String
     private let files = FileManager.default
 
-    init(root: URL, policy: HelperAttachmentPolicy = .init(),
-         imagePreparer: any HelperAttachmentImagePreparing = HelperMacAttachmentImagePreparer(),
-         makeID: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }) throws {
+    init(
+        root: URL, policy: HelperAttachmentPolicy = .init(),
+        imagePreparer: any HelperAttachmentImagePreparing = HelperMacAttachmentImagePreparer(),
+        makeID: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() }
+    ) throws {
         self.root = root.appendingPathComponent("attachments", isDirectory: true)
         self.policy = policy
         self.imagePreparer = imagePreparer
         self.makeID = makeID
-        try FileManager.default.createDirectory(at: self.root, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(
+            at: self.root, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
     }
 
-    func addFile(_ url: URL, conversationID: String, turnID: String,
-                 redactor: HelperRedactor = .init()) throws -> HelperAttachmentAddition {
+    func addFile(
+        _ url: URL, conversationID: String, turnID: String,
+        redactor: HelperRedactor = .init()
+    ) throws -> HelperAttachmentAddition {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .nameKey])
@@ -322,17 +350,23 @@ actor HelperAttachmentStore {
         let ceiling = max(policy.maximumFileBytes, HelperMacAttachmentImagePreparer.maximumInputBytes)
         if let size = values?.fileSize, size > ceiling { throw HelperAttachmentFailure.fileTooLarge }
         let data = try Self.boundedRead(url, maximum: ceiling)
-        return try add(data: data, name: values?.name ?? url.lastPathComponent, mimeType: nil,
-                       conversationID: conversationID, turnID: turnID, redactor: redactor)
+        return try add(
+            data: data, name: values?.name ?? url.lastPathComponent, mimeType: nil,
+            conversationID: conversationID, turnID: turnID, redactor: redactor)
     }
 
-    func addImageBytes(_ data: Data, name: String, conversationID: String, turnID: String) throws -> HelperAttachmentAddition {
-        try add(data: data, name: name, mimeType: "image/unknown", conversationID: conversationID,
-                turnID: turnID, redactor: .init(), forceImage: true)
+    func addImageBytes(_ data: Data, name: String, conversationID: String, turnID: String) throws
+        -> HelperAttachmentAddition
+    {
+        try add(
+            data: data, name: name, mimeType: "image/unknown", conversationID: conversationID,
+            turnID: turnID, redactor: .init(), forceImage: true)
     }
 
-    func add(data: Data, name rawName: String, mimeType: String?, conversationID: String, turnID: String,
-             redactor initialRedactor: HelperRedactor = .init(), forceImage: Bool = false) throws -> HelperAttachmentAddition {
+    func add(
+        data: Data, name rawName: String, mimeType: String?, conversationID: String, turnID: String,
+        redactor initialRedactor: HelperRedactor = .init(), forceImage: Bool = false
+    ) throws -> HelperAttachmentAddition {
         guard !data.isEmpty else { throw HelperAttachmentFailure.empty }
         let name = Self.displayName(rawName)
         let ext = (name as NSString).pathExtension.lowercased()
@@ -347,15 +381,17 @@ actor HelperAttachmentStore {
         switch kind {
         case .image:
             let image = try imagePreparer.prepare(data)
-            payload = image.data; preview = image.preview
+            payload = image.data
+            preview = image.preview
             let stem = (name as NSString).deletingPathExtension
-            record = .init(id: id, conversationID: conversationID, turnID: turnID, name: name, kind: .image,
-                           sourceBytes: data.count, preparedBytes: payload.count,
-                           pixelWidth: image.sourceWidth, pixelHeight: image.sourceHeight,
-                           preparedWidth: image.width, preparedHeight: image.height,
-                           mimeType: image.mimeType, payloadFilename: Self.displayName(stem) + "." + image.filenameExtension,
-                           dataFilename: "\(id).bin", previewFilename: "\(id).preview", previewText: nil,
-                           redaction: .unavailableForImage, estimatedTokens: 3_000)
+            record = .init(
+                id: id, conversationID: conversationID, turnID: turnID, name: name, kind: .image,
+                sourceBytes: data.count, preparedBytes: payload.count,
+                pixelWidth: image.sourceWidth, pixelHeight: image.sourceHeight,
+                preparedWidth: image.width, preparedHeight: image.height,
+                mimeType: image.mimeType, payloadFilename: Self.displayName(stem) + "." + image.filenameExtension,
+                dataFilename: "\(id).bin", previewFilename: "\(id).preview", previewText: nil,
+                redaction: .unavailableForImage, estimatedTokens: 3_000)
         case .text:
             guard data.count <= policy.maximumTextBytes else { throw HelperAttachmentFailure.textTooLarge }
             guard var text = String(data: data, encoding: .utf8), !text.contains("\0") else {
@@ -364,23 +400,27 @@ actor HelperAttachmentStore {
             if text.hasPrefix("\u{feff}") { text.removeFirst() }
             guard !text.isEmpty else { throw HelperAttachmentFailure.empty }
             let masked = redactor.redact(text)
-            payload = Data(masked.utf8); preview = nil
-            record = .init(id: id, conversationID: conversationID, turnID: turnID, name: name, kind: .text,
-                           sourceBytes: data.count, preparedBytes: payload.count, pixelWidth: nil, pixelHeight: nil,
-                           preparedWidth: nil, preparedHeight: nil,
-                           mimeType: "text/plain; charset=utf-8", payloadFilename: name, dataFilename: "\(id).bin",
-                           previewFilename: nil, previewText: String(masked.prefix(600)), redaction: .appliedToText,
-                           estimatedTokens: nil)
+            payload = Data(masked.utf8)
+            preview = nil
+            record = .init(
+                id: id, conversationID: conversationID, turnID: turnID, name: name, kind: .text,
+                sourceBytes: data.count, preparedBytes: payload.count, pixelWidth: nil, pixelHeight: nil,
+                preparedWidth: nil, preparedHeight: nil,
+                mimeType: "text/plain; charset=utf-8", payloadFilename: name, dataFilename: "\(id).bin",
+                previewFilename: nil, previewText: String(masked.prefix(600)), redaction: .appliedToText,
+                estimatedTokens: nil)
         case .file:
             guard data.count <= policy.maximumFileBytes else { throw HelperAttachmentFailure.fileTooLarge }
-            payload = data; preview = nil
+            payload = data
+            preview = nil
             let binaryMIME = Self.binaryMIME(data: data, extension: ext, supplied: mimeType)
-            record = .init(id: id, conversationID: conversationID, turnID: turnID, name: name, kind: .file,
-                           sourceBytes: data.count, preparedBytes: data.count, pixelWidth: nil, pixelHeight: nil,
-                           preparedWidth: nil, preparedHeight: nil,
-                           mimeType: binaryMIME, payloadFilename: name, dataFilename: "\(id).bin",
-                           previewFilename: nil, previewText: nil, redaction: .unavailableForBinaryFile,
-                           estimatedTokens: Self.fileTokenEstimate(data: data, mimeType: binaryMIME))
+            record = .init(
+                id: id, conversationID: conversationID, turnID: turnID, name: name, kind: .file,
+                sourceBytes: data.count, preparedBytes: data.count, pixelWidth: nil, pixelHeight: nil,
+                preparedWidth: nil, preparedHeight: nil,
+                mimeType: binaryMIME, payloadFilename: name, dataFilename: "\(id).bin",
+                previewFilename: nil, previewText: nil, redaction: .unavailableForBinaryFile,
+                estimatedTokens: Self.fileTokenEstimate(data: data, mimeType: binaryMIME))
         }
 
         var records = try loadRecords(conversationID)
@@ -397,7 +437,9 @@ actor HelperAttachmentStore {
             try saveRecords(records, conversationID: conversationID)
         } catch {
             try? files.removeItem(at: directory.appendingPathComponent(record.dataFilename))
-            if let previewFilename = record.previewFilename { try? files.removeItem(at: directory.appendingPathComponent(previewFilename)) }
+            if let previewFilename = record.previewFilename {
+                try? files.removeItem(at: directory.appendingPathComponent(previewFilename))
+            }
             throw HelperAttachmentFailure.store
         }
         return .init(attachment: try descriptor(record, directory: directory), redactor: redactor)
@@ -415,12 +457,14 @@ actor HelperAttachmentStore {
             throw HelperAttachmentFailure.notFound
         }
         let data: Data
-        do { data = try Data(contentsOf: directory.appendingPathComponent(record.dataFilename), options: [.mappedIfSafe]) }
-        catch { throw HelperAttachmentFailure.store }
+        do {
+            data = try Data(contentsOf: directory.appendingPathComponent(record.dataFilename), options: [.mappedIfSafe])
+        } catch { throw HelperAttachmentFailure.store }
         switch record.kind {
         case .image:
-            return .image(filename: record.payloadFilename, mimeType: record.mimeType, data: data,
-                          width: record.preparedWidth ?? 0, height: record.preparedHeight ?? 0)
+            return .image(
+                filename: record.payloadFilename, mimeType: record.mimeType, data: data,
+                width: record.preparedWidth ?? 0, height: record.preparedHeight ?? 0)
         case .text:
             guard let text = String(data: data, encoding: .utf8) else { throw HelperAttachmentFailure.store }
             return .text(filename: record.payloadFilename, text: text)
@@ -431,23 +475,33 @@ actor HelperAttachmentStore {
 
     func providerParts(conversationID: String, attachmentIDs: [String], model: String) throws -> [HelperJSON] {
         guard !attachmentIDs.isEmpty else { return [] }
-        try HelperAttachmentSupport.validate(model:model)
+        try HelperAttachmentSupport.validate(model: model)
         guard Set(attachmentIDs).count == attachmentIDs.count else { throw HelperAttachmentFailure.notFound }
-        let records=try loadRecords(conversationID)
+        let records = try loadRecords(conversationID)
         return try attachmentIDs.map { id in
-            guard let record=records.first(where:{$0.id==id}) else {throw HelperAttachmentFailure.notFound}
-            switch try payload(conversationID:conversationID,attachmentID:id) {
-            case .image(_,let mimeType,let data,_,_):
-                return HelperAttachmentReference.annotated(.object(["type":.string("input_image"),"detail":.string("high"),
-                    "image_url":.string("data:\(mimeType);base64,\(data.base64EncodedString())")]),id:id,estimatedTokens:record.estimatedTokens ?? 3_000)
-            case .text(let filename,let text):
-                return HelperAttachmentReference.annotated(.object(["type":.string("input_text"),
-                    "text":.string("Doppel attachment: \(filename)\n\(text)")]),id:id)
-            case .file(let filename,let mimeType,let data):
-                var part=HelperJSON.object(["type":.string("input_file"),"filename":.string(filename),
-                    "file_data":.string("data:\(mimeType);base64,\(data.base64EncodedString())")])
-                if mimeType=="application/pdf" {part=part.setting("detail",.string("high"))}
-                return HelperAttachmentReference.annotated(part,id:id,estimatedTokens:record.estimatedTokens ?? Self.fileTokenEstimate(data:data,mimeType:mimeType))
+            guard let record = records.first(where: { $0.id == id }) else { throw HelperAttachmentFailure.notFound }
+            switch try payload(conversationID: conversationID, attachmentID: id) {
+            case .image(_, let mimeType, let data, _, _):
+                return HelperAttachmentReference.annotated(
+                    .object([
+                        "type": .string("input_image"), "detail": .string("high"),
+                        "image_url": .string("data:\(mimeType);base64,\(data.base64EncodedString())"),
+                    ]), id: id, estimatedTokens: record.estimatedTokens ?? 3_000)
+            case .text(let filename, let text):
+                return HelperAttachmentReference.annotated(
+                    .object([
+                        "type": .string("input_text"),
+                        "text": .string("Doppel attachment: \(filename)\n\(text)"),
+                    ]), id: id)
+            case .file(let filename, let mimeType, let data):
+                var part = HelperJSON.object([
+                    "type": .string("input_file"), "filename": .string(filename),
+                    "file_data": .string("data:\(mimeType);base64,\(data.base64EncodedString())"),
+                ])
+                if mimeType == "application/pdf" { part = part.setting("detail", .string("high")) }
+                return HelperAttachmentReference.annotated(
+                    part, id: id,
+                    estimatedTokens: record.estimatedTokens ?? Self.fileTokenEstimate(data: data, mimeType: mimeType))
             }
         }
     }
@@ -455,32 +509,41 @@ actor HelperAttachmentStore {
     func remove(conversationID: String, attachmentID: String) throws {
         let directory = try conversationDirectory(conversationID, create: false)
         var records = try loadRecords(conversationID)
-        guard let index = records.firstIndex(where: { $0.id == attachmentID }) else { throw HelperAttachmentFailure.notFound }
+        guard let index = records.firstIndex(where: { $0.id == attachmentID }) else {
+            throw HelperAttachmentFailure.notFound
+        }
         let record = records.remove(at: index)
-        do {try saveRecords(records, conversationID: conversationID);try removeFiles(for:[record],directory:directory)}
-        catch { throw HelperAttachmentFailure.store }
+        do {
+            try saveRecords(records, conversationID: conversationID)
+            try removeFiles(for: [record], directory: directory)
+        } catch { throw HelperAttachmentFailure.store }
     }
 
-    func deleteTurn(conversationID:String,turnID:String) throws {
-        let directory=try conversationDirectory(conversationID,create:false)
-        let all=try loadRecords(conversationID),removed=all.filter {$0.turnID==turnID}
-        guard !removed.isEmpty else {return}
-        do {try saveRecords(all.filter {$0.turnID != turnID},conversationID:conversationID);try removeFiles(for:removed,directory:directory)}
-        catch {throw HelperAttachmentFailure.store}
+    func deleteTurn(conversationID: String, turnID: String) throws {
+        let directory = try conversationDirectory(conversationID, create: false)
+        let all = try loadRecords(conversationID)
+        let removed = all.filter { $0.turnID == turnID }
+        guard !removed.isEmpty else { return }
+        do {
+            try saveRecords(all.filter { $0.turnID != turnID }, conversationID: conversationID)
+            try removeFiles(for: removed, directory: directory)
+        } catch { throw HelperAttachmentFailure.store }
     }
 
     func deleteConversation(_ conversationID: String) throws {
         let directory = root.appendingPathComponent(Self.conversationKey(conversationID), isDirectory: true)
-        do { if files.fileExists(atPath: directory.path) { try files.removeItem(at: directory) } }
-        catch { throw HelperAttachmentFailure.store }
+        do { if files.fileExists(atPath: directory.path) { try files.removeItem(at: directory) } } catch {
+            throw HelperAttachmentFailure.store
+        }
     }
 
-    func pruneOrphans(retaining references:[String:Set<String>]) throws {
-        let retained = Dictionary(uniqueKeysWithValues:references.map { (Self.conversationKey($0.key),$0.value) })
+    func pruneOrphans(retaining references: [String: Set<String>]) throws {
+        let retained = Dictionary(uniqueKeysWithValues: references.map { (Self.conversationKey($0.key), $0.value) })
         do {
-            for url in try files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+            for url in try files.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
             where (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                guard let attachmentIDs=retained[url.lastPathComponent],!attachmentIDs.isEmpty else {
+                guard let attachmentIDs = retained[url.lastPathComponent], !attachmentIDs.isEmpty else {
                     try files.removeItem(at: url)
                     continue
                 }
@@ -490,15 +553,17 @@ actor HelperAttachmentStore {
                     continue
                 }
                 let records = try JSONDecoder().decode([Record].self, from: Data(contentsOf: manifest))
-                let kept=records.filter {attachmentIDs.contains($0.id)}
+                let kept = records.filter { attachmentIDs.contains($0.id) }
                 if kept.count != records.count {
-                    let data=try JSONEncoder().encode(kept)
-                    try data.write(to:manifest,options:[.atomic])
+                    let data = try JSONEncoder().encode(kept)
+                    try data.write(to: manifest, options: [.atomic])
                 }
-                let referenced = Set(kept.flatMap { record in
-                    [record.dataFilename] + (record.previewFilename.map { [$0] } ?? [])
-                } + ["manifest.json"])
-                for item in try files.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+                let referenced = Set(
+                    kept.flatMap { record in
+                        [record.dataFilename] + (record.previewFilename.map { [$0] } ?? [])
+                    } + ["manifest.json"])
+                for item in try files.contentsOfDirectory(
+                    at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
                 where !referenced.contains(item.lastPathComponent) {
                     try files.removeItem(at: item)
                 }
@@ -506,32 +571,39 @@ actor HelperAttachmentStore {
         } catch { throw HelperAttachmentFailure.store }
     }
 
-    private func removeFiles(for records:[Record],directory:URL) throws {
+    private func removeFiles(for records: [Record], directory: URL) throws {
         for record in records {
-            let urls=[directory.appendingPathComponent(record.dataFilename)]+(record.previewFilename.map { [directory.appendingPathComponent($0)] } ?? [])
-            for url in urls where files.fileExists(atPath:url.path) {try files.removeItem(at:url)}
+            let urls =
+                [directory.appendingPathComponent(record.dataFilename)]
+                + (record.previewFilename.map { [directory.appendingPathComponent($0)] } ?? [])
+            for url in urls where files.fileExists(atPath: url.path) { try files.removeItem(at: url) }
         }
     }
 
     private func descriptor(_ record: Record, directory: URL) throws -> HelperAttachmentDescriptor {
         let previewData: Data?
         if let filename = record.previewFilename {
-            do { previewData = try Data(contentsOf: directory.appendingPathComponent(filename)) }
-            catch { throw HelperAttachmentFailure.store }
-        } else { previewData = nil }
-        return .init(id: record.id, conversationID: record.conversationID, turnID: record.turnID, name: record.name,
-                     kind: record.kind, sourceBytes: record.sourceBytes, preparedBytes: record.preparedBytes,
-                     pixelWidth: record.pixelWidth, pixelHeight: record.pixelHeight,
-                     preview: .init(imageData: previewData, text: record.previewText), redaction: record.redaction,
-                     availability: .ready)
+            do { previewData = try Data(contentsOf: directory.appendingPathComponent(filename)) } catch {
+                throw HelperAttachmentFailure.store
+            }
+        } else {
+            previewData = nil
+        }
+        return .init(
+            id: record.id, conversationID: record.conversationID, turnID: record.turnID, name: record.name,
+            kind: record.kind, sourceBytes: record.sourceBytes, preparedBytes: record.preparedBytes,
+            pixelWidth: record.pixelWidth, pixelHeight: record.pixelHeight,
+            preview: .init(imageData: previewData, text: record.previewText), redaction: record.redaction,
+            availability: .ready)
     }
 
     private func loadRecords(_ conversationID: String) throws -> [Record] {
         let directory = root.appendingPathComponent(Self.conversationKey(conversationID), isDirectory: true)
         let manifest = directory.appendingPathComponent("manifest.json")
         guard files.fileExists(atPath: manifest.path) else { return [] }
-        do { return try JSONDecoder().decode([Record].self, from: Data(contentsOf: manifest)) }
-        catch { throw HelperAttachmentFailure.store }
+        do { return try JSONDecoder().decode([Record].self, from: Data(contentsOf: manifest)) } catch {
+            throw HelperAttachmentFailure.store
+        }
     }
 
     private func saveRecords(_ records: [Record], conversationID: String) throws {
@@ -543,16 +615,19 @@ actor HelperAttachmentStore {
     private func conversationDirectory(_ conversationID: String, create: Bool) throws -> URL {
         let directory = root.appendingPathComponent(Self.conversationKey(conversationID), isDirectory: true)
         if create {
-            do { try files.createDirectory(at: directory, withIntermediateDirectories: true,
-                                           attributes: [.posixPermissions: 0o700]) }
-            catch { throw HelperAttachmentFailure.store }
+            do {
+                try files.createDirectory(
+                    at: directory, withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700])
+            } catch { throw HelperAttachmentFailure.store }
         }
         return directory
     }
 
     private static func boundedRead(_ url: URL, maximum: Int) throws -> Data {
         do {
-            let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
             var data = Data()
             while data.count <= maximum {
                 let count = min(64 * 1_024, maximum + 1 - data.count)
@@ -561,22 +636,30 @@ actor HelperAttachmentStore {
             }
             guard data.count <= maximum else { throw HelperAttachmentFailure.fileTooLarge }
             return data
-        } catch let failure as HelperAttachmentFailure { throw failure }
-        catch { throw HelperAttachmentFailure.unreadable }
+        } catch let failure as HelperAttachmentFailure { throw failure } catch {
+            throw HelperAttachmentFailure.unreadable
+        }
     }
 
-    private static func kind(data: Data, extension ext: String, mimeType: String?, forceImage: Bool) throws -> HelperAttachmentKind {
+    private static func kind(data: Data, extension ext: String, mimeType: String?, forceImage: Bool) throws
+        -> HelperAttachmentKind
+    {
         let bytes = [UInt8](data.prefix(16))
-        let imageMagic = bytes.starts(with: [0x89, 0x50, 0x4e, 0x47]) || bytes.starts(with: [0xff, 0xd8, 0xff])
+        let imageMagic =
+            bytes.starts(with: [0x89, 0x50, 0x4e, 0x47]) || bytes.starts(with: [0xff, 0xd8, 0xff])
             || data.prefix(6) == Data("GIF87a".utf8) || data.prefix(6) == Data("GIF89a".utf8)
-            || (data.count >= 12 && data.prefix(4) == Data("RIFF".utf8) && data.dropFirst(8).prefix(4) == Data("WEBP".utf8))
+            || (data.count >= 12 && data.prefix(4) == Data("RIFF".utf8)
+                && data.dropFirst(8).prefix(4) == Data("WEBP".utf8))
             || (data.count >= 12 && data.dropFirst(4).prefix(4) == Data("ftyp".utf8))
         let imageExt = ["png", "jpg", "jpeg", "heic", "heif", "webp", "gif"].contains(ext)
         if forceImage || imageMagic || imageExt || mimeType?.hasPrefix("image/") == true { return .image }
         if data.prefix(5) == Data("%PDF-".utf8) { return .file }
         if ext == "pdf" || mimeType == "application/pdf" { throw HelperAttachmentFailure.unsupported }
         if HelperAttachmentPolicy.textExtensions.contains(ext) || mimeType?.hasPrefix("text/") == true
-            || mimeType == "application/json" { return .text }
+            || mimeType == "application/json"
+        {
+            return .text
+        }
         if HelperAttachmentPolicy.binaryMIMETypes[ext] != nil { return .file }
         throw HelperAttachmentFailure.unsupported
     }
@@ -589,13 +672,15 @@ actor HelperAttachmentStore {
     private static func fileTokenEstimate(data: Data, mimeType: String) -> Int64 {
         if mimeType == "application/pdf" {
             let text = String(data: data, encoding: .isoLatin1) ?? ""
-            let pages = (try? NSRegularExpression(pattern: #"/Type\s*/Page(?!s)\b"#)
-                .numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text))) ?? 0
-            let counts = (try? NSRegularExpression(pattern: #"/Count\s+([0-9]+)"#)
-                .matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match -> Int? in
-                guard let range = Range(match.range(at: 1), in: text) else { return nil }
-                return Int(text[range])
-            }.max()) ?? 0
+            let pages =
+                (try? NSRegularExpression(pattern: #"/Type\s*/Page(?!s)\b"#)
+                    .numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text))) ?? 0
+            let counts =
+                (try? NSRegularExpression(pattern: #"/Count\s+([0-9]+)"#)
+                    .matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match -> Int? in
+                        guard let range = Range(match.range(at: 1), in: text) else { return nil }
+                        return Int(text[range])
+                    }.max()) ?? 0
             let pageTokens = Int64(min(10_000, max(1, max(pages, counts)))) * 3_000
             return pageTokens + min(131_072, max(1_024, Int64((data.count + 3) / 4)))
         }

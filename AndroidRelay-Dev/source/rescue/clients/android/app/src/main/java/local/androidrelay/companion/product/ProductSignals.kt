@@ -20,6 +20,7 @@ object ProductSignals {
     private val presentation=AtomicLong(0)
     private val media=AtomicLong(0)
     private val clipboardImages=AtomicLong(0)
+    private val outgoing=AtomicLong(System.currentTimeMillis())
     private val monitor=Object()
     private val listeners=CopyOnWriteArraySet<() -> Unit>()
     private val sharingStateListeners=CopyOnWriteArraySet<() -> Unit>()
@@ -60,7 +61,8 @@ object ProductSignals {
     fun callsChanged(){ calls.incrementAndGet(); changed() }
     fun addTransferListener(listener:()->Unit){transferListeners.add(listener)}
     fun removeTransferListener(listener:()->Unit){transferListeners.remove(listener)}
-    fun outgoingTransfersChanged(){ transferListeners.forEach { runCatching(it) }; changed() }
+    fun outgoingRevision()=outgoing.get()
+    fun outgoingTransfersChanged(){ outgoing.incrementAndGet(); transferListeners.forEach { runCatching(it) }; changed() }
     internal fun storageChanged(photos: Boolean, files: Boolean) { if (photos || files) changed() }
     fun changed(){
         synchronized(monitor){revision.incrementAndGet();monitor.notifyAll()}

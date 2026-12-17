@@ -71,7 +71,7 @@ object GuardPhysicalInputBridge {
         try {
             data.writeInterfaceToken("local.androidrelay.guard.PhysicalInputOwner.v1")
             previous.transact(IBinder.FIRST_CALL_TRANSACTION, data, null, IBinder.FLAG_ONEWAY)
-        } catch (_: Exception) {  }
+        } catch (_: Exception) { }
         finally { data.recycle() }
     }
 }

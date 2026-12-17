@@ -15,8 +15,10 @@ import java.security.MessageDigest
 
 class DownloadPublisher(private val context: Context) {
     private val resolver get() = context.contentResolver
-    fun publish(manifest: FileManifest, source: File): String = PublicationCoordinator(
-        File(context.filesDir, "file-publications.v2"), target).publish(manifest, source)
+    fun publish(manifest: FileManifest, source: File): String {
+        manifest.folderToken?.let { return local.androidrelay.companion.sharing.PhoneFolder(context, it).receive(manifest, source) }
+        return PublicationCoordinator(File(context.filesDir, "file-publications.v2"), target).publish(manifest, source)
+    }
 
     @Suppress("DEPRECATION")
     private fun queryPending(uri: Uri, projection: Array<String>, selection: String?, args: Array<String>?): Cursor {

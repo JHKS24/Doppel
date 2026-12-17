@@ -11,6 +11,7 @@ internal object MessageThreadInventoryReader {
         var mms: Latest? = null
         var unread = 0
         var incoming = 0L
+        var outgoing = 0L
         val smsWins get() = sms != null && (mms == null || sms!!.date >= mms!!.date)
     }
     fun id(value: Long): String {
@@ -47,9 +48,11 @@ internal object MessageThreadInventoryReader {
                     if (old == null || date > old.date || (date == old.date && message.toLong() > old.id.toLong())) {
                         if (mms) item.mms = Latest(message, date) else item.sms = Latest(message, date)
                     }
-                    if (c.getInt(3) == 1) {
+                    if (kind == 1) {
                         if (c.getInt(4) == 0) { check(item.unread < Int.MAX_VALUE) { "size" }; item.unread++ }
                         item.incoming = maxOf(item.incoming, date)
+                    } else if (kind == 2) {
+                        item.outgoing = maxOf(item.outgoing, date)
                     }
                 }
                 checkRead()
@@ -57,18 +60,20 @@ internal object MessageThreadInventoryReader {
         }
         return threads
     }
-    fun smsBodies(ids: List<String>, provider: MessageProviderQuery, read: RelayPageRead,
-                  checkRead: () -> Unit): Map<String, String> {
-        val bodies = linkedMapOf<String, String>()
+    data class SmsPreview(val text: String, val address: String?)
+    fun smsPreviews(ids: List<String>, provider: MessageProviderQuery, read: RelayPageRead,
+                  checkRead: () -> Unit): Map<String, SmsPreview> {
+        val bodies = linkedMapOf<String, SmsPreview>()
         for (batch in ids.distinct().chunked(BATCH_SIZE)) {
             checkRead()
-            val cursor = provider.query("content://sms", arrayOf("_id", "body"),
+            val cursor = provider.query("content://sms", arrayOf("_id", "body", "address"),
                 "_id IN (${batch.joinToString(",") { "?" }})", batch.toTypedArray(), null, read) ?: error("unavailable")
             cursor.use { c ->
                 while (c.moveToNext()) {
                     checkRead(); val key = id(c.getLong(0))
                     require(key in batch && !bodies.containsKey(key)) { "invalid" }
-                    bodies[key] = c.getString(1).orEmpty().take(2000)
+                    val address = c.getString(2)?.trim()?.takeIf { it.isNotEmpty() && it.toByteArray().size <= 320 }
+                    bodies[key] = SmsPreview(c.getString(1).orEmpty().take(2000), address)
                 }
                 checkRead()
             }

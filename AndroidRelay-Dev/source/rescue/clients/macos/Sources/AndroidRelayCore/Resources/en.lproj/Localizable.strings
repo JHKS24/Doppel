@@ -267,8 +267,6 @@
 "휴대폰과 같은 내용" = "Matches Phone Clipboard";
 "휴대폰에서 복사한 내용 자동 수신됨" = "Phone clipboard content received automatically";
 "파일 확인 중" = "Checking Files";
-"전송 대기 파일이 없어요." = "No files are waiting to transfer.";
-"{0}개를 찾았어요." = "Found {0} items.";
 "{0} 받는 중" = "Receiving {0}";
 "모바일 화면을 닫았어요." = "Phone screen closed.";
 "Android Relay Direct를 먼저 연결하고 화면 기능을 켜 주세요." = "Connect Android Relay Direct and turn on the screen feature first.";
@@ -566,7 +564,6 @@
 "사진 목록" = "Photo List";
 "파일 목록" = "File List";
 "100개 더 보기" = "Show 100 More";
-"공유 받은 항목" = "Received Items";
 "Mac에서 보내기" = "Send from Mac";
 "사진 불러오는 중" = "Loading Photos";
 "파일 불러오는 중" = "Loading Files";
@@ -760,7 +757,6 @@
 "가져오는 중" = "Retrieving";
 "이미 가져온 내용이에요" = "This content has already been retrieved";
 "Mac에 복사됨" = "Copied to Mac";
-"목록을 읽는 중" = "Loading List";
 "파일을 준비하는 중" = "Preparing File";
 "휴대폰에 저장됨" = "Saved to Phone";
 "{0}개는 저장됨. 나머지는 다시 보내주세요." = "{0} saved. Send the remaining items again.";
@@ -900,7 +896,7 @@
 "첨부가 전송 용량을 넘었어요. 더 작은 파일을 선택하세요. 통신사 MMS 한도가 적용돼요." = "The attachment exceeds the transfer limit. Choose a smaller file. Carrier MMS limits apply.";
 "알림이 갱신되었어요. 새 알림에서 다시 시도하세요." = "The notification has changed. Try again from the updated notification.";
 "이 앱이나 기기에서 해당 동작을 지원하지 않아요. 휴대폰 앱에서 진행해 주세요." = "This app or device does not support that action. Continue in the phone app.";
-"요청을 처리하지 못했어요. 연결과 권한을 확인한 뒤 다시 시도하세요." = "Could not process the request. Check the connection and permissions, then try again.";
+"요청을 처리하지 못했어요. 연결과 권한을 확인한 뒤 다시 시도해 주세요." = "Could not process the request. Check the connection and permissions, then try again.";
 "파일 조각 확인에 실패했어요. 다시 전송해 주세요." = "File chunk verification failed. Send the file again.";
 "휴대폰의 파일 전송 응답이 올바르지 않아 작업을 멈췄어요." = "The operation stopped because the phone's file transfer response was invalid.";
 "릴레이 주소는 HTTPS용 wss 주소여야 해요. 로컬 시험은 localhost의 ws만 허용돼요." = "The relay address must use wss for a secure connection. Local testing allows ws only on localhost.";
@@ -947,7 +943,6 @@
 "새로 복사한 내용을 지키려고 가져오기를 멈췄어요. 다시 눌러 주세요." = "Retrieval stopped to preserve newly copied content. Click again to retry.";
 "아직 받을 내용이 없어요. 휴대폰에서 공유한 뒤 다시 시도해 주세요." = "Nothing to receive yet. Share something from your phone and try again.";
 "일반 파일만 보낼 수 있어요." = "Only regular files can be transferred.";
-"파일이 전송 한도(2 GB)를 넘어요: {0}" = "The file exceeds the transfer limit (2 GB): {0}";
 "보낸 파일의 SHA-256이 원본과 일치하지 않아요." = "The transferred file's SHA-256 does not match the original.";
 "여기에 있어요" = "I'm here";
 "모바일" = "Mobile";
@@ -1015,7 +1010,6 @@
 "{0} 자, Mac 수신 완료" = "{0} characters, Received by Mac";
 "파일 전송 임시 폴더를 만들지 못했습니다." = "Could not create a temporary folder for the file transfer.";
 "선택한 파일을 열지 못했습니다." = "Could not open the selected file.";
-"파일이 2 GB 전송 한도를 넘습니다." = "The file exceeds the 2 GB transfer limit.";
 "파일 전송 준비를 완료하지 못했습니다." = "Could not finish preparing the file transfer.";
 "Shizuku 설치가 필요해요" = "Shizuku Installation Required";
 "Relay 전용 백그라운드 동기화 켜짐" = "Relay-Only Background Sync On";
@@ -1300,7 +1294,6 @@
 
 
 
-
 "1. 설정 → 휴대전화 정보 → 소프트웨어 정보 → 빌드번호를 7번 누르세요. 이미 개발자 옵션이 켜져 있으면 건너뛰세요." = "1. In Settings, open About phone → Software information and tap Build number seven times. Skip this if Developer options is already enabled.";
 "1. 휴대폰 설정 → 휴대전화 정보 → 소프트웨어 정보 → 빌드번호를 7번 누르세요." = "1. On your phone, open Settings → About phone → Software information and tap Build number seven times.";
 "2. 설정 → 개발자 옵션 → USB 디버깅을 켜고 USB 케이블로 Mac에 연결하세요." = "2. Enable USB debugging in Settings → Developer options, then connect your phone to this Mac with a USB cable.";
@@ -1407,12 +1400,10 @@
 
 
 
-
-
 "Return으로 보내기, ⇧Return 줄바꿈" = "Return to send, Shift-Return for a new line";
 "SIM {0}" = "SIM {0}";
 "SIM {0}, {1}" = "SIM {0}, {1}";
-"SMS와 MMS만 보여요. RCS 대화는 폰의 메시지 앱에서 확인해 주세요." = "Only SMS and MMS are shown. Check RCS conversations in your phone’s messaging app.";
+"RCS는 Wi-Fi나 모바일 데이터로 주고받는 채팅입니다. 도플은 RCS를 지원하지 않습니다." = "RCS is chat over Wi-Fi or mobile data. Doppel does not support RCS.";
 "{0}, {1}분 {2}초" = "{0}, {1}m {2}s";
 "{0} 번호 사용" = "Use {0}";
 "{0} 복사" = "Copy {0}";
@@ -1460,8 +1451,6 @@
 
 
 
-
-
 "어제 {0}" = "Yesterday {0}";
 ", 진행 중 {0}개" = ", {0} ongoing";
 "휴대폰을 연결하세요" = "Connect your phone";
@@ -1490,8 +1479,6 @@
 "{0} ({1})" = "{0} ({1})";
 
 "알림 내용을 불러오지 못했어요. 다시 시도해 주세요." = "Couldn’t load the notification. Try again.";
-
-
 
 
 
@@ -1565,8 +1552,6 @@
 
 
 
-
-
 "Mac에 받기" = "Receive on Mac";
 "Mac에 받은 항목" = "Received on Mac";
 "Mac에 받은 항목 검색" = "Search received items";
@@ -1622,8 +1607,6 @@
 
 
 
-
-
 "폰 화면 가리는 중" = "Phone screen covered";
 "폰에 연결 중" = "Connecting to phone";
 "첫 화면을 기다리는 중 (최대 20초)" = "Waiting for the first frame (up to 20 seconds)";
@@ -1665,7 +1648,6 @@
 "휴대폰의 다운로드 폴더에 보냈어요" = "Sent to Downloads on your phone";
 
 
-
 "Android Relay, {0}" = "Android Relay, {0}";
 "폰 화면 표시 중" = "Phone screen open";
 
@@ -1700,8 +1682,6 @@
 "USB" = "USB";
 
 "폰 화면을 Mac에서 봐요" = "View your phone on Mac";
-
-
 
 
 
@@ -1753,8 +1733,6 @@
 "Mac 통화 소리를 연결하지 못했어요. 휴대폰으로 통화해 주세요." = "Could not connect Mac call audio. Use your phone for this call.";
 "연결한 휴대폰" = "Connected phone";
 "통화 상태 확인 중" = "Checking call status";
-
-
 
 
 "기기와 연결" = "Devices & Connection";
@@ -1866,15 +1844,7 @@
 
 
 
-
-
-
-
-
-
-
 "텍스트" = "Text";
-
 
 
 
@@ -1888,15 +1858,9 @@
 
 
 
-
-
 "보관 개수: {0}" = "Keep {0} Items";
 "기록 보관 개수 {0}" = "Keep {0} History Items";
 "일시 정지됨" = "Paused";
-
-
-
-
 
 
 
@@ -1917,7 +1881,6 @@
 "소리 연결을 확인하세요" = "Check Audio Connection";
 
 
-
 "알림 동작" = "Notification actions";
 
 
@@ -1928,10 +1891,7 @@
 
 
 
-
 "첨부 이미지를 불러오지 못했어요" = "Could not load the attached image";
-
-
 
 
 
@@ -1950,7 +1910,6 @@
 "블루투스 설정 열기" = "Open Bluetooth Settings";
 
 
-
 "앱 {0}개" = "{0} apps";
 "Mac과 휴대폰에서 화면 공유를 허용해 주세요." = "Allow screen sharing on your Mac and phone.";
 "폰 연결을 확인한 뒤 앱 목록을 다시 불러와 주세요." = "Check your phone connection, then reload the app list.";
@@ -1963,11 +1922,8 @@
 
 
 
-
-
 "파일을 확인한 뒤 저장해요. 같은 이름의 파일은 덮어쓰지 않아요." = "Files are verified before saving. Existing files with the same name are kept.";
 "사진 공유가 꺼져 있어요" = "Photo sharing is off";
-
 
 
 
@@ -1977,19 +1933,14 @@
 
 
 
-
-
 "파일 보내는 중" = "Sending files";
 
 "첫 화면을 기다리는 중 (최대 {0}초)" = "Waiting for the first frame (up to {0} seconds)";
 
 
-
 "알림을 보려면 휴대폰을 연결해 주세요." = "Connect your phone to see notifications.";
 "설정에서 알림 기능을 켜 주세요." = "Turn on notifications in Settings.";
 "휴대폰에서 알림 접근을 허용해 주세요." = "Allow notification access on your phone.";
-
-
 
 
 
@@ -2007,12 +1958,6 @@
 "자동 전환" = "Automatic Switching";
 "잠금" = "Lock";
 "헤드폰" = "Headphones";
-
-
-
-
-
-
 
 
 
@@ -2061,7 +2006,6 @@
 "휴대폰이 다른 요청을 처리하고 있어요. 잠시 뒤 다시 시도해 주세요." = "The phone is handling another request. Try again in a moment.";
 "요청 시간이 지나 처리하지 못했어요. 다시 시도해 주세요." = "The request expired before it was handled. Try again.";
 "이 휴대폰에서는 결과를 확인할 수 없어요" = "Result lookup is unavailable on this phone";
-
 
 "Mac 통화 오디오를 껐어요" = "Mac call audio is off";
 "이어폰의 통화 오디오가 휴대폰에 연결되지 않았어요" = "Your earbuds are not connected to the phone for calls";
@@ -2355,7 +2299,6 @@
 "결과를 확인하는 중이에요" = "Checking the result";
 "휴대폰에 저장됐는지 확인하는 중이에요" = "Checking whether the phone saved the file";
 "일시 중지됨" = "Paused";
-"대기 중인 전송이 너무 많아요. 일부를 마친 뒤 다시 시도해 주세요." = "Too many transfers are waiting. Let some finish, then try again.";
 "저장된 파일 없음" = "Saved file missing";
 "파일이 변경됐어요" = "File has changed";
 "{0}, {1}" = "{0}, {1}";
@@ -3356,7 +3299,6 @@
 "Cloudflare에 로그인" = "Sign in to Cloudflare";
 "Published application 경로 추가" = "Add a Published Application Route";
 "Tunnels 열기" = "Open Tunnels";
-"Networking → Tunnels에서 Create a tunnel을 누르고 Cloudflared를 선택하세요." = "In Networking → Tunnels, click Create a tunnel and choose Cloudflared.";
 "{0}/{1} 단계" = "{0}/{1} steps";
 "{0}단계: {1}" = "Step {0}: {1}";
 "가이드" = "Guides";
@@ -3364,7 +3306,6 @@
 "릴레이 서비스, 터널, 공개 주소가 모두 응답하는지 확인해요." = "Checks that the relay service, the tunnel and the public address all respond.";
 "문제 있음" = "Needs attention";
 "문제: {0}" = "Problem: {0}";
-"복사한 토큰을 붙여 넣으면 이 Mac에 안전하게 저장하고 터널을 다시 시작해요. 토큰은 화면이나 로그에 남지 않아요." = "Paste the token to store it securely on this Mac and restart the tunnel. The token is never shown or logged.";
 "서로 다른 토큰이 여러 개 들어 있어요. 토큰 하나만 붙여 넣어 주세요." = "This contains more than one token. Paste just one.";
 "서비스 URL" = "Service URL";
 "설정에서 가이드를 다시 켤 때까지 이 안내를 보여 주지 않아요." = "This guide stays hidden until you turn guides back on in Settings.";
@@ -3383,15 +3324,11 @@
 "터널 서비스 상태를 확인하지 못했어요." = "Couldn't check the tunnel service.";
 "터널 서비스가 실행 중이 아니에요." = "The tunnel service isn't running.";
 "터널 설정 가이드 열기" = "Open Tunnel Setup Guide";
-"터널 설정이 끝났어요. 휴대폰이 인터넷으로 이 Mac의 릴레이에 연결할 수 있어요." = "The tunnel is set up. Your phone can reach this Mac's relay over the Internet.";
-"터널 이름(예: android-relay)을 저장한 뒤, 설치 명령에 있는 긴 토큰을 복사하세요. 명령 전체를 복사해도 돼요." = "Save a tunnel name (for example android-relay), then copy the long token in the install command. Copying the whole command is fine.";
 "터널 토큰" = "Tunnel token";
 "터널은 연결됐지만 릴레이에 닿지 못했어요. 서비스 URL을 확인해 주세요." = "The tunnel is connected but can't reach the relay. Check the service URL.";
-"터널의 Routes에서 Add route → Published application을 고르고, 사용할 호스트 이름을 정한 뒤 Service URL에 아래 주소를 넣으세요. 추가한 호스트 이름을 입력하면 연결을 확인해요." = "Under tunnel Routes, choose Add route then Published application. Enter a hostname and set Service URL to the address below.";
 "토큰 붙여 넣기" = "Paste the token";
 "토큰을 붙여 넣어 주세요." = "Paste the token.";
 "토큰을 저장하지 못했어요. 다시 시도해 주세요." = "Couldn't save the token. Try again.";
-"토큰을 저장했어요. 이제 이 Mac에 릴레이 서비스를 설치해야 터널이 실행돼요." = "The token is saved. Install the relay services on this Mac so the tunnel can run.";
 "토큰을 저장했지만 터널을 다시 시작하지 못했어요. 다시 확인을 눌러 주세요." = "The token is saved, but the tunnel couldn't restart. Click Check Again.";
 "호스트 이름을 확인해 주세요. 예: relay.example.com" = "Check the hostname. For example: relay.example.com";
 "확인하는 중" = "Checking";
@@ -3493,7 +3430,6 @@
 
 "이 페어링은 서버 없이 USB나 같은 Wi-Fi에서 사용할 수 있어요." = "This pairing works over USB or the same Wi-Fi without a server.";
 
-"주소를 비워 두면 서버 없이 USB나 같은 Wi-Fi로 등록해요. 인터넷 연결을 추가하려면 서버를 설정한 뒤 기기를 다시 등록해 주세요." = "Leave the address empty to pair over USB or the same Wi-Fi without a server. To add Internet access, configure a server and register the device again.";
 
 "서버 없음" = "No server";
 "요청에서 허용 확인됨" = "Permission confirmed during this request";
@@ -3801,7 +3737,6 @@
 "선택한 기기의 내용 용량이에요. 암호화와 관리 데이터 용량은 제외돼요. 상한을 낮춰도 기존 기록은 유지해요." = "This is the content size for the selected device. Encryption and metadata are not counted. Lowering the limit keeps existing history.";
 "독립 엔진 시험은 실패한 단계를 기존 방식으로 대신하지 않아요." = "The independent engine test does not replace a failed stage with the legacy path.";
 "안내" = "Guides";
-"터널 설정 안내 열기" = "Open Tunnel Setup Guide";
 "통화 중 헤드폰 연결을 확인해요. 확인하기 전에는 Mac에서 소리를 전환하지 않아요." = "Checks headphone connection during calls. The Mac stays out until it is checked";
 "음악 앱 제어 허용" = "Allow Music control";
 "Mac 알림 권한 끄기" = "Revoke Mac notification access";
@@ -3952,7 +3887,6 @@
 "폰에서 파일 선택" = "Choose on Phone";
 "폰이 연결되면 다시 시도해 주세요" = "Try again when your phone is connected";
 "폰이 바뀌어 작업을 멈췄어요" = "Stopped because the selected phone changed";
-"폰에서 공유한 항목" = "Items Shared from Phone";
 "폰이 다른 요청을 처리하고 있어요. 잠시 뒤 다시 시도해 주세요." = "The phone is handling another request. Try again in a moment.";
 "통화 중 키패드는 폰에서 사용해 주세요" = "Use the phone's keypad during a call";
 "폰으로 오디오 이동" = "Move Audio to Phone";
@@ -4124,7 +4058,7 @@
 "폰에서 선택한 폴더와 하위 폴더만 보여요." = "Shows only the folder chosen on the phone and its subfolders.";
 "폰의 모든 파일을 보여요." = "Shows all files on the phone.";
 "폰이 바빠요. 잠시 후 다시 시도해 주세요." = "The phone is busy. Try again shortly.";
-"폰에서 파일을 선택해 주세요. 선택한 뒤 새로고침하면 공유 받은 항목에 나타나요." = "Choose a file on your phone. After you choose it, refresh to see it in Received Items.";
+"폰에서 파일을 선택해 주세요. 고른 파일은 Mac 저장 폴더로 바로 받아요." = "Choose files on the phone. The Mac saves them straight to its save folder.";
 "연결된 폰이 바뀌어 열지 않았어요." = "Not opened because the connected phone changed.";
 "폰에서 파일 선택 화면을 열지 못했어요." = "Could not open the file picker on the phone.";
 "폰에 연결해 주세요." = "Connect your phone.";
@@ -4169,6 +4103,7 @@
 "폰 화면 연결을 잠시 기다려 주세요" = "Please wait a moment for the phone screen connection";
 "화면 연결을 사용하려면 폰 앱을 업데이트해 주세요" = "Update the phone app to use screen sharing";
 "폰에서 화면 공유가 허용되어 있는지 확인한 뒤 다시 시도해 주세요." = "Check that screen sharing is allowed on your phone, then try again.";
+"폰 앱에서 화면 공유가 허용돼 있는지 확인해 주세요. 화면 제어를 쓰려면 폰 앱의 ‘ADB 페어링’에서 ‘페어링 코드로 기기 페어링’을 눌러 이 Mac을 한 번 승인해 주세요." = "Check that screen sharing is allowed in the phone app. To control the screen, approve this Mac once in the phone app's ADB Pairing by tapping Pair device with pairing code.";
 "폰이 제때 응답하지 않았어요. 다시 시도해 주세요." = "The phone did not respond in time. Try again.";
 "지금 폰 앱은 보안 화면 연결을 지원하지 않아요." = "The installed phone app does not support the secure screen connection.";
 "폰이 바뀌어 작업을 멈췄어요. 원래 폰을 선택한 뒤 다시 시도해 주세요." = "The operation stopped because the phone changed. Select the original phone and try again.";
@@ -4320,7 +4255,6 @@
 "폰 인증 중" = "Pairing phone";
 "폰 인증에 실패했어요. 페어링을 확인해 주세요." = "Phone authentication failed. Check the pairing.";
 "폰 자체 감지 설정 필요" = "Set up on-device detection on the phone";
-"폰 잠금을 푼 뒤 다시 가려 주세요." = "Unlock the phone, then cover it again.";
 "연결이 끊겨 폰 화면을 가리지 못하고 있어요. 연결이 돌아오면 다시 가려요." = "The connection dropped, so the phone screen is not covered. It will be covered again when the connection returns.";
 "폰 저장 공간이 부족해 업데이트하지 못했어요." = "Not enough storage on your phone to update.";
 "폰 찾기 알림을 껐습니다" = "Find Phone Alert Stopped";
@@ -4524,7 +4458,7 @@
 "화면 보기는 계속돼요. 운영체제 권한은 허용됐지만 잠금이나 보안 입력 때문에 지금은 조작할 수 없어요." = "Viewing can continue. The system permission is granted, but a lock or secure input prevents control right now.";
 "전송 상태 확인 중" = "Checking transfer status";
 "폰에 파일 선택을 요청해요. 폰에서 요청을 확인하면 선택 화면이 열려요." = "Asks the phone to choose files. The picker opens after you confirm on the phone.";
-"폰에서 요청을 확인해 주세요. 고른 파일은 새로고침하면 공유 받은 항목에 나타나요." = "Confirm the request on the phone. Chosen files appear in shared items after a refresh.";
+"폰에서 요청을 확인해 주세요. 고른 파일은 Mac 저장 폴더로 바로 받아요." = "Confirm the request on the phone. The Mac saves the chosen files straight to its save folder.";
 "폰에 파일 선택을 요청하지 못했어요." = "Could not ask the phone to choose files.";
 "이 기기의 Mac 알림 허용 기억" = "Remember Mac notification access for this device";
 "켜 두면 다시 연결하거나 앱을 다시 열어도 이 기기의 Mac 알림 보기 허용이 유지돼요. Mac 알림 권한을 끄거나 기기 연결을 해제하면 지워져요." = "When on, this device keeps Mac notification access after reconnecting or reopening the app. Turning off Mac notification access or unpairing the device removes it.";
@@ -4659,13 +4593,13 @@
 "앱에서 문제가 생겨 질문을 마치지 못했어요" = "Something went wrong in the app, so the question didn't finish";
 "답이 끝까지 오지 않아 제안은 없어요" = "The answer was cut off, so there are no suggestions";
 "대화로 돌아가기" = "Back to conversation";
-"도우미" = "Assistant";
-"도우미 닫기" = "Close Assistant";
-"도우미 설정" = "Assistant settings";
-"도우미가 바꾼 설정이 없어요" = "The assistant hasn't changed any settings";
-"도우미가 자동으로" = "Automatically by the assistant";
-"도우미에게 묻기" = "Ask the Assistant";
-"도우미에게 물을 내용" = "Question for the assistant";
+"도우미" = "Dopp";
+"도우미 닫기" = "Close Dopp";
+"도우미 설정" = "Dopp settings";
+"도우미가 바꾼 설정이 없어요" = "Dopp hasn't changed any settings";
+"도우미가 자동으로" = "Automatically by Dopp";
+"도우미에게 묻기" = "Ask Dopp";
+"도우미에게 물을 내용" = "Question for Dopp";
 "되는지 확인하는 중" = "Checking whether it works";
 "되돌리기" = "Undo";
 "매달" = "Monthly";
@@ -4691,9 +4625,9 @@
 "배터리 설정 열기" = "Open battery settings";
 "보낸 내용" = "What was sent";
 "보낼 기록" = "Logs to send";
-"보낼 내용" = "What will be sent";
-"보낼 내용 보기" = "Show what will be sent";
-"보낼 내용을 모으는 중" = "Gathering what will be sent";
+"보낼 내용" = "Included with this question";
+"보낼 내용 보기" = "Review attachments";
+"보낼 내용을 모으는 중" = "Checking attachments";
 "비용" = "Cost";
 "빼기" = "Remove";
 "사용 내역" = "Usage";
@@ -4720,7 +4654,7 @@
 "원인 찾음" = "Cause found";
 "원인 후보" = "Possible causes";
 "월 한도, 달러" = "Monthly limit, dollars";
-"이 오류를 담아 도우미에게 물어요" = "Ask the assistant about this error";
+"이 오류를 담아 도우미에게 물어요" = "Ask Dopp about this error";
 "이 질문에 {0} 쓰고 한 번 최대 금액({1})에 닿아 멈췄어요" = "Stopped after spending {0} on this question, at the per-question limit ({1})";
 "이번 달" = "This month";
 "이번 달 한도 {0}을 다 썼어요" = "You've used this month's {0} limit";
@@ -4757,7 +4691,7 @@
 "키 지우기" = "Delete Key";
 "키, 가려져 있음" = "Key, hidden";
 "키를 확인하는 중" = "Checking the key";
-"페어링, 키, 보안 설정은 도우미가 바꾸지 않아요." = "The assistant never changes pairing, keys or security settings.";
+"페어링, 키, 보안 설정은 도우미가 바꾸지 않아요." = "Dopp never changes pairing, keys or security settings.";
 "페어링, 키, 보안 설정은 들어 있지 않아요." = "Pairing, keys and security settings are not on the list.";
 "폰에서 받을지 물었어요" = "Asked the phone to accept it";
 "폰에 보내지 못했어요. 폰 연결을 확인해 주세요." = "Couldn't send it to the phone. Check the phone's connection.";
@@ -4890,7 +4824,7 @@
 "다시 확인을 요청했어요." = "Asked the phone to check again.";
 "다음 화면 연결이 조금 늦게 열릴 수 있어요" = "The next screen connection may take a little longer to open";
 "다음부터 이 네트워크에서도 영상 경로 설정을 따라요" = "From now on, this network also follows the Video Route setting";
-"도우미가 바꾼 것" = "Changes by the assistant";
+"도우미가 바꾼 것" = "Changes by Dopp";
 "되돌릴 것 없음" = "Nothing to undo";
 "되돌림" = "Undone";
 "디버깅 상태" = "Debugging status";
@@ -5090,7 +5024,7 @@
 "놓으면 질문에 붙여요" = "Drop to attach to the question";
 "지금은 사진이나 파일을 넣을 수 없어요" = "Photos and files cannot be added right now";
 "파일에 보낼 내용이 없어요." = "The file has nothing to send.";
-"이 파일 형식은 도우미에게 보낼 수 없어요." = "This file type cannot be sent to the helper.";
+"이 파일 형식은 도우미에게 보낼 수 없어요." = "This file type cannot be sent to Dopp.";
 "이미지 파일을 읽지 못했어요." = "The image could not be read.";
 "이미지 크기가 너무 커요." = "The image is too large.";
 "텍스트 파일이 너무 커요." = "The text file is too large.";
@@ -5114,9 +5048,7 @@
 "켜져 있어요. 폰이 다른 네트워크에 있어도 이 Mac에 연결할 수 있어요." = "On. The phone can reach this Mac even from another network.";
 "꺼 두었어요. 폰이 다른 네트워크에 있으면 이 Mac에 연결할 수 없어요." = "Off. The phone cannot reach this Mac from another network.";
 "실행 중이 아니에요. 켜면 다시 시작해요." = "Not running. Turn it on to start it again.";
-"이 Mac에 터널이 설치되어 있지 않아요. 터널 설정 안내를 따라 설치할 수 있어요." = "No tunnel is installed on this Mac. The tunnel setup guide walks you through installing one.";
 "터널 상태를 확인하지 못했어요." = "The tunnel's state could not be checked.";
-"폰이 밖에 있을 때 이 터널로 연결해요. 꺼도 USB, 같은 Wi-Fi, 폰 핫스팟 연결은 그대로예요." = "The phone connects through this tunnel when it is away. Turning it off keeps USB, same Wi-Fi and phone hotspot connections working.";
 "터널을 꺼 두었어요. 기기와 연결의 인터넷 연결에서 켜면 다시 실행돼요." = "The tunnel is turned off. Turn it on in Devices & Connection, Internet Connection, to run it again.";
 "폰 화면을 시작할 준비가 필요해요" = "The phone's screen needs to be prepared once";
 "폰이 화면 시작 설정을 거절했어요" = "The phone refused the screen's start settings";
@@ -5186,13 +5118,13 @@
 "설정 변경" = "Settings change";
 "명령" = "Command";
 "{0} 되돌리기" = "Undo {0}";
-"도우미는 바꿀 것을 제안만 하고, 적용은 내가 해요." = "The assistant only suggests changes; you apply them.";
-"전권을 켜면 도우미가 이 Mac에서 진단과 허용된 변경을 여러 단계로 이어서 할 수 있어요. 중단하거나 전권을 끄면 새 작업은 시작하지 않아요." = "With full authority, the assistant can diagnose and make allowed changes on this Mac over several steps. Stopping, or turning full authority off, starts no new work.";
+"도우미는 바꿀 것을 제안만 하고, 적용은 내가 해요." = "Dopp only suggests changes; you apply them.";
+"전권을 켜면 도우미가 이 Mac에서 진단과 허용된 변경을 여러 단계로 이어서 할 수 있어요. 중단하거나 전권을 끄면 새 작업은 시작하지 않아요." = "With full authority, Dopp can diagnose and make allowed changes on this Mac over several steps. Stopping, or turning full authority off, starts no new work.";
 "제안만과 자동 적용은 폰과 같이 바뀌어요. 전권과 셸은 이 Mac에만 적용돼요." = "Suggest only and Apply automatically change on the phone too. Full authority and the shell apply only to this Mac.";
 "권한 설정을 처음 상태로 돌렸어요" = "Authority settings were reset";
 "저장된 권한 설정을 읽지 못해 전권과 셸을 끄고 다시 묻지 않는 명령도 지웠어요. 필요하면 다시 켜 주세요." = "The saved authority settings could not be read, so full authority and the shell were turned off and commands allowed without asking were cleared. Turn them on again if you need them.";
 "셸로 명령 실행" = "Run commands in the shell";
-"셸을 켜면 도우미가 이 Mac에서 명령을 실행할 수 있어요. 실행 전 승인 방식에 따라 직접 묻거나 선택한 판정 모델이 판단해요." = "With the shell on, the assistant can run commands on this Mac. Before each run, depending on the approval setting, you are asked or the chosen judge model decides.";
+"셸을 켜면 도우미가 이 Mac에서 명령을 실행할 수 있어요. 실행 전 승인 방식에 따라 직접 묻거나 선택한 판정 모델이 판단해요." = "With the shell on, Dopp can run commands on this Mac. Before each run, depending on the approval setting, you are asked or the chosen judge model decides.";
 "전권을 고르면 켤 수 있어요." = "Available with full authority.";
 "매번 묻기는 명령마다 내가 실행을 결정해요. 판정 모델은 내가 고른 별도 모델이 허용, 직접 묻기, 거절 중 하나를 결정해요. 판정 요청이 실패하면 자동 실행하지 않고 나에게 물어요." = "With Ask every time, you decide each command. With Judge model, a separate model you choose allows it, asks you, or refuses it. If the judge request fails, nothing runs automatically and you are asked.";
 "판정 모델을 먼저 고르면 판정 모델 방식을 쓸 수 있어요." = "Choose a judge model first to use judge model approval.";
@@ -5225,7 +5157,7 @@
 "내가 허락함" = "Allowed by you";
 "다시 묻지 않기로 허락됨" = "Allowed without asking";
 "판정 모델이 허용함" = "Allowed by the judge model";
-"이 명령은 요청한 시간 안에 끝나지 않아 중단했어요. 나온 결과까지 도우미에게 전달하고 질문은 계속했어요." = "This command did not finish within its time limit and was stopped. Its output so far went to the assistant, and the question continued.";
+"이 명령은 요청한 시간 안에 끝나지 않아 중단했어요. 나온 결과까지 도우미에게 전달하고 질문은 계속했어요." = "This command did not finish within its time limit and was stopped. Its output so far went to Dopp, and the question continued.";
 "앱이 다시 시작되어 기다리던 명령은 실행하지 않았어요. 이 대화에서 다시 요청할 수 있어요." = "The app restarted, so the waiting command was not run. You can ask again in this conversation.";
 "권한 설정이 바뀌어 기다리던 작업을 멈췄어요." = "The authority settings changed, so the waiting work stopped.";
 "로그아웃해서 기다리던 작업을 멈췄어요." = "You signed out, so the waiting work stopped.";
@@ -5269,8 +5201,8 @@
 "이 명령을 실행할까요?" = "Run this command?";
 "명령: {0}" = "Command: {0}";
 "실제로 실행할 형태" = "As it will actually run";
-"도우미가 말한 목적" = "Purpose the assistant gave";
-"도우미의 예상" = "What the assistant expects";
+"도우미가 말한 목적" = "Purpose Dopp gave";
+"도우미의 예상" = "What Dopp expects";
 "연결 대상" = "Connects to";
 "시간 상한" = "Time limit";
 "최대 {0}초" = "Up to {0} s";
@@ -5283,12 +5215,12 @@
 "여기까지 작업한 뒤 잠시 멈췄어요" = "Paused after this much work";
 "한 일과 사용량을 확인하고 같은 질문을 계속할 수 있어요." = "Check what was done and the usage, then continue the same question.";
 "계속하기" = "Continue";
-"줄을 누르면 도우미와 명령 판정으로 나눠 입력, 캐시, 출력 토큰을 보여 줘요." = "Click a row to see input, cached and output tokens for the assistant and for command judging.";
+"줄을 누르면 도우미와 명령 판정으로 나눠 입력, 캐시, 출력 토큰을 보여 줘요." = "Click a row to see input, cached and output tokens for Dopp and for command judging.";
 "{0}: 요청 {1}번" = "{0}: {1} requests";
 "{0}: 요청 {1}번, {2}" = "{0}: {1} requests, {2}";
 "전권" = "Full authority";
 "ChatGPT 로그인" = "ChatGPT sign-in";
-"도우미가 바꿀 때" = "When the assistant changes settings";
+"도우미가 바꿀 때" = "When Dopp changes settings";
 "월 한도" = "Monthly limit";
 "업데이트 받기는 켜져 있지만 폰이 인터넷 경로로는 파일을 받지 않았어요. 같은 Wi-Fi나 USB로 이어진 뒤 다시 시도해 주세요." = "Updates are on, but the phone did not take the file over the internet route. Try again once it connects over the same Wi-Fi or USB.";
 "폰의 접근성이 꺼져 있어 화면을 가리지 못했어요. 폰의 ‘화면 보호’ 설정에서 접근성을 켜 주세요. ‘제한된 설정’ 창이 뜨면 폰 앱 정보의 ⋮ 메뉴에서 ‘제한된 설정 허용’을 먼저 눌러요." = "The phone's accessibility is off, so the screen was not covered. Turn on accessibility in the phone's ‘Screen protection’ settings. If a ‘Restricted setting’ window appears, first tap ‘Allow restricted settings’ in the ⋮ menu of the phone's app info.";
@@ -5376,3 +5308,755 @@
 "변경점" = "What's new";
 "변경점 보기" = "See what's new";
 "앞으로는 묻지 않고 자동으로 업데이트" = "Update automatically from now on without asking";
+"설정 안내에서 토큰을 넣으면 켤 수 있어요." = "Add a token in the setup guide to turn it on.";
+"설정 안내" = "Setup Guide";
+"Tailscale" = "Tailscale";
+"켜져 있어요. 폰의 Tailscale이 켜져 있으면 연결돼요." = "On. The phone connects while its Tailscale is on.";
+"꺼 두었어요." = "Off.";
+"이 Mac에 Tailscale이 없어요." = "Tailscale is not installed on this Mac.";
+"Tailscale에 로그인해 주세요." = "Sign in to Tailscale.";
+"Mac과 휴대폰은 같은 Tailscale 계정이어야 해요." = "The Mac and the phone must use the same Tailscale account.";
+"폰에 보낼 주소" = "Address for the Phone";
+"폰에 주소 보내기" = "Send Address to Phone";
+"폰을 USB로 연결하거나 같은 Wi-Fi에 두면 보낼 수 있어요." = "Connect the phone by USB or the same Wi-Fi to send.";
+"다시 설치" = "Reinstall";
+"인터넷 연결 지우기" = "Remove Internet Connection";
+"이 Mac의 릴레이와 터널 서비스를 지워요. 폰 등록과 터널 토큰은 남아요." = "Removes this Mac's relay and tunnel services. Phone registrations and the tunnel token are kept.";
+"폰이 밖에 있을 때 쓰는 연결이에요. 꺼도 USB, 같은 Wi-Fi, 폰 핫스팟 연결은 그대로예요." = "Used when the phone is away. USB, same Wi-Fi and phone hotspot connections stay as they are.";
+"인터넷 연결의 안내에서 주소가 채워져요. 직접 쓸 서버가 있을 때만 바꿔 주세요." = "The guides in Internet Connection fill this in. Change it only for your own server.";
+"도메인 준비" = "Prepare a Domain";
+"Cloudflare에 추가한 도메인이 필요해요. 도메인이 없으면 Tailscale 안내를 쓰세요." = "You need a domain added to Cloudflare. Without one, use the Tailscale guide.";
+"도메인 추가 열기" = "Open Add Domain";
+"Networking → Tunnels에서 Create Tunnel을 누르세요." = "In Networking → Tunnels, select Create Tunnel.";
+"터널 이름(예: doppel)을 저장하고 macOS 설치 명령을 복사하세요. 명령은 실행하지 않아요." = "Save a tunnel name, for example doppel, and copy the macOS install command. Do not run it.";
+"붙여 넣으면 이 Mac에 저장하고 터널을 시작해요." = "Paste it to save it on this Mac and start the tunnel.";
+"터널 서비스를 설치하지 못했어요." = "Could not install the tunnel service.";
+"터널의 Routes에서 Add route → Published application을 고르세요. Hostname에 서브도메인과 도메인을 정하고 Service URL에 아래 주소를 넣은 뒤, 정한 호스트 이름을 여기에 입력하세요." = "In the tunnel's Routes, choose Add route → Published application. Set a subdomain and domain under Hostname, put the address below in Service URL, then enter the hostname here.";
+"휴대폰에 주소 보내기" = "Send the Address to the Phone";
+"기기 추가에서 휴대폰을 등록하면 이 주소도 함께 전달돼요." = "Adding a phone in Add Device also delivers this address.";
+"휴대폰을 USB로 연결하거나 같은 Wi-Fi에 두세요." = "Connect the phone by USB or put it on the same Wi-Fi.";
+"설정이 끝났어요. 휴대폰이 밖에서도 이 Mac에 연결해요." = "Setup is complete. The phone connects to this Mac from outside.";
+"Tailscale 설정" = "Tailscale Setup";
+"도메인 없이 밖에서 연결해요. Mac과 휴대폰에 Tailscale이 필요해요." = "Connect from outside without a domain. Tailscale is needed on the Mac and the phone.";
+"Mac과 휴대폰은 같은 Tailscale 계정이어야 해요. 휴대폰은 한 번에 한 계정에만 연결되니, 휴대폰에서 이미 쓰는 계정이 있다면 Mac도 그 계정으로 로그인하세요." = "The Mac and the phone must use the same Tailscale account. The phone connects to one account at a time, so if it already uses one, sign in to that account on the Mac.";
+"회사나 학교 Wi-Fi처럼 Tailscale이 막힌 곳에서는 Cloudflare 터널이 더 잘 연결돼요." = "Where Tailscale is blocked, such as some work or school Wi-Fi, a Cloudflare Tunnel connects more reliably.";
+"Mac에 Tailscale 설치" = "Install Tailscale on the Mac";
+"Tailscale을 설치하고 여세요." = "Install Tailscale and open it.";
+"Tailscale 받기" = "Get Tailscale";
+"Tailscale에 로그인" = "Sign In to Tailscale";
+"Mac의 Tailscale에서 로그인하세요." = "Sign in from Tailscale on the Mac.";
+"휴대폰과 같은 계정으로 로그인하세요." = "Use the same account as the phone.";
+"HTTPS 인증서 켜기" = "Turn On HTTPS Certificates";
+"Tailscale 관리 화면의 DNS에서 MagicDNS와 HTTPS Certificates를 켜세요." = "In the Tailscale admin console, under DNS, turn on MagicDNS and HTTPS Certificates.";
+"DNS 설정 열기" = "Open DNS Settings";
+"이 Mac 주소 켜기" = "Turn On This Mac's Address";
+"릴레이 서비스를 설치하고 Tailscale 주소에 연결해요." = "Installs the relay service and connects it to the Tailscale address.";
+"주소" = "Address";
+"휴대폰에 Tailscale 설치" = "Install Tailscale on the Phone";
+"휴대폰에 Tailscale을 설치하고 Mac과 같은 계정으로 로그인하세요. 휴대폰의 Tailscale이 켜져 있을 때만 연결돼요." = "Install Tailscale on the phone and sign in with the same account as the Mac. It connects only while the phone's Tailscale is on.";
+"Tailscale 설정이 끝났어요. 휴대폰의 Tailscale이 켜져 있으면 밖에서도 연결돼요." = "Tailscale setup is complete. The phone connects from outside while its Tailscale is on.";
+"인증번호 알림 받기" = "Receive Verification Codes";
+"허용했어요." = "Allowed.";
+"Android가 인증번호 알림을 가려서 보내고 있어요." = "Android is hiding verification-code notifications from Doppel.";
+"폰을 USB로 연결하거나 같은 Wi-Fi에 두면 허용할 수 있어요." = "Connect the phone by USB or the same Wi-Fi to allow it.";
+"{0}개 지움" = "Cleared {0}";
+"{0}개 변경됨" = "{0} updated";
+"{0}개 실패" = "{0} failed";
+"{0}개 삭제 불가" = "{0} cannot be cleared";
+"표시된 알림 중 {0}개를 폰에서도 지워요. 내용이 바뀌었거나 일괄 삭제할 수 없는 알림은 남아요." = "Also clear {0} displayed notifications on the phone. Updated notifications and those excluded from bulk dismissal will stay.";
+"폰에서 지울 수 없는 알림이에요" = "The phone doesn’t allow dismissing this notification.";
+"전체 {0}개" = "{0} total";
+"검색 결과 {0}개" = "{0} results";
+"앱별" = "By app";
+"수신 설정" = "Delivery settings";
+"폰에서 비공개로 표시한 알림 내용을 가려요. 앱별 설정은 유지돼요." = "Hide private notification content according to the phone’s settings. Per-app choices still apply.";
+"기기 설정" = "Device settings";
+"화면 가리기 실패" = "Couldn’t hide screen";
+"폰 잠금을 먼저 풀어 주세요." = "Unlock your phone first.";
+"목록, 검색, 미러링에서 문자 내용을 숨기고 대화 안의 인증번호를 가려요." = "Hide message previews in lists, searches and mirroring. Conceal verification codes in conversations.";
+"인증번호 보기" = "Show verification code";
+"기기 메뉴" = "Device menu";
+"{0} 연결" = "Connected via {0}";
+"설정 홈" = "Settings Home";
+"권한 및 제어" = "Permissions and Controls";
+"연결 상태, 기능 및 권한" = "Connection, features, and permissions";
+"폰에서 Mac 찾기, 미디어 제어 및 권한 요청" = "Find this Mac, control media, and manage permission requests";
+"저장한 폰과 연결 방식" = "Saved phones and connection methods";
+"기능별 상태" = "Feature status";
+"Mac 및 폰 권한" = "Mac and phone permissions";
+"폰에서 Mac 찾기" = "Find Mac from phone";
+"받은 권한 요청" = "Incoming permission requests";
+"제어 허용" = "Allow control";
+"{0}개 모두 설정됨" = "All {0} set up";
+"문자 수신" = "Incoming messages";
+"문자 발신" = "Outgoing messages";
+"최근 기록" = "Recents";
+"최근 기록이 없어요" = "No recent activity";
+"다시 전화하기" = "Call back";
+"다시 알림" = "Remind me";
+"통화 알림을 예약하지 못했어요. 알림 설정을 확인해 주세요." = "Could not schedule a callback reminder. Check notifications.";
+"{0}분 후" = "In {0} minutes";
+"문자 보기" = "View conversation";
+"기록 종류" = "Record type";
+"다시 알림을 예약했어요" = "Reminder scheduled";
+"{0} 보관" = "Keep {0}";
+"다시 전송 중" = "Retrying transfer";
+"잠금 화면 종류를 확인하지 못했어요. 폰 화면이 보이면 다시 시도해 주세요." = "Could not identify the lock screen. Try again once the display is on.";
+"폰 화면을 켠 뒤 다시 시도해 주세요." = "Turn on the phone screen and try again.";
+"이미 잠금이 풀려 있어요. 폰을 잠근 뒤 기록해 주세요." = "The phone is already unlocked. Lock the phone before recording.";
+"기록할 때와 같은 방향과 화면 크기로 돌려 주세요." = "Restore the orientation and screen size used for this recording.";
+"기록 형식과 재생 순서를 확인했어요. 폰에 입력하지 않았어요." = "The recording and event order passed the local check. No input was sent.";
+"이전 기록으로 되돌렸어요." = "Previous recording restored.";
+"이 화면의 잠금 해제 기록을 지웠어요." = "Recordings for this screen were deleted.";
+"기록 점검" = "Check recording";
+"이전 기록 복원" = "Restore previous";
+"폰에 입력하지 않고 저장된 순서만 확인해요." = "Check the sequence without sending any input.";
+"선택한 화면의 현재 기록과 이전 기록을 지울까요?" = "Delete both recordings for the selected screen?";
+"미리보기 닫기" = "Close preview";
+"미리보기 (스페이스바)" = "Preview (Space)";
+"현재" = "Current";
+"누르면 미리보기, 스페이스바로 닫기" = "Click to preview, press Space to close";
+"OpenAI 호환 API" = "OpenAI-compatible API";
+"인증 정보와 쿼리를 뺀 HTTPS 기본 주소를 입력해 주세요." = "Enter an HTTPS base URL without credentials or query parameters.";
+"API 키를 입력해 주세요." = "Enter an API key.";
+"API 키나 모델 사용 권한을 확인해 주세요." = "Check your API key and model access.";
+"요청 한도나 잔액을 확인해 주세요." = "Check your request limit or available credit.";
+"목록을 불러올 수 없어요. 모델 ID를 직접 입력할 수 있어요." = "Couldn’t load models. You can enter a model ID directly.";
+"모델 ID를 입력해 주세요." = "Enter a model ID.";
+"응답에 표시할 텍스트가 없어요." = "The response contained no displayable text.";
+"API 서버에 연결하지 못했어요." = "Couldn’t connect to the API server.";
+"API 요청을 처리하지 못했어요 (HTTP {0})" = "API request failed (HTTP {0})";
+"키체인에서 API 키를 확인하지 못했어요." = "Couldn’t access the API key in Keychain.";
+"AI 연결" = "AI connections";
+"API 추가" = "Add API";
+"연결된 서비스" = "Connected services";
+"ChatGPT 플랜 또는 API 키" = "ChatGPT plan or API key";
+"OpenAI 설정" = "OpenAI settings";
+"사용" = "Use";
+"API 대화" = "API chat";
+"대화 모델" = "Chat model";
+"전송 대상" = "Send to";
+"선택한 서비스에 직접 입력한 대화만 보냅니다. 요금과 한도는 해당 서비스에서 관리합니다." = "Only your typed conversation is sent to the selected service. Pricing and limits are managed by that service.";
+"API 편집" = "Edit API";
+"서비스" = "Service";
+"기본 주소" = "Base URL";
+"API 키 입력" = "Enter API key";
+"비워 두면 저장된 키 유지" = "Leave blank to keep the saved key";
+"서명 방식은 API 키와 시크릿을 콜론으로 이어 입력하세요." = "For signed projects, enter the API key and secret separated by a colon.";
+"모델 ID" = "Model ID";
+"목록" = "List";
+"목록 불러오기" = "Load models";
+"공개 모델 {0}개를 불러왔어요. 키는 확인하지 않았어요." = "Loaded {0} public models. The key hasn’t been verified.";
+"모델 {0}개를 불러왔어요." = "Loaded {0} models.";
+"키는 이 Mac의 키체인에 저장됩니다. 모델 ID를 직접 입력해도 됩니다." = "Keys are saved in this Mac’s Keychain. You can enter a model ID directly.";
+"연결 삭제" = "Delete connection";
+"이 연결과 저장한 키를 지울까요?" = "Delete this connection and its saved key?";
+"저장하고 사용" = "Save and use";
+"AI 연결과 모델, 한도, 변경 기록" = "AI connections, models, limits and changes";
+"Dopp API 관리" = "Manage Dopp APIs";
+"직접 입력한 대화만 보냅니다." = "Only the conversation you type is sent.";
+"질문 입력" = "Ask a question";
+"텍스트 대화" = "Text chat";
+"대화 열기" = "Open chat";
+"API 대화 열기" = "Open API chat";
+"API 관리" = "Manage APIs";
+"ChatGPT로 로그인" = "Sign in with ChatGPT";
+"ChatGPT에서 로그아웃할까요?" = "Sign out of ChatGPT?";
+"Claude 워크스페이스 ID를 입력하세요." = "Enter your Claude workspace ID.";
+"Google Cloud 프로젝트 ID를 입력하세요." = "Enter your Google Cloud project ID.";
+"Google Cloud에 연결한 Claude 워크스페이스를 사용합니다." = "Use your Claude workspace linked to Google Cloud.";
+"Google 데스크톱 앱용 OAuth 클라이언트 JSON 파일을 선택하세요." = "Choose the OAuth client JSON file for a Google desktop app.";
+"JSON 선택" = "Choose JSON";
+"OpenAI API 키를 삭제할까요?" = "Delete the OpenAI API key?";
+"끔" = "Off";
+"다른 연결 {0}개" = "Other connections ({0})";
+"다시 로그인" = "Sign in again";
+"대화 서비스" = "Chat service";
+"데스크톱 OAuth 클라이언트" = "Desktop OAuth client";
+"도구와 권한" = "Tools and permissions";
+"로그인" = "Sign in";
+"로그인을 완료하지 못했어요. 다시 시도하세요." = "Sign-in failed. Please try again.";
+"로그인이 만료됐어요. API 관리에서 다시 로그인하세요." = "Your login expired. Sign in again in Manage APIs.";
+"모델 검색" = "Search models";
+"모델 기본값" = "Model default";
+"모델 선택" = "Choose a model";
+"브라우저에서 OpenRouter 사용을 승인하세요." = "Authorize OpenRouter in your browser.";
+"브라우저에서 로그인을 완료해 주세요." = "Finish signing in with your browser.";
+"연결 추가" = "Add connection";
+"워크스페이스" = "Workspace";
+"이 Mac에서 로그아웃할까요?" = "Sign out on this Mac?";
+"저장된 로그인 정보를 지웁니다. 서비스 계정의 권한은 유지됩니다." = "This removes the login from this Mac. It keeps access permissions at the provider.";
+"중간" = "Medium";
+"키 변경" = "Change key";
+"파일 변경" = "Change file";
+"프로젝트 ID" = "Project ID";
+"로그인 필요" = "Sign-in required";
+"OpenAI 도구와 권한" = "OpenAI tools and permissions";
+"연결 선택" = "Choose a connection";
+"이 계정에서는 ChatGPT 플랜을 사용할 수 없어요." = "This account cannot use a ChatGPT plan.";
+"Google Cloud에서 클라이언트 만들기" = "Create a client in Google Cloud";
+"OpenAI가 웹 검색 요청을 받지 않아 질문을 마치지 못했어요. 도우미 설정의 ‘웹 검색’을 끄고 다시 물어봐 주세요." = "OpenAI declined the web search. Turn off web search in Dopp settings and try again.";
+"현재 클립보드" = "Current clipboard";
+"폰으로 전송됨" = "Sent to phone";
+"고정하지 않은 기록 지우기" = "Clear unpinned items";
+"기록 설정" = "History settings";
+"동기화" = "Sync";
+"연결된 기기" = "Connected devices";
+"Mac에서 통화 듣기" = "Listen to calls on Mac";
+"켜면 통화 중에 소리를 Mac으로 옮길 수 있습니다." = "When enabled, you can transfer the sound to your Mac during a call.";
+"저장한 항목 {0}개" = "Saved items ({0})";
+"관리" = "Manage";
+"맞춤" = "Fit";
+"축소" = "Zoom out";
+"확대" = "Zoom in";
+"공유 설정 열기" = "Open Sharing Settings";
+"자동 복사 설정" = "Automatic Copy Settings";
+"앨범" = "Albums";
+"{0} 열 너비" = "{0} column width";
+"폴더 이름" = "Folder name";
+"새 폴더" = "New folder";
+"만들기" = "Create";
+"폰의 다운로드 폴더로 보내기" = "Send to Downloads on the phone";
+"‘{0}’에 보내기" = "Send to “{0}”";
+"폴더 쓰기 권한을 확인하지 못했어요." = "Couldn’t check write access for this folder.";
+"이 폴더에 저장하려면 폰 앱을 업데이트해 주세요." = "Update the phone app to save in this folder.";
+"앨범에 저장하려면 파일 공유를 켜 주세요." = "Turn on file sharing to save in this album.";
+"공유 설정" = "Sharing Settings";
+"읽기 전용" = "Read-only";
+"이 폴더에 저장하려면 폰에서 쓰기 권한을 허용해 주세요." = "Allow write access on the phone to save in this folder.";
+"폴더 이름의 길이와 특수 문자를 확인해 주세요." = "Check the length and characters in the folder name.";
+"같은 이름의 항목이 있어요. 다른 이름을 입력해 주세요." = "An item with that name already exists. Choose another name.";
+"폰에서 쓰기 권한 허용" = "Allow write access on the phone";
+"설정 방법" = "How to Allow";
+"폰에서 선택" = "Choose on Phone";
+"폰에서 파일 공유 설정을 열고 이 폴더를 다시 선택해 주세요. 쓰기가 허용되면 이곳에 파일을 보내거나 새 폴더를 만들 수 있어요." = "Open file sharing settings on your phone and reselect this folder. With write access, you can send files here and create folders.";
+"다운로드 / {0}" = "Downloads / {0}";
+"스프레드시트" = "Spreadsheet";
+"프레젠테이션" = "Presentation";
+"쓰기 권한이 필요해요." = "Write access needed.";
+"저장 목록을 열 수 없어요" = "Couldn’t open saved items";
+"다운로드 후 미리볼 수 있어요." = "Download the file to preview it.";
+"원본을 열 수 없어요. 폰 연결과 파일 접근 권한을 확인하세요." = "Couldn’t open the original. Check the phone connection and file access.";
+"모아두기" = "Collect";
+"확인할 알림으로 표시" = "Flag for review";
+"핵심 내용 요약" = "Summarize highlights";
+"일정 초안 만들기" = "Draft an event";
+"미리 알림 초안 만들기" = "Draft a reminder";
+"도착 즉시" = "As it arrives";
+"매시 정각" = "On the hour";
+"매일" = "Daily";
+"저장한 규칙을 열지 못했어요. Mac 잠금을 해제한 뒤 다시 시도하세요." = "Couldn’t open saved rules. Unlock your Mac and try again.";
+"모아보기 저장 공간이 부족해요. 지난 항목을 비운 뒤 다시 저장하세요." = "Your inbox is full. Remove older items and try saving again.";
+"이 Mac에 저장하지 못했어요. 폰 알림은 그대로 두었습니다." = "Couldn’t save to this Mac. Notifications are still on your phone.";
+"요약을 받지 못했어요. 모아보기에서 알림을 확인하세요." = "Couldn’t get a summary. Check the notifications in your inbox.";
+"확인할 알림이 {0}개 있어요." = "{0} notifications to review";
+"알림을 모아 두었어요. 배너를 받으려면 Mac의 알림 설정을 확인하세요." = "Collected in your inbox. To see banners, check notification settings on your Mac.";
+"일정 추가" = "Add Event";
+"미리 알림 추가" = "Add Reminder";
+"기본 캘린더" = "Default calendar";
+"기본 미리 알림 목록" = "Default reminder list";
+"제목" = "Title";
+"기한" = "Due";
+"장소" = "Location";
+"시작할 때 알림" = "Alert at start";
+"기한에 알림" = "Alert when due";
+"이 날짜와 시간으로 추가" = "Use this date and time";
+"종료 시각은 시작 시각보다 늦어야 해요." = "Choose an end time after the start.";
+"참고한 내용" = "Source";
+"시스템 설정의 캘린더에서 일정 추가를 허용해 주세요." = "Allow adding events in System Settings under Calendars.";
+"시스템 설정에서 미리 알림 접근을 허용해 주세요." = "Allow access to Reminders in System Settings.";
+"캘린더 앱에서 기본 캘린더를 선택해 주세요." = "Select a default calendar in Calendar.";
+"미리 알림 앱에서 기본 목록을 선택해 주세요." = "Select a default list in Reminders.";
+"추가하지 못했어요. 날짜와 계정 설정을 확인해 주세요." = "Couldn’t add this item. Check the date and account settings.";
+"Dopp 알림" = "Dopp Notifications";
+"모아보기" = "Inbox";
+"알림 규칙" = "Notification Rules";
+"모아둔 알림 검색" = "Search inbox";
+"알림 규칙을 삭제할까요?" = "Delete this notification rule?";
+"이미 모아둔 알림은 보관 기간까지 남습니다." = "Collected notifications will stay until their retention period ends.";
+"아직 알림 규칙이 없어요" = "No notification rules yet";
+"예를 들어 메일에 ‘일정 변경’이 있으면 바로 알려주도록 설정할 수 있어요." = "For example, get an alert when an email mentions a schedule change.";
+"Mac에서 Doppel이 실행 중일 때 새로 받은 알림에 적용합니다." = "Rules apply to new notifications while Doppel is running on your Mac.";
+"Mac에 보관할 기간" = "Keep on Mac";
+"모아둔 알림" = "Collected notifications";
+"모아보기 비우기" = "Empty Inbox";
+"이 Mac에서 모아둔 알림을 모두 지울까요?" = "Clear all collected notifications from this Mac?";
+"폰에 있는 알림과 규칙은 그대로 둡니다." = "Notifications on your phone and your rules will stay as they are.";
+"규칙" = "Rule";
+"모든 규칙" = "All rules";
+"모아둔 알림이 없어요" = "No collected notifications";
+"어떤 알림을 모을지 규칙을 정해 주세요." = "Choose which notifications to collect.";
+"폰 연결과 알림 권한을 확인해 주세요." = "Check the phone connection and notification permissions.";
+"알림을 선택해 주세요" = "Select a notification";
+"Dopp 요약" = "Dopp summary";
+"처리 예정" = "Scheduled";
+"폰에서 지운 알림" = "Cleared from phone";
+"캘린더에 추가됨" = "Added to Calendar";
+"미리 알림에 추가됨" = "Added to Reminders";
+"원문 열기" = "Open Original";
+"알림 규칙 추가" = "Add Notification Rule";
+"알림 규칙 편집" = "Edit Notification Rule";
+"알림 조건" = "Conditions";
+"회의 일정 변경" = "Meeting changes";
+"포함할 단어" = "Include words";
+"하나라도 포함하면 선택" = "Match any word";
+"제외할 단어" = "Exclude words";
+"쉼표로 구분" = "Separate with commas";
+"받는 시간" = "When received";
+"요일" = "Days";
+"하루 종일" = "All day";
+"다음 날 종료" = "End next day";
+"처리 방법" = "Processing";
+"동작" = "Action";
+"모아보기에서 초안을 확인한 뒤 추가할 수 있어요." = "Review and add the draft from your inbox.";
+"처리 시각" = "When to run";
+"하루 한 번" = "Once a day";
+"같은 규칙의 알림 간격" = "Repeat alerts";
+"매번 알림" = "Always notify";
+"모아둔 뒤 폰에서도 지우기" = "Clear from phone after saving";
+"지울 알림의 앱이나 포함할 단어를 지정해 주세요." = "Choose an app or add a keyword to match.";
+"규칙 시험" = "Test rule";
+"예시 알림" = "Sample";
+"조건을 시험할 문장" = "Enter an example";
+"받은 시각" = "Received";
+"조건에 맞아요." = "Matches this rule.";
+"선택한 조건에서 제외됩니다." = "Excluded by this rule.";
+"규칙 시험은 알림을 지우거나 외부로 보내지 않습니다." = "Tests never clear or send notifications.";
+"이 조건으로 규칙을 저장할까요?" = "Save this rule?";
+"규칙 저장" = "Save Rule";
+"새로 온 알림을 Mac에 보관하면 폰에서도 지웁니다. 지운 알림은 복원할 수 없어요." = "After new notifications are saved on this Mac, they’re removed from your phone. This can’t be undone.";
+"요약에 사용할 API 연결을 선택해 주세요." = "Select an API connection for summaries.";
+"앱 이름, 받은 시각, 제목과 본문 일부를 {0}에 보냅니다. 사용료가 발생할 수 있어요." = "Sends the app name, time, title and an excerpt to {0}. Usage charges may apply.";
+"요약 서비스" = "Summary service";
+"요약 방식" = "Summary format";
+"바뀐 시간과 할 일만 두 줄로" = "Two lines with the new time and next step";
+"모아보기와 알림 규칙" = "Inbox and notification rules";
+"인증번호 등 폰에서 민감한 정보로 표시한 알림 내용을 숨깁니다." = "Hide content marked sensitive by your phone, including verification codes.";
+"규칙 관리" = "Manage Rules";
+"개인정보 처리 안내" = "How your data is handled";
+"미리 알림" = "Reminders";
+"요약" = "Summary";
+"일정 초안" = "Event draft";
+"미리 알림 초안" = "Reminder draft";
+"검토" = "Review";
+"답변을 받지 못했어요. Mac에서 연결과 사용 한도를 확인하세요." = "No reply received. Check the connection and spending limit on your Mac.";
+"적용됨" = "Applied";
+"실행 취소됨" = "Undone";
+"적용 안 됨" = "Not applied";
+"적용 중" = "Applying";
+"이 연결의 월 한도에 도달했어요. API 관리에서 한도를 변경하세요." = "This connection reached its monthly limit. Adjust it in API Manager.";
+"모델 목록을 불러오지 못했어요. 연결과 모델 사용 권한을 확인하세요." = "Couldn’t load the models. Check your connection and model permissions.";
+"API 관리에서 모델을 선택하세요." = "Select a model in API Manager.";
+"무엇을 도와드릴까요?" = "How can I help?";
+"연결 문제" = "Connection";
+"폰 연결이 자꾸 끊겨요." = "My phone keeps disconnecting.";
+"알림 정리" = "Organize notifications";
+"복사했어요." = "Copied.";
+"복사하지 못했어요." = "Couldn’t copy.";
+"이전 대화를 요약하는 중" = "Summarizing earlier messages";
+"답변을 기다리는 중" = "Waiting for a reply";
+"화면 이름" = "Screen name";
+"폰 연결 상태" = "Phone connection";
+"사용 안내" = "User guide";
+"진단 요약" = "Diagnostic summary";
+"대화만" = "Chat only";
+"대화 맥락" = "Context";
+"이전 대화 요약" = "Earlier conversation";
+"Dopp에 질문하기" = "Ask Dopp";
+"대화 이어가기" = "Continue conversation";
+"작업 추가" = "Add action";
+"사용량과 한도" = "Usage and limit";
+"자동 압축" = "Auto-compact";
+"이전 문답은 요약하고 최근 문답은 원문으로 보냅니다. 대화창의 원문은 유지됩니다." = "Earlier exchanges are summarized and recent ones sent in full. All original messages stay in the chat.";
+"현재 모델로 요약" = "Use current model";
+"앞선 문답 {0}개 요약" = "Summary of {0} earlier exchanges";
+"원문으로 보낼 문답 {0}개" = "{0} exchanges in full";
+"지금 압축" = "Compact Now";
+"이번 질문에 포함" = "Included with this question";
+"Doppel 사용 안내" = "Doppel user guide";
+"진단 기록을 불러오지 못했어요." = "Couldn’t load diagnostics.";
+"화면 이미지와 알림 원문은 보내지 않아요." = "Screen images and notification text aren’t included.";
+"최근 오류 없음" = "No recent errors";
+"키 붙여넣기" = "Paste key";
+"모델 목록 업데이트" = "Update model list";
+"일치하는 모델이 없어요" = "No matching models";
+"추론 강도" = "Reasoning effort";
+"브라우저에서 로그인하고 연결을 승인해 주세요." = "Sign in and approve the connection in your browser.";
+"새 키 붙여넣기" = "Paste a new key";
+"시크릿" = "Secret";
+"서명 방식에만 필요" = "Only for signature-based projects";
+"저장한 로그인 정보가 없어요. API 키로 새 연결을 추가해 주세요." = "No saved login. Add a new connection with an API key.";
+"연결 전환" = "Switch connection";
+"목록 불러오는 중" = "Loading models";
+"폰에서 이 대화 이어가기" = "Continue this chat on your phone";
+"연결한 폰에서 이 대화를 열까요?" = "Open this conversation on the paired phone?";
+"대화 공유" = "Share conversation";
+"폰에서 질문과 답변이 보입니다. 폰에서 보낸 질문에도 Mac의 Dopp 권한({0})이 적용됩니다. 새 대화를 열면 공유가 끝납니다." = "Your phone will show questions and answers. Questions from your phone use Dopp permissions on this Mac ({0}). A new chat ends sharing.";
+"폰에 대화 요약과 최근 문답을 표시합니다. 새 대화를 열거나 API 연결을 바꾸면 공유가 끝납니다." = "The phone will show a summary and recent messages. A new chat or change of connection ends sharing.";
+"{0} 사용량" = "{0} usage";
+"계산 가능한 금액" = "Known charges";
+"이번 달 예상 요금" = "Estimated this month";
+"이번 달 요금" = "This month";
+"단가 미확인" = "Price unavailable";
+"이 연결의 월 한도 (USD)" = "Monthly limit (USD)";
+"한도 없음" = "No limit";
+"0보다 큰 금액을 입력하거나 비워 두세요." = "Enter a positive amount or leave blank.";
+"OpenRouter 키 잔여 한도" = "OpenRouter key limit remaining";
+"확인된 비용이 한도에 도달하면 다음 요청부터 멈춥니다. 이미 보낸 요청으로 한도를 넘을 수 있어요." = "Dopp stops new requests once known costs reach the limit. Pending requests can take you over.";
+"입력 토큰" = "Input tokens";
+"캐시에서 읽은 토큰" = "Cache reads";
+"정보 없음" = "Unavailable";
+"캐시에 쓴 토큰" = "Cache writes";
+"출력 토큰" = "Output tokens";
+"단가를 확인할 수 없는 요청 {0}건은 한도 계산에서 빠졌어요." = "{0} requests without pricing are excluded from the limit.";
+"이 Mac의 Dopp에서 사용한 양입니다. 실제 청구 금액은 서비스에서 확인해 주세요." = "Usage by Dopp on this Mac. Check your provider for final charges.";
+"현재 언어는 이 Mac에서 지원되지 않아요." = "This language isn’t supported on this Mac.";
+"Apple Intelligence가 꺼져 있어요." = "Apple Intelligence is off.";
+"Apple Intelligence 모델 준비 중입니다." = "The Apple Intelligence model is getting ready.";
+"이 Mac에서는 Apple Intelligence를 사용할 수 없어요." = "Apple Intelligence isn’t available on this Mac.";
+"기기 내 요약은 macOS 26 이상에서 지원합니다." = "On-device summarization requires macOS 26 or later.";
+"Mac에서 요약" = "Summarize on Mac";
+"원문 발췌" = "Extract text";
+"Apple Intelligence가 이 Mac에서 처리합니다. 요약용 API 호출은 없습니다." = "Apple Intelligence processes the summary on this Mac without an external API call.";
+"모델을 쓰지 않고 이전 문답에서 일부 문장만 남깁니다." = "Keep excerpts from earlier messages without using a model.";
+"압축할 때마다 {0} API를 한 번 더 호출합니다. 사용료가 발생할 수 있어요." = "Each summary makes an additional call to the {0} API. Usage fees may apply.";
+"다음 질문에는 압축한 내용도 함께 전송되며 대화 요금이 적용됩니다." = "Your next message includes this context. Normal chat rates apply.";
+"요약에 실패해 원문 일부를 발췌했습니다." = "Summarization failed. Excerpts were kept instead.";
+"API로 압축" = "Use API to compact";
+"Apple Intelligence가 이 Mac에서 처리합니다. 알림을 외부 API로 보내지 않아요." = "Apple Intelligence processes this on your Mac. Notifications aren’t sent to an external API.";
+"Mac에서 Tailscale이 꺼져 있어요. Tailscale을 열어 연결해 주세요." = "Tailscale is off on this Mac. Open Tailscale to connect.";
+"이 Mac을 Tailscale에 연결하려면 관리자 승인이 필요해요." = "A Tailscale administrator needs to approve this Mac.";
+"Mac에서 Tailscale을 연결하고 있어요." = "Tailscale is connecting on this Mac.";
+"다른 Mac 사용자가 Tailscale에 연결되어 있어요." = "Another user on this Mac is connected to Tailscale.";
+"Tailscale 상태를 확인하지 못했어요. 앱에서 연결을 확인해 주세요." = "Couldn’t check Tailscale. Check the connection in the app.";
+"Tailscale은 연결됐어요. 관리 화면에서 HTTPS 인증서를 켜 주세요." = "Tailscale is connected. Turn on HTTPS certificates in the admin console.";
+"Tailscale은 연결됐고 이 Mac의 공유 주소는 꺼져 있어요." = "Tailscale is connected. The shared address on this Mac is off.";
+"이 Mac의 공유 주소가 켜져 있어요. 폰에서도 Tailscale을 연결해 주세요." = "The shared address on this Mac is on. Connect to Tailscale on your phone, too.";
+"Mac에서 Tailscale 연결" = "Connect Tailscale on this Mac";
+"폰과 같은 계정으로 로그인하세요." = "Sign in with the same account as your phone.";
+"Cloudflare 터널이 꺼져 있어요. 다른 연결 방식은 그대로 쓸 수 있어요." = "Cloudflare Tunnel is off. You can still use other connection methods.";
+"USB 연결 복구" = "USB reconnection";
+"Mac이 USB로 연결한 폰을 다시 확인하지 못했습니다." = "The Mac couldn’t verify the phone over USB again.";
+"폰 잠금을 풀고 USB 연결 요청이 떠 있는지 확인하세요." = "Unlock your phone and check for a USB prompt.";
+"데이터 전송용 케이블을 Mac에 직접 연결한 뒤 다시 연결하세요." = "Connect a data cable directly to the Mac and reconnect.";
+"Mac과 폰이 연결을 유지하지 못했습니다." = "The Mac and phone lost their connection.";
+"폰에서 Doppel을 열고 연결하려는 Mac을 확인하세요." = "Open Doppel on your phone and check the selected Mac.";
+"같은 Wi-Fi나 USB로 연결해 보세요. 외부에서만 끊기면 인터넷 연결 설정을 확인하세요." = "Try the same Wi-Fi or USB. Check internet connection settings if only remote connections fail.";
+"같은 네트워크에서 연결" = "Local network";
+"두 기기 사이의 직접 연결에서 데이터를 주고받지 못했습니다." = "The direct connection between devices couldn’t transfer data.";
+"Mac과 폰의 Wi-Fi 이름이 같은지 확인하세요. 게스트 네트워크는 기기 간 연결을 막을 수 있습니다." = "Check that the Wi-Fi names match. Guest networks can isolate devices.";
+"USB로 다시 연결해 보세요. USB에서 잘 되면 Wi-Fi의 기기 간 통신 설정을 확인하세요." = "Try USB. If it works, check whether this Wi-Fi allows devices to communicate.";
+"폰과의 직접 연결 종료" = "Direct connection closed";
+"상대가 연결을 닫았거나 폰에서 연결 처리를 종료했습니다. 다시 연결하는 중에도 기록됩니다." = "The peer closed the connection or the phone stopped handling it. This also happens during reconnection.";
+"지금 연결되어 있고 작업이 끝났다면 조치할 필요가 없습니다." = "If you’re connected now and the task finished, no action is needed.";
+"작업 중에 반복해서 끊기면 폰에서 Doppel을 열고 같은 Wi-Fi나 USB로 다시 연결하세요." = "If transfers keep stopping, open Doppel on the phone and reconnect over the same Wi-Fi or USB.";
+"폰과 Mac이 서로 다른 네트워크에 있을 때 쓰는 연결 경로입니다." = "This route connects devices on different networks.";
+"기기와 연결에서 사용 중인 인터넷 연결 방식을 확인하세요. 두 방식을 모두 켤 필요는 없습니다." = "In Devices and Connection, check your chosen route. You don’t need both routes enabled.";
+"Tailscale은 양쪽에서 연결하고 Mac의 공유 주소를 확인하세요. Cloudflare를 쓰면 터널 상태를 확인하세요." = "For Tailscale, connect both devices and check the shared Mac address. For Cloudflare, check tunnel status.";
+"기기 상태 갱신" = "Refreshing device status";
+"요청에 사용한 기기 정보가 오래되어 최신 상태를 확인하지 못했습니다." = "The request used an outdated device state.";
+"현재 선택한 폰과 연결 상태를 확인하고 목록을 새로고침하세요." = "Check your selected phone and connection, then refresh the list.";
+"보내기나 전화였다면 폰의 처리 결과를 먼저 확인하세요. 완료되지 않은 작업만 다시 시도하세요." = "For a message or call, check the result on the phone first. Only retry unfinished actions.";
+"요청 기한 만료" = "Request expired";
+"작업을 처리하기 전에 요청의 유효 시간이 지났습니다." = "The request expired before it could be processed.";
+"보내던 항목이 폰에 도착했는지 먼저 확인하세요." = "First check whether the item reached your phone.";
+"양쪽의 날짜와 시간이 맞는지 확인한 뒤 끝나지 않은 작업만 다시 시도하세요." = "Check both devices’ date and time, then retry only unfinished tasks.";
+"Mac 명령 시간 초과" = "Mac command timeout";
+"Mac에서 실행한 명령이 제한 시간 안에 끝나지 않았습니다." = "A command on the Mac took longer than allowed.";
+"폰의 잠금 화면이나 연결 허용 창에서 응답을 기다리고 있는지 확인하세요." = "Check for a locked phone or a pending connection prompt.";
+"연결된 폰과 경로를 확인하세요. 작업 결과를 확인한 뒤 필요한 경우에만 다시 시도하세요." = "Verify the phone and route. Check the result before retrying.";
+"응답 시간 초과" = "Response timeout";
+"요청한 작업의 응답이 제때 도착하지 않았습니다." = "The response didn’t arrive in time.";
+"폰에서 요청이 이미 처리됐는지 확인하세요." = "Check whether the phone already completed the request.";
+"연결이 안정되면 목록을 새로고침하고 누락된 작업만 다시 시도하세요." = "Refresh after the connection stabilizes and retry only missing tasks.";
+"다른 작업 처리 중" = "Busy";
+"앞선 요청을 처리하는 동안 새 작업이 대기하거나 거절됐습니다." = "A previous request was still being processed.";
+"전송이나 화면 연결이 진행 중인지 확인하세요." = "Check for an ongoing transfer or screen session.";
+"앞선 작업이 끝난 뒤 한 번만 다시 시도하세요." = "Once the task finishes, retry once.";
+"기기 인증" = "Device authentication";
+"두 기기의 연결 정보를 확인하지 못했습니다." = "The devices couldn’t verify connection details.";
+"서로 같은 연결을 선택했는지 Mac과 폰에서 확인하세요." = "Check that the Mac and phone have selected each other.";
+"두 앱의 버전과 자동 날짜 설정을 확인한 뒤 다시 연결하세요." = "Check both app versions and automatic date settings, then reconnect.";
+"날짜와 시간" = "Date and time";
+"두 기기의 시각이 맞지 않아 요청을 확인하지 못했습니다." = "A time difference prevented request verification.";
+"폰과 Mac의 날짜, 시간, 시간대를 비교하세요." = "Compare both devices’ date, time and time zone.";
+"시각을 맞춘 뒤 두 기기를 다시 연결하세요." = "Correct the time and reconnect both devices.";
+"폰 앱 버전과 업데이트" = "Phone app version and updates";
+"앱 버전이나 지원 기능이 달라 요청을 처리하지 못했습니다." = "App versions or supported features differ.";
+"일반에서 Mac과 폰의 앱 버전을 확인하세요." = "Check both app versions in General.";
+"업데이트가 필요하면 폰에서 설치 요청을 확인한 뒤 다시 연결하세요." = "If required, review the install prompt on the phone, then reconnect.";
+"데이터 형식" = "Data format";
+"받은 데이터의 일부를 읽거나 확인하지 못했습니다." = "Part of the received data couldn’t be read or verified.";
+"두 기기에서 같은 기능을 지원하는 버전인지 확인하세요." = "Check that both versions support the feature.";
+"새로고침한 뒤에도 반복되면 해당 작업의 시간과 진단 코드를 기록하세요." = "If it repeats after a refresh, note the time and diagnostic code.";
+"접근 권한" = "Access permission";
+"기능이 꺼져 있거나 필요한 권한이 없습니다." = "The feature is off or a required permission is missing.";
+"설정 홈에서 해당 기능의 Mac 상태와 폰 권한을 확인하세요." = "In Settings Home, check the Mac setting and phone permission for this feature.";
+"필요한 권한만 해당 기기에서 허용한 뒤 상태를 다시 확인하세요." = "Allow the needed permission on that device and check again.";
+"폰 앱 응답" = "Phone app response";
+"폰에서 작업을 완료하지 못했습니다. 이 기록만으로 원인은 알 수 없습니다." = "The phone couldn’t complete the request. This record doesn’t identify the cause.";
+"폰에서 Doppel을 열고 대기 중인 확인 창을 살펴보세요." = "Open Doppel on the phone and look for a prompt.";
+"같은 작업이 계속 멈추면 기술 정보에서 코드와 연결 경로를 확인하세요." = "If it keeps stopping, check the code and connection route in Technical Details.";
+"화면을 열거나 영상 연결을 준비하는 과정에서 문제가 생겼습니다." = "There was a problem preparing the screen session.";
+"폰 잠금을 풀고 화면 공유 요청이 있는지 확인하세요." = "Unlock the phone and check for a screen sharing prompt.";
+"열려 있는 화면 세션을 확인한 뒤 폰 화면 열기를 다시 누르세요." = "Check for an existing session, then choose Open Phone Screen again.";
+"화면 영상 수신" = "Screen video";
+"폰의 화면 영상이 중단됐거나 영상을 전송하지 못했습니다." = "The video stream stopped or couldn’t be sent.";
+"폰 화면이 켜져 있는지, 화면 공유가 중단됐는지 확인하세요." = "Check that the display is on and screen sharing is still active.";
+"기존 화면 창을 닫고 다시 여세요. 특정 앱에서만 보이지 않는다면 그 앱의 화면 보호 설정을 확인하세요." = "Reopen the screen window. If only one app is affected, check its screen protection settings.";
+"화면 소리" = "Screen audio";
+"폰 화면의 소리 전송이 중단됐습니다." = "The screen’s audio stream stopped.";
+"먼저 폰에서 해당 앱의 소리가 재생되는지 확인하세요." = "Check whether that app plays audio on the phone.";
+"Mac의 출력 장치와 음소거 상태를 확인한 뒤 화면을 다시 여세요." = "Check the Mac output device and mute setting, then reopen the screen.";
+"폰 화면 조작" = "Screen controls";
+"화면을 조작하는 명령을 주고받지 못했습니다." = "The screen control channel stopped responding.";
+"폰 잠금을 풀고 화면 조작 권한과 확인 창을 살펴보세요." = "Unlock the phone and check control permissions and pending prompts.";
+"화면 창을 닫고 다시 연 뒤 한 번만 조작해 보세요." = "Reopen the screen window and try a single action.";
+"폰 화면을 가리거나 가린 상태를 확인하지 못했습니다." = "The phone display could not be covered or verified.";
+"폰이 잠겨 있거나 통화 중이면 잠금을 풀거나 통화가 끝난 뒤 다시 시도하세요." = "Unlock the phone or wait for the call to finish.";
+"폰에서 화면 제어 권한과 접근성 설정을 확인하세요. 확인 전에는 폰 화면이 보일 수 있습니다." = "Check screen controls and accessibility on the phone. The display may remain visible until verified.";
+"클립보드 적용" = "Clipboard update";
+"폰에 복사한 내용을 적용하거나 결과를 확인하지 못했습니다." = "The phone clipboard update could not be applied or verified.";
+"폰 잠금을 풀고 최신 항목이 이미 붙여넣어지는지 확인하세요." = "Unlock the phone and check whether you can paste the latest item.";
+"클립보드 설정에서 전송 방향과 폰 복사 감지 상태를 확인하세요." = "Check transfer direction and phone copy detection in Clipboard settings.";
+"문자와 연락처" = "Messages and contacts";
+"폰이 문자나 대화 목록, 연락처 일부를 읽지 못했습니다." = "The phone couldn’t read messages, conversations or contacts.";
+"폰에서 문자가 열리는지 확인하고 Doppel의 문자 권한을 살펴보세요." = "Open Messages on the phone and check Doppel’s SMS permission.";
+"연락처 이름만 보이지 않으면 연락처 권한을 확인한 뒤 목록을 새로고침하세요." = "If only names are missing, check Contacts permission and refresh.";
+"전화와 통화 상태" = "Phone calls";
+"통화 상태가 바뀌었거나 폰에서 요청을 처리하지 못했습니다." = "The call changed or the phone couldn’t handle the request.";
+"폰에서 현재 통화 상태를 확인하세요. 통화가 끝난 경우 다시 응답할 수 없습니다." = "Check the call on the phone. A finished call can’t be answered.";
+"전화 설정에서 폰 권한과 통화 오디오를 확인하세요." = "Check phone permission and call audio in Calls settings.";
+"통화 오디오" = "Call audio";
+"Mac과 폰 사이의 Bluetooth 오디오 연결을 확인해야 합니다." = "Check the Bluetooth audio connection between the Mac and phone.";
+"폰의 통화 오디오가 이어폰 등 다른 기기로 연결됐는지 확인하세요." = "Check whether another device is handling the call audio.";
+"전화 설정에서 선택한 출력과 Bluetooth 연결을 확인하세요." = "Check the selected output and Bluetooth connection in Calls.";
+"알림 수신과 정리" = "Notification delivery and cleanup";
+"알림을 가져오거나 선택한 작업을 완료하지 못했습니다." = "Notifications couldn’t be fetched or the action couldn’t be completed.";
+"폰에서 알림 접근 권한을 확인하고 해당 알림이 아직 남아 있는지 보세요." = "Check notification access and whether the alert is still on the phone.";
+"알림을 지워도 문자 대화는 읽음으로 바뀌지 않습니다. 문자에서 대화를 열어 확인하세요." = "Dismissing an alert doesn’t mark the thread as read. Open the conversation in Messages.";
+"폰 폴더 접근" = "Phone folder access";
+"폰에서 선택한 폴더가 없어졌거나 접근 권한이 바뀌었습니다." = "The selected folder is missing or its access permission changed.";
+"폰에서 폴더가 열리는지 확인하세요. 외장 저장소라면 연결 상태도 살펴보세요." = "Check that the folder opens on the phone and that any external drive is present.";
+"폰에서 해당 폴더를 다시 선택하세요. 파일을 보낼 때는 쓰기 권한이 필요합니다." = "Reselect that folder on the phone. Sending files requires write permission.";
+"사진과 파일 전송" = "Photo and file transfers";
+"원본이 바뀌었거나 전송 결과를 확인하지 못했습니다." = "The source changed or the transfer could not be verified.";
+"원본과 대상 폴더에 같은 이름의 파일이 있는지 확인하세요." = "Check the original and look for an existing file of that name at the destination.";
+"목록을 새로고침한 뒤 누락된 파일만 다시 보내세요." = "Refresh and resend only the missing files.";
+"기기에 파일이나 기록을 저장하지 못했습니다." = "The device couldn’t save the file or history.";
+"받는 기기의 여유 공간을 확인하세요." = "Check free space on the receiving device.";
+"저장할 폴더가 열리고 파일을 쓸 수 있는지 확인한 뒤 다시 시도하세요." = "Check that you can open and write to the destination, then retry.";
+"앱 실행" = "App availability";
+"앱 실행이나 백그라운드 동작이 중단됐습니다." = "The app or a background operation stopped.";
+"두 기기에서 Doppel이 실행 중인지 확인하세요." = "Check that Doppel is running on both devices.";
+"앱을 다시 연 뒤 연결 상태를 확인하세요." = "Reopen the app and check the connection.";
+"원인 미확인" = "Cause unknown";
+"이 코드만으로는 문제가 발생한 위치를 확인할 수 없습니다." = "This code alone doesn’t identify the source.";
+"현재 연결 상태와 문제가 생긴 화면을 확인하세요." = "Check the connection and the screen where the issue occurred.";
+"다시 발생하면 해당 작업의 시각과 코드를 함께 확인하세요." = "If it repeats, check the time and code together.";
+"최근 7일 기록입니다. 현재 상태와 다를 수 있어요." = "Records from the last seven days may differ from the current state.";
+"방금" = "Just now";
+"해결 방법" = "How to fix";
+"그 밖의 문제 {0}개" = "{0} other issues";
+"기술 정보" = "Technical details";
+"문제 해결 안내" = "Troubleshooting guide";
+"Dopp에 묻기" = "Ask Dopp";
+"최근 7일 진단" = "Diagnostics for the last 7 days";
+"이미 해결된 문제와 재시도 기록도 포함됩니다." = "Includes retries and issues that have already been resolved.";
+"오류 코드와 횟수, 연결 상태 기록을 저장합니다. 전화번호, 메시지 내용, 키는 제외합니다." = "Saves error codes, counts and connection events. Excludes phone numbers, message bodies and keys.";
+"진단 화면" = "Test screen";
+"움직이는 화면" = "Motion";
+"정지 화면" = "Still image";
+"폰 연결 후 사용 가능" = "Connect the phone to use this";
+"오류 코드" = "Error code";
+"증상 또는 오류 코드 검색" = "Search symptoms or codes";
+"문제별 안내" = "Troubleshooting by topic";
+"일치하는 안내가 없어요." = "No matching guidance";
+"확인 순서" = "What to check";
+"기록된 오류 코드" = "Recorded error codes";
+"관련 설정 열기" = "Open related settings";
+"최근 진단에서 먼저 확인할 문제와 해결 방법을 알려 주세요." = "Review the recent diagnostics and tell me what to check first and how to resolve it.";
+"‘{0}’ 문제를 어떻게 확인하나요?" = "How do I investigate “{0}”?";
+"검색한 코드 {0}" = "Code I looked up {0}";
+"기록된 코드 {0}" = "Recorded codes {0}";
+"최근 7일 누적" = "Last 7 days";
+"기록별 횟수" = "Event counts";
+"처리하지 못한 요청" = "Unsuccessful requests";
+"직접 요청" = "Manual requests";
+"자동 요청" = "Automatic requests";
+"요청별 진단" = "Request breakdown";
+"위 기록과 같은 요청이 포함될 수 있어 합산하지 않습니다." = "These counts can include the same requests as above. They are reported separately.";
+"요청별 진단을 읽지 못했습니다." = "Couldn’t read the request breakdown.";
+"앱을 연 뒤 기기 변경 횟수" = "Device changes since launch";
+"최근 1시간 측정값" = "Measurements from the last hour";
+"재시도" = "Retry";
+"집계" = "Count";
+"누락" = "Dropped";
+"허용한 폰과 로컬 네트워크 또는 종단 간 암호화된 인터넷으로 연결합니다. 연결 키는 Mac 키체인과 Android 보안 저장소에 보관합니다." = "This Mac connects to approved phones on the local network or over an end-to-end encrypted internet connection. Pairing keys are stored in the Mac Keychain and secure Android storage.";
+"Mac에 저장되는 항목" = "Stored on your Mac";
+"보관한 알림과 문자, 통화, 연락처, 사진과 파일 목록을 암호화해 저장합니다. 받은 문자 본문은 열어 본 대화만 저장합니다. 앱 아이콘, 사진 미리보기와 클립보드 기록도 Mac에 남습니다." = "Retained notifications, messages, calls, contacts and photo and file lists are encrypted on this Mac. Incoming message bodies are saved only for conversations you open. App icons, photo previews and clipboard history also remain on this Mac.";
+"규칙에 맞는 알림과 요약은 이 Mac에 암호화해 보관합니다. Dopp의 알림 규칙에서 보관 기간을 바꾸거나 모아보기를 비울 수 있습니다. 폰의 알림은 ‘모아둔 뒤 폰에서도 지우기’를 켠 규칙만 자동으로 지웁니다." = "Notifications matched by your rules and their summaries are encrypted on this Mac. Change the retention period or clear the collection in Dopp notification rules. A rule clears alerts on the phone only if you turn on “Clear on phone after saving”.";
+"보내기 전과 전송 중" = "Before and during transfer";
+"문자 초안과 미전송 문자는 암호화해 저장합니다. 알림 답장은 전송할 때까지 보관하며, 전송에 실패한 답장은 최대 7일간 남습니다. 파일을 전송할 때는 임시 사본을 만듭니다." = "Message drafts and unsent messages are encrypted. Notification replies are kept until sent. Failed replies are kept for up to seven days. File transfers use temporary copies.";
+"진단과 Dopp" = "Diagnostics and Dopp";
+"진단 기록에는 전화번호, 메시지 본문, 키를 넣지 않습니다. Dopp에 질문하면 대화와 선택한 첨부 항목이 연결한 서비스로 전송됩니다. 대화 공유를 켜면 연결한 폰에서도 이전 대화와 요약을 볼 수 있습니다." = "Diagnostic records exclude phone numbers, message bodies and keys. Dopp sends your conversation and chosen attachments to your selected service. If you share a chat, your connected phone can display previous messages and summaries.";
+"요약과 외부 전송" = "Summaries and external services";
+"Mac에서 요약하거나 원문을 발췌할 때는 외부 서비스를 호출하지 않습니다. 외부 요약을 선택하면 이전 대화나 규칙에 맞는 알림 일부를 해당 서비스에 보냅니다. 대화를 계속할 때는 요약도 함께 전송됩니다. 외부 서비스의 보관 정책과 요금이 적용됩니다." = "On-device summaries and excerpts do not use an external service. External summaries send earlier messages or portions of matching notifications to the selected service. If you continue chatting, your summary is included. The service’s retention rules and fees apply.";
+"기록 삭제" = "Deleting history";
+"저장 공간과 성능에서 캐시를 비울 수 있습니다. 클립보드 기록은 클립보드의 관리 메뉴에서, API 연결은 Dopp의 API 관리에서 삭제할 수 있습니다." = "Clear caches in Storage and Performance. Delete clipboard entries in the Clipboard management menu and delete API connections in Dopp’s API Manager.";
+"기기 데이터 캐시" = "Device data cache";
+"앱 시작" = "App startup";
+"로그인 항목" = "Login item";
+"등록 기기 불러오기" = "Loading saved devices";
+"이전 설정 가져오기" = "Importing earlier settings";
+"연결 버전 확인" = "Checking connection versions";
+"기기 목록 갱신" = "Updating the device list";
+"기기 기록 정리" = "Device history cleanup";
+"재전송" = "Retransmission";
+"응답 대기" = "Waiting for a response";
+"측정값 갱신" = "Refresh measurements";
+"폰 연동" = "Phone integration";
+"데이터 및 개인정보" = "Data and privacy";
+"바로가기" = "Quick links";
+"입력 중 캐시 적중률" = "Cached input share";
+"{0}개 중 {1}개" = "{1} of {0}";
+"적중률은 서비스가 캐시 사용량을 알려 준 요청의 입력 토큰으로 계산합니다. 캐시 쓰기에도 비용이 들 수 있습니다." = "The rate covers input tokens only for requests with cache reporting. Cache writes may cost extra.";
+"캐시 {0}" = "Cached {0}";
+"직전 답변에 사용한 입력 토큰 중 캐시에서 읽은 비율입니다." = "Share of input tokens read from cache for the last reply.";
+"자동 압축은 최근 문답을 최대 4개 남깁니다. 지금 압축하면 완료된 문답 전체를 압축합니다." = "Auto-compaction keeps up to four recent exchanges. Compacting now covers all completed exchanges.";
+"지금 압축하면 완료된 문답 전체를 압축합니다." = "Compacting now covers all completed exchanges.";
+"한도는 0보다 커야 합니다." = "Enter limits greater than zero.";
+"질문당 한도 (USD)" = "Per-question limit (USD)";
+"플랜 사용량 확인" = "View plan usage";
+"이번 달에 확인된 사용량이 없습니다." = "No usage has been reported this month.";
+"Dopp에서 이번 달 ChatGPT로 처리한 요청입니다. 플랜 한도는 ChatGPT에서 확인해 주세요." = "These are Dopp requests processed by ChatGPT this month. See ChatGPT for plan limits.";
+"Dopp에서 이번 달 OpenAI API로 처리한 요청입니다. ChatGPT 플랜 사용량은 제외합니다." = "This month’s OpenAI API requests in Dopp. ChatGPT plan usage is excluded.";
+"사용량" = "Usage";
+"이 Mac에서 요약하지 못했어요. 원문은 그대로 남아 있습니다." = "Couldn’t summarize on this Mac. The original is still available.";
+"폰 연결과 알림 권한을 확인한 뒤 예약한 작업을 계속합니다." = "Scheduled work will resume when the phone connects and notification access is confirmed.";
+"이 알림만 Apple Intelligence로 요약합니다." = "Use Apple Intelligence to summarize this notification only.";
+"API로 요약" = "API summary";
+"알림 권한 확인 필요" = "Check notification access";
+"폰 연결 대기 중" = "Waiting for your phone";
+"연결과 권한을 확인하면 남은 예약 작업을 계속합니다." = "Pending actions will resume after connection and notification access are confirmed.";
+"알림 설정" = "Notification settings";
+"USB 재연결 중 세부 원인이 기록되지 않음" = "USB recovery failed without a specific reason";
+"요청에 사용한 기기 정보가 오래됨" = "The request used stale device information";
+"요청 기한이 지남" = "Request expired";
+"Mac 명령 실행 시간 초과" = "Mac command timed out";
+"폰에서 연결 문제의 세부 원인을 확인하지 못함" = "The phone could not identify a specific connection problem";
+"상대 기기 응답 시간 초과" = "Peer timed out";
+"데이터 연결이 닫힘" = "Socket closed";
+"데이터 연결 오류" = "Socket failed";
+"데이터 연결 시간 초과" = "Socket timed out";
+"연결 세션 종료" = "Session ended";
+"연결을 관리하는 기기 변경" = "Session authority changed";
+"다른 세션에서 처리 중" = "Session busy";
+"세션을 사용할 수 없음" = "Session unavailable";
+"전송 형식 오류" = "Invalid frame";
+"기기 인증 실패" = "Authentication failed";
+"암호화된 데이터 전송 실패" = "Secure send failed";
+"응답 전송 실패" = "Reply failed to send";
+"대용량 전송 경로 끊김" = "Bulk transfer route lost";
+"상대 기기 사용 불가" = "Peer unavailable";
+"데이터 전송 시간 초과" = "Outgoing transfer timed out";
+"보낼 데이터가 대기 용량을 초과함" = "Outgoing queue full";
+"데이터 크기 초과" = "Frame size exceeded";
+"중계 연결 대기 시간 초과" = "Relay idle timeout";
+"중계 연결 유지 신호 전송 실패" = "Relay keepalive failed";
+"첫 연결 응답 시간 초과" = "Handshake timed out";
+"연결 키 갱신 필요" = "Session key needs renewal";
+"상대 기기에서 잘못된 이벤트를 받음" = "Unexpected peer event";
+"네트워크 오류" = "Network error";
+"중계 경로를 찾지 못함" = "Relay not found";
+"폰의 연결 처리 중 오류" = "Connection worker stopped";
+"받을 데이터가 대기 용량을 초과함" = "Incoming queue full";
+"통화 이벤트 대기 용량 초과" = "Call event queue full";
+"첫 연결 요청에 응답이 없음" = "No handshake response";
+"미디어 전송 공간을 기다리다 시간 초과" = "Timed out waiting for media capacity";
+"직접 연결로 데이터 전송 시간 초과" = "Socket write timed out";
+"직접 연결 통신 지점 오류" = "Direct connection endpoint failed";
+"직접 연결에 새 데이터를 받을 여유가 없음" = "Transport capacity exhausted";
+"받던 데이터의 나머지 부분이 도착하지 않음" = "Partial frame timed out";
+"직접 연결 시작 응답 시간 초과" = "Direct handshake timed out";
+"직접 연결에서 데이터를 주고받지 못함" = "Direct socket I/O failed";
+"직접 연결로 보내기 시간 초과" = "Direct send timed out";
+"직접 연결 전송 대기 용량 초과" = "Direct send queue full";
+"직접 연결로 보낼 데이터를 준비하지 못함" = "Outgoing encoding or admission failed";
+"상대 기기에서 연결 종료" = "Peer closed the connection";
+"연결을 관리하는 쪽에서 세션 종료" = "Session authority closed the connection";
+"폰에서 연결 처리 중지" = "Phone stopped the connection service";
+"폰에서 새 연결 수신 종료" = "Phone closed the listener";
+"화면 영상 수신 종료" = "Video stream ended";
+"화면 영상 읽기 실패" = "Could not read video";
+"화면 영상 전송이 거부됨" = "Video submission rejected";
+"화면 소리 수신 종료" = "Screen audio ended";
+"화면 소리 읽기 실패" = "Could not read audio";
+"화면 소리 전송이 거부됨" = "Audio submission rejected";
+"폰 조작 연결 종료" = "Control stream ended";
+"폰 조작 응답 읽기 실패" = "Could not read control data";
+"폰 조작 데이터 전송이 거부됨" = "Control submission rejected";
+"화면 준비 시간 초과" = "Screen setup timed out";
+"폰 조작 명령 전송 시간 초과" = "Control write timed out";
+"화면 중계 출력 종료" = "Screen broker output ended";
+"화면 중계 출력 오류" = "Screen broker output error";
+"폰의 클립보드에 쓰지 못함" = "Could not write the phone clipboard";
+"폰에서 클립보드 확인 불가" = "Phone clipboard could not be checked";
+"폰에서 확인한 복사 내용이 다름" = "Phone clipboard contents did not match";
+"클립보드 오류 당시 폰이 잠겨 있었음" = "The phone was locked when the clipboard operation failed";
+"검색한 오류 코드" = "Searched error code";
+"오류별 기록" = "Recorded errors";
+"재시도와 집계 기록" = "Retries and counters";
+"파란 점은 이 Mac에서 아직 확인하지 않은 대화입니다. 숫자는 폰에서 읽지 않은 문자 수입니다." = "A blue dot marks a conversation you haven’t seen on this Mac. Numbers count unread messages on your phone.";
+"폰에서 읽지 않은 문자가 없습니다." = "No unread messages on your phone.";
+"폰 {0}" = "Phone {0}";
+"알림 미리보기" = "Notification previews";
+"민감한 내용 숨기기" = "Hide sensitive content";
+"받은 내용 표시" = "Show received content";
+"모든 내용 숨기기" = "Hide all content";
+"민감한 내용 숨기기를 선택하면 인증번호 등 폰에서 공개로 표시하지 않은 알림 내용을 가립니다." = "Hide sensitive content conceals previews the phone hasn’t marked public, including verification codes.";
+"미리보기 숨기기" = "Hide previews";
+"미리보기와 인증번호 숨기기" = "Hide previews and verification codes";
+"Mac 권한과 폰 제어" = "Mac permissions and phone controls";
+"캐시와 메모리 사용량" = "Cache and memory use";
+"진단과 연결 점검" = "Diagnostics and connection checks";
+"마지막으로 받은 내용" = "Last received items";
+"저장된 알림이 없어요." = "No saved notifications.";
+"표시할 최근 사진이 없어요." = "No recent photos to show.";
+"연결되면 최근 사진을 보여 줘요." = "Recent photos will appear when connected.";
+"전화 또는 문자" = "Call or text";
+"문자 검색" = "Search messages";
+"폰 연결 안 됨" = "Phone disconnected";
+"콘텐츠" = "Content";
+"제목 막대" = "Title bar";
+"화면 창 설정" = "Window settings";
+"사이드 패널 위치" = "Side panel position";
+"도구 버튼" = "Toolbar buttons";
+"⌘K 단축키 표시" = "Show ⌘K shortcut";
+"화면 공유로 보기" = "View shared screen";
+"폰에서 화면 공유를 허용한 뒤 다시 열어 주세요." = "Allow screen sharing on the phone, then reopen the screen.";
+"보기 전용입니다. 원격 조작, 화면 가리기, 소리는 지원하지 않습니다." = "View only. Remote input, screen cover and audio are unavailable.";
+"자동 잠금 해제" = "Automatic unlock";
+"미러링 중 폰 화면 가리기" = "Hide phone screen while mirroring";
+"최근 알림" = "Recent notifications";
+"키패드 닫기" = "Close keypad";
+"Mac에서 확인한 문자도 포함" = "Include messages viewed on this Mac";
+"Mac에서 읽은 문자는 목록에서 빠집니다. 보조 클릭으로 폰 기준을 선택할 수 있습니다." = "Messages read on this Mac leave the unread list. Secondary-click to include all unread messages on your phone.";
+"읽지 않은 문자가 없습니다." = "No unread messages.";
+"연결이 끊겨 마지막으로 받은 항목을 표시합니다." = "Disconnected. Showing the last items received.";
+"화면 가리기 연결 대기" = "Waiting to hide the screen";
+"폰은 연결됐습니다. 화면을 가리려면 USB 또는 무선 디버깅 연결이 필요합니다." = "Your phone is connected. To hide the screen, connect over USB or wireless debugging.";
+"실종경보문자" = "AMBER Alert";
+"연락처 추가" = "Add to Contacts";
+"폰에서 도플 알림을 눌러 연락처를 저장해 주세요." = "Tap the Doppel notification on your phone to save the contact.";
+"폰에서 도플 알림을 허용한 뒤 다시 시도하세요." = "Allow Doppel notifications on your phone and try again.";
+"폰에서 연락처를 편집할 앱을 찾지 못했습니다." = "No contacts editor is available on your phone.";
+"연락처 추가 요청을 보내지 못했습니다. 폰 연결을 확인하세요." = "Couldn’t send the contact request. Check the connection to your phone.";
+"Mac에서만 읽음" = "Read on Mac only";
+"폰에서 확인 중" = "Checking on phone";
+"폰의 메시지 앱이 이 대화의 읽음 처리를 확인하지 않았습니다." = "Your phone’s messaging app hasn’t confirmed this conversation as read.";
+"RCS는 Wi-Fi나 모바일 데이터로 주고받는 채팅입니다. 도플은 RCS 대화 동기화를 지원하지 않습니다." = "RCS is chat over Wi-Fi or mobile data. Doppel does not sync RCS conversations.";
+"폰 메시지 앱 열기" = "Open messaging app on phone";
+"메시지 앱 선택" = "Choose messaging app";
+"삼성 메시지" = "Samsung Messages";
+"Google 메시지" = "Google Messages";

@@ -8,7 +8,8 @@ import Foundation
             try Task.checkCancellation()
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
             let targets = content.windows.filter {
-                processIDs.contains($0.owningApplication?.processID ?? -1) && $0.frame.width >= 100 && $0.frame.height >= 100
+                processIDs.contains($0.owningApplication?.processID ?? -1) && $0.frame.width >= 100
+                    && $0.frame.height >= 100
             }
             if Set(targets.compactMap { $0.owningApplication?.processID }).isSuperset(of: processIDs) {
                 return targets

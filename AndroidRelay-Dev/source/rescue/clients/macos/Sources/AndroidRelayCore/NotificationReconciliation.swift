@@ -10,19 +10,26 @@ public struct NotificationReconciliation: Sendable {
         let ids = Set(current.map(\.id))
         removed = Set(delivered.keys).subtracting(ids)
         added = current.filter { newIDs.contains($0.id) && delivered[$0.id] == nil }
-        updated = current.filter { delivered[$0.id] != nil
-            && delivered[$0.id] != Self.fingerprint($0) }
+        updated = current.filter {
+            delivered[$0.id] != nil
+                && delivered[$0.id] != Self.fingerprint($0)
+        }
     }
 
     public static func fingerprint(_ value: AndroidNotificationSnapshot) -> String {
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        let presentation = AndroidNotificationSnapshot(id: value.id, packageName: value.packageName,
-            appName: value.appName, title: value.isContinuousStatus ? "" : value.title, body: value.isContinuousStatus ? "" : value.body, postedAtEpochMilliseconds: 0,
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let presentation = AndroidNotificationSnapshot(
+            id: value.id, packageName: value.packageName,
+            appName: value.appName, title: value.isContinuousStatus ? "" : value.title,
+            body: value.isContinuousStatus ? "" : value.body, postedAtEpochMilliseconds: 0,
             isClearable: value.isClearable, actions: value.actions,
-            isOngoing: value.isOngoing, usesChronometer: value.usesChronometer, canDismiss: value.canDismiss, canDismissAll: value.canDismissAll,
-            fieldsV2: value.fieldsV2, groupAlertBehavior: value.groupAlertBehavior, sourceProfileID: value.sourceProfileID, sourceIsCurrentProfile: value.sourceIsCurrentProfile)
+            isOngoing: value.isOngoing, usesChronometer: value.usesChronometer, canDismiss: value.canDismiss,
+            canDismissAll: value.canDismissAll,
+            fieldsV2: value.fieldsV2, groupAlertBehavior: value.groupAlertBehavior,
+            sourceProfileID: value.sourceProfileID, sourceIsCurrentProfile: value.sourceIsCurrentProfile)
         let bytes = (try? encoder.encode(presentation)) ?? Data()
-        return "v3:" + SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        return "v3:" + V2Bytes.hex(Data(SHA256.hash(data: bytes)))
     }
 }
 
@@ -39,7 +46,8 @@ public struct NotificationSnapshotOrder: Sendable {
         if session != source {
             if let session { retiredSessions.append(session) }
             retiredSessions = Array(retiredSessions.suffix(16))
-            session = source; sequence = next
+            session = source
+            sequence = next
             return true
         }
         guard next > sequence else { return false }

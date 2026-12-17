@@ -19,7 +19,6 @@ import java.lang.reflect.Method;
 @SuppressLint("PrivateApi,DiscouragedPrivateApi")
 public final class ActivityManager {
 
-    /** Concrete user identity for a scoped settings lease; never default to user 0. */
     public int getCurrentUserIdStrict() {
         try {
             try {

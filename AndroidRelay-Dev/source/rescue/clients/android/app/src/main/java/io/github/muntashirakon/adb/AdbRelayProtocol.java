@@ -13,7 +13,6 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
-/** Packet translation, independent of sockets and Android. Authentication is the owner's job. */
 final class AdbRelayProtocol {
     static final int MAX_DATA = 1_048_576;
     private static final int MAX_STREAMS = 256;
@@ -26,8 +25,6 @@ final class AdbRelayProtocol {
 
     AdbRelayProtocol(int reserved) { this.reserved = reserved; this.next = reserved; }
 
-    // The Binder proof uses conventional ACKs. Exclude delayed_ack in BOTH
-    // banners so that every later stream uses the same negotiated semantics.
     static byte[] identity(byte[] payload, boolean host) throws IOException {
         if (payload == null || payload.length == 0 || payload.length > 4096) throw new IOException("Invalid ADB identity");
         String value = new String(payload, StandardCharsets.UTF_8);
@@ -71,9 +68,7 @@ final class AdbRelayProtocol {
             local = allocate(packet.arg0);
         }
         if (local == null) {
-            if (packet.command == AdbProtocol.A_CLSE) return null; // Response to the peer's final close.
-            // ADB closes a short-lived service immediately after its final
-            // WRTE. Its ACK can still be in flight across the app relay.
+            if (packet.command == AdbProtocol.A_CLSE) return null;
             if ((packet.command == AdbProtocol.A_OKAY || packet.command == AdbProtocol.A_WRTE)
                     && closedHosts.contains(packet.arg0)) return null;
             throw new IOException("Unknown ADB host stream:" + Integer.toHexString(packet.command));
@@ -89,7 +84,6 @@ final class AdbRelayProtocol {
             return encode(packet, packet.arg0, 0);
         }
         requireStreamCommand(packet.command);
-        // The identity proof's trailing CLSE must never reach a desktop stream.
         if (packet.arg1 > 0 && packet.arg1 <= reserved) return null;
         Integer host = phoneToHost.get(packet.arg1);
         if (host == null) {
@@ -113,7 +107,6 @@ final class AdbRelayProtocol {
         return AdbProtocol.generateMessage(p.command, local, remote, p.payload);
     }
 
-    /** A relay chunk can contain partial headers, multiple packets, or a partial payload. */
     static final class Framer {
         interface Receiver { void receive(AdbProtocol.Message packet) throws Exception; }
         private final byte[] header = new byte[24];

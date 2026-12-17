@@ -28,8 +28,10 @@ struct NotificationDeliveryStore {
     }
 
     var previewFingerprint: String {
-        let apps = (defaults.dictionary(forKey: "notification-preview-policy.v1") ?? [:]).compactMapValues { $0 as? String }
-            .sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }.joined(separator: ",")
+        let apps = (defaults.dictionary(forKey: "notification-preview-policy.v1") ?? [:]).compactMapValues {
+            $0 as? String
+        }
+        .sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }.joined(separator: ",")
         return defaultPreviewPolicy.rawValue + "|" + apps
     }
 

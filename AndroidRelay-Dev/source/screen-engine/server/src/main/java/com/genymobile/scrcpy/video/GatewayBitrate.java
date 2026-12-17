@@ -3,7 +3,6 @@ package com.genymobile.scrcpy.video;
 import android.media.MediaCodec;
 import android.os.Bundle;
 
-/** Private gateway encoder control. The return value is a target, never measured output. */
 public final class GatewayBitrate {
     private static MediaCodec encoder;
     interface Encoder {
@@ -22,7 +21,6 @@ public final class GatewayBitrate {
         CaptureControl control;
         synchronized (GatewayBitrate.class) {
             if (bitrate < 64000 || bitrate > 20000000 || size < 320 || (ceilingSize > 0 && size > ceilingSize) || resetControl == null) return 0;
-            // Accepted target only. Capture fields are consumed on the encoder thread.
             if (size == requestedSize) {
                 if (bitrate == target) return size;
                 return apply(bitrate) == bitrate ? size : 0;
@@ -71,11 +69,10 @@ public final class GatewayBitrate {
         }, configuredBitrate);
     }
     static synchronized boolean attachEncoder(Encoder value, int configuredBitrate) {
-        // Also covers a quality update between MediaCodec.configure() and attach().
         if (target != configuredBitrate) {
             try { value.bitrate(target); }
             catch (IllegalArgumentException | IllegalStateException error) {
-                return false; // Reconfigure this size at the retained target.
+                return false;
             }
         }
         active = value;
@@ -84,8 +81,6 @@ public final class GatewayBitrate {
         if (pending) {
             try { value.syncFrame(); }
             catch (IllegalArgumentException | IllegalStateException error) {
-                // A fresh encoder already starts with a keyframe. An optional
-                // request rejection is not an encoding/size failure.
             }
         }
         return true;
@@ -97,8 +92,6 @@ public final class GatewayBitrate {
         if (value < 64000 || value > 20000000 || resetControl == null) return 0;
         if (value == target) return target;
         try {
-            // Pauses and rotation/size resets detach the encoder, not its quality
-            // connection. Acknowledge the retained target just like requestProfile.
             if (active != null && !resetControl.isResetRequested()) active.bitrate(value);
             target = value;
             return target;

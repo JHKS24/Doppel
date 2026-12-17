@@ -148,14 +148,16 @@ internal class HelperStore(private val files: HelperFileIO, private val rules: H
         catch (_:Exception) {failed=true;throw HelperFailure(HelperError.STORE_ERROR)}
     }
     private fun normalizeRuns(value:HelperApprovalState):HelperApprovalState {
+        val uses = value.uses.groupBy { it.runID }
         val runs=value.runs.map {original->
             var run=if(original.open && original.epochs!=value.epochs) original.closing(if(original.stopEpoch!=value.epochs.stopEpoch) "stopped" else "epochChanged",clock.utc()) else original
             if(!run.open && run.endReason!="unreadable") {
                 val recorded=run.authorizationReceipts.map {it.authorizationID}.toSet()
-                val pending=value.uses.filter {it.runID==run.runID && it.authorizationID !in recorded}
+                val pending=uses[run.runID].orEmpty().filter {it.authorizationID !in recorded}
                 if(pending.isNotEmpty()) {
                     val snapshots=pending.map {if(it.state=="pending") it.copy(state="expired") else it}
-                    val missing=snapshots.distinctBy {it.operationID}.filter {use->run.operations.none {it.operationID==use.operationID}}
+                    val known = run.operations.mapTo(hashSetOf()) { it.operationID }
+                    val missing = snapshots.filter { known.add(it.operationID) }
                     run=run.replacing(run.operations+missing.map {use->HelperRunOperation(use.operationID,"shell","expired",use,clock.utc()).terminal("expired",run.endReason ?: "closed",clock.utc())})
                         .copy(authorizationReceipts=run.authorizationReceipts+snapshots)
                 }
@@ -509,10 +511,15 @@ internal class HelperStore(private val files: HelperFileIO, private val rules: H
         caps.keys().asSequence().toList().forEach { caps.put(it, minOf(caps.uint(it), cap).toString()) }
         return settings.copy().put("shared", shared).put("questionCaps", caps)
     }
+    private fun contribution(event: JSONObject, month: String? = null, issuer: String? = null, question: String? = null): Long {
+        if (billing(event) != "apiKey" || !event.has("reservedNanoUSD") ||
+            (month != null && event.getString("month") != month) || (issuer != null && event.getString("issuer") != issuer) ||
+            (question != null && event.getString("questionID") != question)) return 0L
+        return ledger[event.getString("attemptID") + ":settle"]?.getJSONObject("event")?.uint("chargedNanoUSD")
+            ?: event.uint("reservedNanoUSD")
+    }
     private fun total(month: String? = null, issuer: String? = null, question: String? = null): Long = ledger.values.sumOf { row ->
-        val e = row.getJSONObject("event")
-        if (billing(e)!="apiKey" || !e.has("reservedNanoUSD") || (month != null && e.getString("month") != month) || (issuer != null && e.getString("issuer") != issuer) || (question != null && e.getString("questionID") != question)) 0L
-        else ledger[e.getString("attemptID") + ":settle"]?.getJSONObject("event")?.uint("chargedNanoUSD") ?: e.uint("reservedNanoUSD")
+        contribution(row.getJSONObject("event"), month, issuer, question)
     }
     suspend fun contributions(month: String? = null, issuer: String? = null, question: String? = null) = tx { total(month, issuer, question) }
     private fun available(month: String, shared: Boolean): Long {
@@ -790,18 +797,29 @@ internal class HelperStore(private val files: HelperFileIO, private val rules: H
         val deletedConversations=mutableListOf<String>()
         val now = clock.utc()
         val cutoff = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneOffset.UTC).minusMonths(13).let { "%04d-%02d".format(it.year, it.monthValue) }
-        val old = ledger.values.map { it.getJSONObject("event").getString("month") }.distinct().filter { month ->
-            month < cutoff && ledger.values.filter { it.getJSONObject("event").getString("month") == month }.all { row ->
-                val id = row.getJSONObject("event").getString("attemptID"); ledger.containsKey("$id:reserve") && ledger.containsKey("$id:settle")
+        val totals = mutableMapOf<String, MutableMap<String, Long>>()
+        val unresolved = mutableSetOf<String>()
+        for (row in ledger.values) {
+            val event = row.getJSONObject("event")
+            val month = event.getString("month")
+            if (month >= cutoff || month in unresolved) continue
+            val id = event.getString("attemptID")
+            if ("$id:reserve" !in ledger || "$id:settle" !in ledger) {
+                unresolved += month
+                totals.remove(month)
+                continue
             }
-        }.toSet()
-        if (old.isNotEmpty()) {
+            val issuers = totals.getOrPut(month) { mutableMapOf() }
+            val issuer = event.getString("issuer")
+            issuers[issuer] = (issuers[issuer] ?: 0L) + contribution(event)
+        }
+        if (totals.isNotEmpty()) {
             val retired = settings.optJSONObject("retiredContributions")?.copy() ?: JSONObject()
-            for (month in old) for (issuer in ledger.values.filter { it.getJSONObject("event").getString("month") == month }.map { it.getJSONObject("event").getString("issuer") }.distinct()) {
-                retired.put("$issuer:$month", total(month, issuer).toString())
+            for ((month, issuers) in totals) for ((issuer, amount) in issuers) {
+                retired.put("$issuer:$month", amount.toString())
             }
             saveSettings(settings.copy().put("issuedHighWater", highWater.toString()).put("retiredContributions", retired))
-            val retained = ledger.values.filter { it.getJSONObject("event").getString("month") !in old }.sortedBy { it.uint("sequence") }
+            val retained = ledger.values.filter { it.getJSONObject("event").getString("month") !in totals }.sortedBy { it.uint("sequence") }
             rewrite(retained, "ledger.jsonl"); ledger.clear(); retained.forEach { ledger[it.getJSONObject("event").getString("id")] = it }
         }
         val questions = ledger.values.mapNotNull { it.getJSONObject("event").stringOrNull("questionID") }.toSet()

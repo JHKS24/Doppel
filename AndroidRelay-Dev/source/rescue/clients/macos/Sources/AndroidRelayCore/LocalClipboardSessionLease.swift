@@ -7,17 +7,24 @@ public struct LocalClipboardSessionLease: Sendable {
         public let deviceID: String
         public let pairingID: String
         public init(entryGeneration: UUID, physicalOwner: UUID, deviceID: String, pairingID: String) {
-            self.entryGeneration = entryGeneration; self.physicalOwner = physicalOwner
-            self.deviceID = deviceID; self.pairingID = pairingID
+            self.entryGeneration = entryGeneration
+            self.physicalOwner = physicalOwner
+            self.deviceID = deviceID
+            self.pairingID = pairingID
         }
     }
     public let identity: Identity
     private let validity = LocalProductLeaseValidity()
     private let current: @Sendable () -> Bool
-    private let capturedRequest: @Sendable (ProductRequest, TimeInterval, @escaping @Sendable () -> Bool) async throws -> Data
-    public init(identity: Identity, isCurrent: @escaping @Sendable () -> Bool,
-                request: @escaping @Sendable (ProductRequest, TimeInterval, @escaping @Sendable () -> Bool) async throws -> Data) {
-        self.identity = identity; current = isCurrent; capturedRequest = request
+    private let capturedRequest:
+        @Sendable (ProductRequest, TimeInterval, @escaping @Sendable () -> Bool) async throws -> Data
+    public init(
+        identity: Identity, isCurrent: @escaping @Sendable () -> Bool,
+        request: @escaping @Sendable (ProductRequest, TimeInterval, @escaping @Sendable () -> Bool) async throws -> Data
+    ) {
+        self.identity = identity
+        current = isCurrent
+        capturedRequest = request
     }
     public func validate() throws {
         guard validity.isValid, current() else { throw ProductError.changedDevice }
@@ -25,10 +32,13 @@ public struct LocalClipboardSessionLease: Sendable {
     public func revoke() { validity.revoke() }
     public func request(_ request: ProductRequest, timeout: TimeInterval = 30) async throws -> Data {
         guard ["clipboardGet", "clipboardAck"].contains(request.action) else { throw V2Error.invalid }
-        try validate(); try Task.checkCancellation()
-        let validity = validity, current = current
+        try validate()
+        try Task.checkCancellation()
+        let validity = validity
+        let current = current
         let result = try await capturedRequest(request, timeout, { validity.isValid && current() })
-        try validate(); try Task.checkCancellation()
+        try validate()
+        try Task.checkCancellation()
         return result
     }
 }

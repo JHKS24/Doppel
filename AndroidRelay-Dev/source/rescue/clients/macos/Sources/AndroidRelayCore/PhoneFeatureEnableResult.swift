@@ -5,12 +5,17 @@ public struct PhoneFeatureEnableResult: Codable, Equatable, Sendable {
     public struct Result: Codable, Equatable, Sendable {
         public let featureID: String
         public let outcome: Outcome
-        public init(featureID: String, outcome: Outcome) { self.featureID = featureID; self.outcome = outcome }
+        public init(featureID: String, outcome: Outcome) {
+            self.featureID = featureID
+            self.outcome = outcome
+        }
         private enum CodingKeys: String, CodingKey { case featureID, outcome }
         public init(from decoder: Decoder) throws {
             try rejectMacControlUnknownFields(decoder, allowed: ["featureID", "outcome"])
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.init(featureID: try c.decode(String.self, forKey: .featureID), outcome: try c.decode(Outcome.self, forKey: .outcome))
+            self.init(
+                featureID: try c.decode(String.self, forKey: .featureID),
+                outcome: try c.decode(Outcome.self, forKey: .outcome))
         }
     }
     public let results: [Result]

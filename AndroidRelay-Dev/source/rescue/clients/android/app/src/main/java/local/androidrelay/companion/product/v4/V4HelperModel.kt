@@ -14,7 +14,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
 
-
 internal enum class HelperApplyChoice { PROPOSE_ONLY, AUTO_APPLY, FULL_AUTHORITY }
 internal enum class HelperDevice { MAC, PHONE }
 
@@ -255,7 +254,7 @@ internal sealed class HelperInterruption {
     object CutOff : HelperInterruption()
 }
 
-internal data class HelperEffortFallback(val asked: HelperEffort,  val sent: HelperEffort?)
+internal data class HelperEffortFallback(val asked: HelperEffort, val sent: HelperEffort?)
 
 internal sealed class HelperFailure {
     object Offline : HelperFailure()
@@ -738,7 +737,7 @@ internal object HelperWords {
         HelperFailure.AppProblem -> UiText.text("앱에서 문제가 생겨 질문을 마치지 못했어요") to UiText.text("다시 보내기")
         HelperFailure.AnswerTooLarge -> UiText.text("받은 답이 너무 커서 보여 주지 않았어요") to UiText.text("다시 보내기")
         HelperFailure.Stopped -> UiText.text("멈췄어요") to null
-        HelperFailure.CredentialRequired -> UiText.text("API 키나 ChatGPT 로그인이 필요해요") to UiText.text("도우미 설정")
+        HelperFailure.CredentialRequired -> UiText.text("API 키나 ChatGPT 로그인이 필요해요") to UiText.text("Dopp 설정")
         HelperFailure.PlanUsageLimit -> UiText.text("사용 한도에 닿았어요") to UiText.text("사용량 관리")
         HelperFailure.PlanNotEligible -> UiText.text("이 ChatGPT 계정은 플랜으로 쓸 수 없어요") to UiText.text("API 키 넣기")
         HelperFailure.PlanSignInRequired -> UiText.text("ChatGPT에 다시 로그인해 주세요") to UiText.text("ChatGPT로 계속하기")
@@ -789,7 +788,7 @@ internal object HelperWords {
 
     fun planDetail(plan: HelperPlanState): String = when (plan.sign) {
         HelperPlanState.Sign.SIGNED_OUT ->
-            UiText.text("도우미 질문을 ChatGPT 플랜이나 크레딧에 든 사용량으로 처리해요. API 키 요금과는 따로예요.")
+            UiText.text("Dopp 질문을 ChatGPT 플랜이나 크레딧에 든 사용량으로 처리해요. API 키 요금과는 따로예요.")
         HelperPlanState.Sign.SIGNING_IN -> UiText.text("5분 안에 마치지 않으면 그만둬요")
         HelperPlanState.Sign.SIGNED_IN -> when {
             plan.notEligible -> UiText.text("이 계정은 플랜으로 쓸 수 없어요")
@@ -912,8 +911,8 @@ internal object HelperWords {
     fun journalSource(row: HelperJournalRow, now: Long = System.currentTimeMillis()): String {
         val fromMac = row.origin == HelperDevice.MAC
         val who = UiText.text(when {
-            row.automatic && fromMac -> "Mac 도우미가 자동으로"
-            row.automatic -> "도우미가 자동으로"
+            row.automatic && fromMac -> "Mac Dopp이 자동으로"
+            row.automatic -> "Dopp이 자동으로"
             fromMac -> "Mac에서 내가 적용"
             else -> "내가 적용"
         })
@@ -954,7 +953,6 @@ internal object HelperWords {
         return listOfNotNull(answer.modelName, effort(answer.effort), cost, if (answer.viaMac) UiText.text("Mac으로 보냄") else null).joinToString(", ")
     }
 
-
     val webSearchDetail: String get() = UiText.text("필요할 때 웹에서 찾아봐요. 검색할 때마다 비용이 조금 더 들어요.")
 
     fun casePart(part: HelperKnownCase.Part) = UiText.text(when (part) {
@@ -969,7 +967,6 @@ internal object HelperWords {
 
     fun webLinkDescription(link: HelperWebLink) =
         UiText.format("{0}, 브라우저에서 열기", listOf(link.title, link.host).distinct().joinToString(", "))
-
 
     fun money(value: BigDecimal): String {
         if (value.signum() > 0 && value < BigDecimal("0.001")) return UiText.format("{0} 미만", "$0.001")

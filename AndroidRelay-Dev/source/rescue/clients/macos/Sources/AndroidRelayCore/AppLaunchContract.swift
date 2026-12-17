@@ -14,7 +14,8 @@ public enum AppLaunchContract {
     public static func parentApplicationURL(for helper: URL) -> URL? {
         var parent = helper
         for _ in 0..<4 { parent.deleteLastPathComponent() }
-        guard parent.pathExtension == "app", loginItemURL(in: parent).standardizedFileURL == helper.standardizedFileURL else { return nil }
+        guard parent.pathExtension == "app", loginItemURL(in: parent).standardizedFileURL == helper.standardizedFileURL
+        else { return nil }
         return parent
     }
     public static func isBackground(_ arguments: [String]) -> Bool {

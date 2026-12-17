@@ -21,7 +21,7 @@ internal class NativeClipboardProcessLifetime(
         } else {
             attach()
             ready(output)
-            while (input.read() != -1) {  }
+            while (input.read() != -1) { }
         }
     }
 }

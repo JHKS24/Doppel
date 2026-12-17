@@ -7,7 +7,6 @@ import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
 import local.androidrelay.companion.product.TransferStagingBudget
-import local.androidrelay.companion.product.TransferFailure
 
 class IncomingFileStore(private val context: Context) {
     private val root = File(context.filesDir, "sharing/incoming").apply { check(mkdirs() || isDirectory) }
@@ -17,9 +16,6 @@ class IncomingFileStore(private val context: Context) {
     @Synchronized
     fun prepare(manifest: SharedFileManifest) = synchronized(TransferStagingBudget.lock) {
         enabled()
-        val reserved = TransferStagingBudget.reserved(context.filesDir)
-        if (manifest.byteCount > TransferStagingBudget.LIMIT - reserved || manifest.byteCount > (root.usableSpace - reserved).coerceAtLeast(0) / 2) throw TransferFailure("space")
-        if (root.listFiles().orEmpty().size >= 4096) throw TransferFailure("busy")
         val directory = directory(manifest.transferID)
         check(directory.mkdir()) { "Transfer already exists" }
         try {

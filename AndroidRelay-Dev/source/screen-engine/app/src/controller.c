@@ -24,8 +24,6 @@ void sc_controller_private_output_init(void) {
     if (!owned || strcmp(owned,"1")) return;
     struct rlimit core={0,0};
     if (setrlimit(RLIMIT_CORE,&core)<0) {close(STDOUT_FILENO);return;}
-    // Reserve the parent's stdout before any banner/server output. Do not
-    // inherit this descriptor into adb or a phone server process.
     int fd=fcntl(STDOUT_FILENO,F_DUPFD_CLOEXEC,3);
     if (fd<0) {close(STDOUT_FILENO);return;}
     int flags=fcntl(fd,F_GETFL);
@@ -33,8 +31,6 @@ void sc_controller_private_output_init(void) {
         || dup2(STDERR_FILENO,STDOUT_FILENO)<0) {close(fd);close(STDOUT_FILENO);return;}
     unlock_output=fd;
 }
-// Called only under the controller mutex. A 36-byte write is atomic in the
-// private pipe. Never block the input thread or fall back to a diagnostic sink.
 static bool unlock_emit(struct sc_controller *c, struct sc_unlock_packet p) {
     if (!c->unlock_output_ready || c->unlock_output_failed) return false;
     uint8_t bytes[SC_UNLOCK_PACKET_SIZE]; sc_unlock_encode(&p, bytes);
@@ -45,8 +41,6 @@ static bool unlock_emit(struct sc_controller *c, struct sc_unlock_packet p) {
         c->unlock_presentation.activity=3;
         c->unlock_presentation.step_count=0;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            // Fail this recording without losing the private pipe. Keep only
-            // its terminal receipt, never skip a MOVE and continue recording.
             if (p.op == SC_UNLOCK_RECORDED || p.op == SC_UNLOCK_ENDED) c->unlock_pending_end=p;
         } else {
             c->unlock_output_failed=true;
@@ -67,7 +61,7 @@ static void unlock_flush_end(struct sc_controller *c) {
 static void unlock_finish(struct sc_controller *c, uint8_t reason) {
     struct sc_unlock_state old = c->unlock;
     if (!old.mode) return;
-    sc_unlock_wipe(&c->unlock, sizeof(c->unlock)); // invalidate queued replay first
+    sc_unlock_wipe(&c->unlock, sizeof(c->unlock));
     if (old.mode == SC_UNLOCK_REPLAY && old.sequence > 0) {
         struct sc_control_msg cancel = {.type=SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT,
             .inject_touch_event={.action=AMOTION_EVENT_ACTION_CANCEL,
@@ -84,8 +78,6 @@ static void unlock_finish(struct sc_controller *c, uint8_t reason) {
 static void unlock_record_event(struct sc_controller *c, const struct sc_control_msg *msg) {
     if (c->unlock.mode != SC_UNLOCK_RECORD) return;
     if (msg->type != SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT) {
-        // Keyboard/text, wheel, multitouch and UHID cannot silently become a
-        // different recording. They still follow the normal control path.
         unlock_finish(c,SC_UNLOCK_UNSUPPORTED); return;
     }
     const __typeof__(msg->inject_touch_event) *touch=&msg->inject_touch_event;
@@ -183,9 +175,6 @@ void sc_controller_unlock_command(struct sc_controller *c, const struct sc_unloc
             unlock_emit(c,(struct sc_unlock_packet){.op=SC_UNLOCK_ENDED,.token=p->token,.reason=SC_UNLOCK_GEOMETRY});
             goto end;
         }
-        // Recording waits for a fresh DOWN. An idle cursor/key release between
-        // PROBE and RECORD does not invalidate its coordinates. Replay still
-        // yields to any real user input or previously queued control.
         if (c->unlock.mode || c->user_touches || (p->op==SC_UNLOCK_REPLAY &&
                 (!sc_vecdeque_is_empty(&c->queue) || p->elapsed_us!=c->user_input_epoch))) {
             unlock_emit(c,(struct sc_unlock_packet){.op=SC_UNLOCK_ENDED,.token=p->token,.reason=SC_UNLOCK_USER});
@@ -333,8 +322,6 @@ sc_controller_push_msg(struct sc_controller *controller,
             ? SC_CONTROL_ACCEPTED : SC_CONTROL_OVERLOADED;
 #ifdef __APPLE__
         if (result == SC_CONTROL_OVERLOADED) {
-            // The recording cannot omit motion, but ordinary input can. End
-            // only the recording and preserve this edge through normal admission.
             unlock_finish(controller, SC_UNLOCK_LIMIT);
             result = sc_control_msg_queue_push(&controller->queue, msg, controller->resize_display.width != 0);
         }
@@ -505,8 +492,6 @@ run_relay_commands(void *data) {
             if (sc_unlock_expired(&controller->unlock,sc_tick_now())) unlock_finish(controller,SC_UNLOCK_TIMEOUT);
             sc_mutex_unlock(&controller->mutex); continue;
         }
-        // Only an explicitly parent-owned engine starts this reader. Losing
-        // its command pipe ends that window too, including abrupt parent exit.
         if (fd.revents & (POLLHUP | POLLERR | POLLNVAL)) {
             sc_push_event(SC_EVENT_RELAY_PARENT_CLOSED);
             break;

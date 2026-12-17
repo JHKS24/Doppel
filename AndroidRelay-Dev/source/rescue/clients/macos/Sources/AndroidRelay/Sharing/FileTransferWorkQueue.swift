@@ -15,7 +15,9 @@ struct FileTransferWork: Identifiable, Sendable {
     var recoveryFailure: FileTransferRecoveryFailure?
     var registration: SavedMediaRegistration?
     var updated = Date()
-    enum Failure: String, Sendable { case provider, sourceChanged, transport, storage, expired, permission, corrupt, notFound, busy }
+    enum Failure: String, Sendable {
+        case provider, sourceChanged, transport, storage, expired, permission, corrupt, notFound, busy
+    }
 }
 
 @MainActor final class FileTransferWorkQueue: ObservableObject {
@@ -41,49 +43,74 @@ struct FileTransferWork: Identifiable, Sendable {
         active != nil || !operations.isEmpty || work.values.contains { !terminal($0.phase) }
     }
     init(historyLimit: Int = 100) { self.historyLimit = max(0, historyLimit) }
-    static let unsettledLimit = 256
-    var acceptsMore: Bool { work.values.filter { !terminal($0.phase) }.count < Self.unsettledLimit }
     func reserve(deviceID: String) throws -> UUID {
         guard !fencedDevices.contains(deviceID) else { throw DeviceStoreAccessError.removed }
-        guard acceptsMore else { throw BulkTransferError.remote(.busy) }
-        let id = UUID(); work[id] = FileTransferWork(id: id, deviceID: deviceID); order.append(id)
+        let id = UUID()
+        work[id] = FileTransferWork(id: id, deviceID: deviceID)
+        order.append(id)
         preparationDeadlines[id] = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(30)) } catch { return }
             self?.reject(id, reason: .provider)
         }
-        publish(); return id
+        publish()
+        return id
     }
     func restore(journal: FileTransferJournal, devices: [String: String]) async {
         do {
             let recovered = try await Task.detached {
-                try devices.flatMap { pairing, device in
-                    try journal.unresolved(device: pairing).map { (device, $0) }
+                let pending = try journal.unresolved(devices: Set(devices.keys))
+                let grouped = Dictionary(grouping: pending, by: \.device)
+                return devices.flatMap { pairing, device in
+                    (grouped[pairing] ?? []).map { (device, $0) }
                 }
             }.value
+            var existingIDs: [String: [String: UUID]] = [:]
+            for row in work.values {
+                if let transfer = row.transferID { existingIDs[row.deviceID, default: [:]][transfer] = row.id }
+            }
             for (device, checkpoint) in recovered where !fencedDevices.contains(device) {
-                if let existing = work.values.first(where: { $0.deviceID == device && $0.transferID == checkpoint.id }) {
+                if let id = existingIDs[device]?[checkpoint.id], let existing = work[id] {
                     if checkpoint.needsRemoteCleanup, existing.phase == .completed, active != existing.id {
-                        work[existing.id]?.checkpoint = checkpoint; work[existing.id]?.phase = .checking
+                        work[existing.id]?.checkpoint = checkpoint
+                        work[existing.id]?.phase = .checking
                         cleanupAttempts[existing.id] = nil
                     }
                     continue
                 }
                 let id = UUID()
                 var row = FileTransferWork(id: id, deviceID: device)
-                row.phase = checkpoint.needsRemoteCleanup ? .checking : [.preparing, .transferring].contains(checkpoint.phase) ? .paused : checkpoint.phase
-                row.preparedBytes = checkpoint.size; row.confirmedBytes = checkpoint.offset
-                row.transferID = checkpoint.id; row.checkpoint = checkpoint; row.updated = checkpoint.updated
-                work[id] = row; order.append(id)
+                row.phase =
+                    checkpoint.needsRemoteCleanup
+                    ? .checking : [.preparing, .transferring].contains(checkpoint.phase) ? .paused : checkpoint.phase
+                row.preparedBytes = checkpoint.size
+                row.confirmedBytes = checkpoint.offset
+                row.transferID = checkpoint.id
+                row.checkpoint = checkpoint
+                row.updated = checkpoint.updated
+                work[id] = row
+                order.append(id)
+                existingIDs[device, default: [:]][checkpoint.id] = id
             }
-            restorationFailed = false; restorationFailure = nil; publish()
-        } catch { restorationFailed = true; restorationFailure = .storage; publish() }
+            restorationFailed = false
+            restorationFailure = nil
+            publish()
+        } catch {
+            restorationFailed = true
+            restorationFailure = .storage
+            publish()
+        }
     }
     func failRestoration(_ failure: RestorationFailure) {
-        restorationFailed = true; restorationFailure = failure; publish()
+        restorationFailed = true
+        restorationFailure = failure
+        publish()
     }
     func reconcileCleanup(device: String, connection: UUID?) {
         for row in rows where row.deviceID == device && row.checkpoint?.needsRemoteCleanup == true {
-            guard let connection else { cleanupAttempts[row.id] = nil; continue }
+            guard let connection else {
+                cleanupAttempts[row.id] = nil
+                continue
+            }
             guard cleanupAttempts[row.id] != connection else { continue }
             cleanupAttempts[row.id] = connection
             _ = recoverRestored(row.id)
@@ -92,14 +119,23 @@ struct FileTransferWork: Identifiable, Sendable {
     @discardableResult func recoverRestored(_ id: UUID, cancel: Bool = false) -> Bool {
         guard let row = work[id], row.checkpoint != nil else { return false }
         guard [.paused, .checking, .cancelling].contains(row.phase) else { return true }
-        guard row.checkpoint?.transport != nil else { work[id]?.recoveryFailure = .unknownTransport; publish(); return true }
-        guard let restoreOperation else { work[id]?.recoveryFailure = .unavailable; publish(); return true }
+        guard row.checkpoint?.transport != nil else {
+            work[id]?.recoveryFailure = .unknownTransport
+            publish()
+            return true
+        }
+        guard let restoreOperation else {
+            work[id]?.recoveryFailure = .unavailable
+            publish()
+            return true
+        }
         work[id]?.recoveryFailure = nil
         reconcile(id) { [weak self] _ in
             guard let self else { throw CancellationError() }
             do {
                 let result = try await restoreOperation(row, cancel)
-                work[id]?.result = result.url; work[id]?.registration = result.registration
+                work[id]?.result = result.url
+                work[id]?.registration = result.registration
                 if result.phase == .completed { work[id]?.confirmedBytes = row.preparedBytes ?? row.confirmedBytes }
                 return result.phase
             } catch let failure as FileTransferRecoveryFailure {
@@ -111,9 +147,11 @@ struct FileTransferWork: Identifiable, Sendable {
             } catch {
                 switch error {
                 case BulkTransferError.checking, BulkTransferError.cancellationPending,
-                     BulkTransferError.cancelled,
-                     BulkTransferError.sourceChanged, BulkTransferError.invalidAcknowledgement: throw error
-                case BulkTransferError.remote(let code) where [.expired, .not_found, .source_changed, .corrupt].contains(code): throw error
+                    BulkTransferError.cancelled,
+                    BulkTransferError.sourceChanged, BulkTransferError.invalidAcknowledgement:
+                    throw error
+                case BulkTransferError.remote(let code)
+                where [.expired, .not_found, .source_changed, .corrupt].contains(code): throw error
                 default:
                     work[id]?.recoveryFailure = .unavailable
                     return cancel ? .cancelling : row.phase
@@ -126,16 +164,22 @@ struct FileTransferWork: Identifiable, Sendable {
         guard let row = work[id], bytes >= 0, bytes <= total, row.preparedBytes == total else { return }
         work[id]?.confirmedBytes = bytes
         if bytes < row.confirmedBytes || bytes == total || Date().timeIntervalSince(row.updated) >= 0.1 {
-            work[id]?.updated = Date(); publish()
+            work[id]?.updated = Date()
+            publish()
         }
     }
-    func resolveSend(_ id: UUID, source: URL, session: QueuedFileTransferSession) {
-        guard work[id]?.deviceID == session.peer.deviceID else { reject(id, reason: .sourceChanged); return }
+    func resolveSend(_ id: UUID, source: URL, session: QueuedFileTransferSession, folderToken: String? = nil) {
+        guard work[id]?.deviceID == session.peer.deviceID else {
+            reject(id, reason: .sourceChanged)
+            return
+        }
         resolve(id) { [weak self] id in
             guard let self else { throw CancellationError() }
-            try await session.send(source, progress: { update in
-                await self.confirmed(id, update: update)
-            }, state: { transferID, phase in await self.observed(id, transferID: transferID, phase: phase) })
+            try await session.send(
+                source, folderToken: folderToken,
+                progress: { update in
+                    await self.confirmed(id, update: update)
+                }, state: { transferID, phase in await self.observed(id, transferID: transferID, phase: phase) })
             if work[id]?.failure == .corrupt { throw BulkTransferError.invalidAcknowledgement }
             return nil
         }
@@ -145,7 +189,10 @@ struct FileTransferWork: Identifiable, Sendable {
         do {
             if work[id]?.preparedBytes != update.totalBytes { try prepared(id, total: update.totalBytes) }
             try progress(id, confirmed: update.completedBytes)
-        } catch { work[id]?.failure = .corrupt; publish() }
+        } catch {
+            work[id]?.failure = .corrupt
+            publish()
+        }
     }
     func observed(_ id: UUID, transferID: String, phase: FileTransferPhase) {
         work[id]?.transferID = transferID
@@ -155,83 +202,135 @@ struct FileTransferWork: Identifiable, Sendable {
     func quiesce(deviceID: String) async {
         fencedDevices.insert(deviceID)
         for id in order where work[id]?.deviceID == deviceID {
-            preparationDeadlines.removeValue(forKey: id)?.cancel(); operations[id] = nil; queuedRecovery.remove(id)
+            preparationDeadlines.removeValue(forKey: id)?.cancel()
+            operations[id] = nil
+            queuedRecovery.remove(id)
         }
-        if let active, work[active]?.deviceID == deviceID { task?.cancel(); await task?.value }
+        if let active, work[active]?.deviceID == deviceID {
+            task?.cancel()
+            await task?.value
+        }
         for id in order where work[id]?.deviceID == deviceID { work[id] = nil }
-        order.removeAll { work[$0] == nil }; publish(); startNext()
+        order.removeAll { work[$0] == nil }
+        publish()
+        startNext()
     }
     func resumeAfterPairing(deviceID: String) { fencedDevices.remove(deviceID) }
     func resolve(_ id: UUID, operation: @escaping Operation) {
         guard work[id]?.phase == .preparing else { return }
         preparationDeadlines.removeValue(forKey: id)?.cancel()
-        operations[id] = { .saved(try await operation($0)) }; startNext()
+        operations[id] = { .saved(try await operation($0)) }
+        startNext()
     }
     func reject(_ id: UUID, reason: FileTransferWork.Failure) {
         guard work[id]?.phase == .preparing, active != id else { return }
-        preparationDeadlines.removeValue(forKey: id)?.cancel(); operations[id] = nil
-        work[id]?.phase = .failed; work[id]?.failure = reason; work[id]?.updated = Date(); publish(); startNext()
+        preparationDeadlines.removeValue(forKey: id)?.cancel()
+        operations[id] = nil
+        work[id]?.phase = .failed
+        work[id]?.failure = reason
+        work[id]?.updated = Date()
+        publish()
+        startNext()
     }
     func prepared(_ id: UUID, total: Int64) throws {
         guard total >= 0, work[id] != nil else { throw BulkTransferError.sourceChanged }
-        work[id]?.preparedBytes = total; work[id]?.confirmedBytes = 0; publish()
+        work[id]?.preparedBytes = total
+        work[id]?.confirmedBytes = 0
+        publish()
     }
     func progress(_ id: UUID, confirmed: Int64) throws {
         guard let value = work[id], let total = value.preparedBytes,
-              confirmed >= value.confirmedBytes, confirmed <= total else { throw BulkTransferError.invalidAcknowledgement }
+            confirmed >= value.confirmedBytes, confirmed <= total
+        else { throw BulkTransferError.invalidAcknowledgement }
         work[id]?.confirmedBytes = confirmed
-        if Date().timeIntervalSince(value.updated) >= 0.1 || confirmed == total { work[id]?.updated = Date(); publish() }
+        if Date().timeIntervalSince(value.updated) >= 0.1 || confirmed == total {
+            work[id]?.updated = Date()
+            publish()
+        }
     }
     func reconcile(_ id: UUID, operation: @escaping @MainActor (UUID) async throws -> FileTransferPhase) {
-        guard let phase = work[id]?.phase, [.paused, .checking, .cancelling].contains(phase), active != id else { return }
+        guard let phase = work[id]?.phase, [.paused, .checking, .cancelling].contains(phase), active != id else {
+            return
+        }
         queuedRecovery.insert(id)
-        work[id]?.phase = .preparing; operations[id] = { .reconciled(try await operation($0)) }; publish(); startNext()
+        work[id]?.phase = .preparing
+        operations[id] = { .reconciled(try await operation($0)) }
+        publish()
+        startNext()
     }
     func cancel(_ id: UUID) {
         guard let value = work[id], !terminal(value.phase) else { return }
-        if active == id { task?.cancel() }
-        else if value.phase == .preparing {
-            preparationDeadlines.removeValue(forKey: id)?.cancel(); operations[id] = nil
+        if active == id {
+            task?.cancel()
+        } else if value.phase == .preparing {
+            preparationDeadlines.removeValue(forKey: id)?.cancel()
+            operations[id] = nil
             let recovering = queuedRecovery.remove(id) != nil
             work[id]?.phase = recovering ? .cancelling : .cancelled
-            work[id]?.updated = Date(); publish()
+            work[id]?.updated = Date()
+            publish()
             if recovering { _ = recoverRestored(id, cancel: true) }
             startNext()
         }
     }
     func clearCompleted() {
         for id in order where work[id].map({ terminal($0.phase) }) == true { work[id] = nil }
-        order.removeAll { work[$0] == nil }; publish()
+        order.removeAll { work[$0] == nil }
+        publish()
     }
     private func terminal(_ phase: FileTransferPhase) -> Bool { [.completed, .cancelled, .failed].contains(phase) }
     private func publish() {
-        let completed = order.filter { work[$0].map { terminal($0.phase) } == true }
-        for id in completed.dropLast(historyLimit) { work[id] = nil }
-        for id in completed where work[id].map({ Date().timeIntervalSince($0.updated) > 7 * 86400 }) == true { work[id] = nil }
-        order.removeAll { work[$0] == nil }; rows = order.compactMap { work[$0] }
+        let cutoff = Date().addingTimeInterval(-7 * 86400)
+        var completed = 0
+        for id in order.reversed() {
+            guard let row = work[id], terminal(row.phase) else { continue }
+            completed += 1
+            if completed > historyLimit || row.updated < cutoff { work[id] = nil }
+        }
+        if order.count != work.count { order.removeAll { work[$0] == nil } }
+        rows = order.compactMap { work[$0] }
     }
     private func startNext() {
-        guard active == nil, let id = order.first(where: { work[$0]?.phase == .preparing && !fencedDevices.contains(work[$0]!.deviceID) }) else { return }
+        guard active == nil,
+            let id = order.first(where: { work[$0]?.phase == .preparing && !fencedDevices.contains(work[$0]!.deviceID) }
+            )
+        else { return }
         guard let operation = operations.removeValue(forKey: id) else { return }
         queuedRecovery.remove(id)
-        active = id; work[id]?.phase = .transferring; publish()
+        active = id
+        work[id]?.phase = .transferring
+        publish()
         task = Task { [weak self] in
             guard let self else { return }
-            defer { active = nil; task = nil; publish(); startNext() }
+            defer {
+                active = nil
+                task = nil
+                publish()
+                startNext()
+            }
             do {
                 switch try await operation(id) {
-                case .saved(let url): work[id]?.result = url; work[id]?.phase = .completed
+                case .saved(let url):
+                    work[id]?.result = url
+                    work[id]?.phase = .completed
                 case .reconciled(let phase): work[id]?.phase = phase
                 }
-            } catch BulkTransferError.checking { work[id]?.phase = .checking }
-            catch BulkTransferError.cancellationPending { work[id]?.phase = .cancelling }
-            catch BulkTransferError.paused { work[id]?.phase = .paused }
-            catch BulkTransferError.cancelled { work[id]?.phase = .cancelled }
-            catch is CancellationError { work[id]?.phase = .cancelled }
-            catch DeviceStoreAccessError.removed { work[id]?.phase = .failed; work[id]?.failure = .sourceChanged }
-            catch BulkTransferError.invalidAcknowledgement { work[id]?.phase = .failed; work[id]?.failure = .corrupt }
-            catch BulkTransferError.sourceChanged { work[id]?.phase = .failed; work[id]?.failure = .sourceChanged }
-            catch BulkTransferError.remote(let code) {
+            } catch BulkTransferError.checking { work[id]?.phase = .checking } catch BulkTransferError
+                .cancellationPending
+            { work[id]?.phase = .cancelling } catch BulkTransferError.paused {
+                work[id]?.phase = .paused
+            } catch BulkTransferError.cancelled { work[id]?.phase = .cancelled } catch is CancellationError {
+                work[id]?.phase = .cancelled
+            } catch DeviceStoreAccessError.removed {
+                work[id]?.phase = .failed
+                work[id]?.failure = .sourceChanged
+            } catch BulkTransferError.invalidAcknowledgement {
+                work[id]?.phase = .failed
+                work[id]?.failure = .corrupt
+            } catch BulkTransferError.sourceChanged {
+                work[id]?.phase = .failed
+                work[id]?.failure = .sourceChanged
+            } catch BulkTransferError.remote(let code) {
                 work[id]?.phase = .failed
                 switch code {
                 case .space: work[id]?.failure = .storage
@@ -243,8 +342,10 @@ struct FileTransferWork: Identifiable, Sendable {
                 case .source_changed: work[id]?.failure = .sourceChanged
                 default: work[id]?.failure = .transport
                 }
+            } catch {
+                work[id]?.phase = .failed
+                work[id]?.failure = .transport
             }
-            catch { work[id]?.phase = .failed; work[id]?.failure = .transport }
             work[id]?.updated = Date()
         }
     }

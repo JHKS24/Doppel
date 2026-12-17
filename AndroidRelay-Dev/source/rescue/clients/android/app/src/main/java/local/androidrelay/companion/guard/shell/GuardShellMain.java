@@ -97,7 +97,7 @@ public final class GuardShellMain {
             checkRunning();
             if (physicalRootProbe) {
                 stage = "physical_input";
-                physicalInput = new GuardPhysicalInput(provider, session);
+                physicalInput = GuardPhysicalInput.acquire(provider, session);
             }
             final GuardWindowMetadata watchedWindows = metadata;
             watchdog.scheduleWithFixedDelay(() -> {
@@ -183,7 +183,7 @@ public final class GuardShellMain {
                             stopped.getBoolean("callActive"));
                     }
                 }
-                catch (Exception ignored) {  }
+                catch (Exception ignored) { }
                 try { provider.close(); } catch (Exception ignored) { }
             }
             watchdog.shutdownNow();

@@ -70,7 +70,7 @@ internal class RelayWorkQueues(private val onFailure: (Throwable) -> Unit = {}) 
         val INTERACTIVE = setOf("callState", "callAnswer", "callReject", "callEnd", "callDial", "sendSMS", "smsReceipt", "mmsReceipt",
             "notification", "notificationAction", "notificationClearAll", "mediaCommand", "clipboardSet", "clipboardAck",
             "clipboardImageAck", "clipboardImageCancel", "findPhone", "findPhoneStop", "setDnd", "relayActionReceipt", "phoneControlState", "phoneControl", "latencyProbeStart")
-        val FILE_ACTIONS = setOf("prepareRecent", "phoneMediaOpen", "phoneMediaRead", "phoneMediaClose", "offer", "put", "finish", "get", "ackFile", "transferStatus", "cancel",
+        val FILE_ACTIONS = setOf("prepareRecent", "phoneMediaOpen", "phoneMediaRead", "phoneMediaClose", "folderAccess", "createFolder", "offerInFolder", "offer", "put", "finish", "get", "ackFile", "transferStatus", "cancel",
             "mmsAttachmentPrepare", "mmsAttachmentRead", "mmsAttachmentDiscard", "mmsOffer", "mmsPut", "mmsFinish", "sendMMS",
             "clipboardImageRead", "clipboardImageBegin", "clipboardImagePut", "clipboardImageFinish")
     }

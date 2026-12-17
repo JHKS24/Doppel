@@ -11,34 +11,48 @@ public struct ADBDiscoveredService: Equatable, Sendable {
     public var listing: String { "\(instance)\t\(type)\t\(endpoint.description)" }
     public var hardwareSerial: String? {
         guard type == "_adb-tls-connect._tcp", instance.hasPrefix("adb-"),
-              let split = instance.dropFirst(4).lastIndex(of: "-") else { return nil }
+            let split = instance.dropFirst(4).lastIndex(of: "-")
+        else { return nil }
         let value = String(instance[instance.index(instance.startIndex, offsetBy: 4)..<split])
         return value.isEmpty ? nil : value
     }
     public init?(instance: String, type: String, endpoint: NetworkEndpoint) {
         let type = type.trimmingCharacters(in: CharacterSet(charactersIn: "."))
         guard ["_adb-tls-connect._tcp", "_adb-tls-pairing._tcp", "_adb._tcp"].contains(type),
-              !instance.isEmpty, instance.utf8.count <= 200,
-              instance.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }),
-              WirelessSetupContract.endpoint(endpoint.description) != nil || Self.isIPv6(endpoint.host),
-              !endpoint.host.hasPrefix("169.254.") else { return nil }
-        self.instance = instance; self.type = type; self.endpoint = endpoint
+            !instance.isEmpty, instance.utf8.count <= 200,
+            instance.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }),
+            WirelessSetupContract.endpoint(endpoint.description) != nil || Self.isIPv6(endpoint.host),
+            !endpoint.host.hasPrefix("169.254.")
+        else { return nil }
+        self.instance = instance
+        self.type = type
+        self.endpoint = endpoint
     }
     private static func isIPv6(_ host: String) -> Bool {
         let parts = host.split(separator: "%", omittingEmptySubsequences: false)
-        guard (1...2).contains(parts.count), parts.count == 1 || (!parts[1].isEmpty && parts[1].count <= 32 && parts[1].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") })) else { return false }
+        guard (1...2).contains(parts.count),
+            parts.count == 1
+                || (!parts[1].isEmpty && parts[1].count <= 32
+                    && parts[1].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }))
+        else { return false }
         var address = in6_addr()
         return inet_pton(AF_INET6, String(parts[0]), &address) == 1 && host != "::" && host != "::1"
     }
-    public func matches(serial: String) -> Bool {
+    public static func hardwareSerial(from serial: String) -> String? {
         let suffix = "._adb-tls-connect._tcp"
         let hardware: String
         if serial.hasPrefix("adb-"), serial.hasSuffix(suffix) {
             let instance = String(serial.dropFirst(4).dropLast(suffix.count))
-            guard let split = instance.lastIndex(of: "-") else { return false }
+            guard let split = instance.lastIndex(of: "-") else { return nil }
             hardware = String(instance[..<split])
-        } else { hardware = serial }
-        return type == "_adb-tls-connect._tcp" && !hardware.isEmpty && instance.hasPrefix("adb-" + hardware + "-")
+        } else {
+            hardware = serial
+        }
+        return hardware.isEmpty ? nil : hardware
+    }
+    public func matches(serial: String) -> Bool {
+        guard type == "_adb-tls-connect._tcp", let hardware = Self.hardwareSerial(from: serial) else { return false }
+        return instance.hasPrefix("adb-" + hardware + "-")
     }
     public static func parse(_ text: String) -> [Self] {
         guard text.utf8.count <= 65_536 else { return [] }
@@ -51,7 +65,8 @@ public struct ADBDiscoveredService: Equatable, Sendable {
     public static func union(_ groups: [[Self]]) -> [Self] {
         var result: [Self] = []
         for value in groups.flatMap({ $0 }) where !result.contains(value) {
-            if result.count == 128 { break }; result.append(value)
+            if result.count == 128 { break }
+            result.append(value)
         }
         return result.sorted { $0.listing < $1.listing }
     }
@@ -68,9 +83,13 @@ public protocol ADBServiceDiscovering: Sendable {
         guard browser == nil else { return }
         let next = NWBrowser(for: .bonjour(type: "_adb-tls-connect._tcp", domain: "local."), using: .tcp)
         next.browseResultsChangedHandler = { _, _ in Task { @MainActor in changed() } }
-        browser = next; next.start(queue: DispatchQueue(label: "local.androidrelay.adb-discovery-events"))
+        browser = next
+        next.start(queue: DispatchQueue(label: "local.androidrelay.adb-discovery-events"))
     }
-    public func stop() { browser?.cancel(); browser = nil }
+    public func stop() {
+        browser?.cancel()
+        browser = nil
+    }
     deinit { browser?.cancel() }
 }
 
@@ -78,7 +97,8 @@ struct ADBDiscoveryWindow {
     let browseUntil: TimeInterval
     let resolveUntil: TimeInterval
     init(start: TimeInterval, duration: TimeInterval) {
-        browseUntil = start + duration; resolveUntil = start + duration * 2
+        browseUntil = start + duration
+        resolveUntil = start + duration * 2
     }
     func collecting(at now: TimeInterval, pending: Bool) -> Bool {
         now < browseUntil || (pending && now < resolveUntil)
@@ -94,7 +114,9 @@ public struct SystemADBServiceDiscovery: ADBServiceDiscovering {
             await withCheckedContinuation { continuation in
                 Thread.detachNewThread { continuation.resume(returning: run.collect()) }
             }
-        } onCancel: { run.cancel() }
+        } onCancel: {
+            run.cancel()
+        }
     }
 }
 
@@ -113,26 +135,43 @@ private final class BonjourADBRun: NSObject, NetServiceBrowserDelegate, NetServi
         let window = ADBDiscoveryWindow(start: ProcessInfo.processInfo.systemUptime, duration: duration)
         let loop = RunLoop.current
         for type in ["_adb-tls-connect._tcp.", "_adb-tls-pairing._tcp.", "_adb._tcp."] {
-            let browser = NetServiceBrowser(); browser.delegate = self
+            let browser = NetServiceBrowser()
+            browser.delegate = self
             browser.schedule(in: loop, forMode: .default)
-            browsers.append(browser); browser.searchForServices(ofType: type, inDomain: "local.")
+            browsers.append(browser)
+            browser.searchForServices(ofType: type, inDomain: "local.")
         }
         var browsing = true
-        while window.collecting(at: ProcessInfo.processInfo.systemUptime, pending: !resolving.isEmpty) && !lock.withLock({ cancelled }) {
+        while window.collecting(at: ProcessInfo.processInfo.systemUptime, pending: !resolving.isEmpty)
+            && !lock.withLock({ cancelled })
+        {
             if browsing, ProcessInfo.processInfo.systemUptime >= window.browseUntil {
-                browsers.forEach { $0.stop() }; browsing = false
+                browsers.forEach { $0.stop() }
+                browsing = false
             }
             _ = loop.run(mode: .default, before: Date().addingTimeInterval(0.05))
         }
-        for browser in browsers { browser.stop(); browser.delegate = nil; browser.remove(from: loop, forMode: .default) }
-        for service in pending { service.stop(); service.delegate = nil; service.remove(from: loop, forMode: .default) }
-        browsers = []; pending = []
+        for browser in browsers {
+            browser.stop()
+            browser.delegate = nil
+            browser.remove(from: loop, forMode: .default)
+        }
+        for service in pending {
+            service.stop()
+            service.delegate = nil
+            service.remove(from: loop, forMode: .default)
+        }
+        browsers = []
+        pending = []
         return lock.withLock({ cancelled }) ? [] : ADBDiscoveredService.union([records])
     }
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
         guard pending.count < 48, service.name.utf8.count <= 200 else { return }
-        pending.append(service); resolving.insert(ObjectIdentifier(service)); service.delegate = self
-        service.schedule(in: .current, forMode: .default); service.resolve(withTimeout: duration)
+        pending.append(service)
+        resolving.insert(ObjectIdentifier(service))
+        service.delegate = self
+        service.schedule(in: .current, forMode: .default)
+        service.resolve(withTimeout: duration)
     }
     func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
         resolving.remove(ObjectIdentifier(sender))
@@ -144,14 +183,23 @@ private final class BonjourADBRun: NSObject, NetServiceBrowserDelegate, NetServi
             let host: String? = address.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return nil }
                 let socket = base.assumingMemoryBound(to: sockaddr.self)
-                guard socket.pointee.sa_family == sa_family_t(AF_INET) ||
-                    socket.pointee.sa_family == sa_family_t(AF_INET6) && address.count >= MemoryLayout<sockaddr_in6>.size else { return nil }
+                guard
+                    socket.pointee.sa_family == sa_family_t(AF_INET)
+                        || socket.pointee.sa_family == sa_family_t(AF_INET6)
+                            && address.count >= MemoryLayout<sockaddr_in6>.size
+                else { return nil }
                 var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                guard getnameinfo(socket, socklen_t(address.count), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+                guard
+                    getnameinfo(socket, socklen_t(address.count), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+                        == 0
+                else { return nil }
                 return String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
             }
-            if let host, let record = ADBDiscoveredService(instance: service.name, type: service.type,
-              endpoint: NetworkEndpoint(host: host, port: UInt16(service.port))), records.count < 128 {
+            if let host,
+                let record = ADBDiscoveredService(
+                    instance: service.name, type: service.type,
+                    endpoint: NetworkEndpoint(host: host, port: UInt16(service.port))), records.count < 128
+            {
                 records.append(record)
                 if record.supportsConnection { resolving.remove(ObjectIdentifier(service)) }
             }

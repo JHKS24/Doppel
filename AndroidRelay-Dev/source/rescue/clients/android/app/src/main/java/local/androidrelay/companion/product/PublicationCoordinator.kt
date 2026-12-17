@@ -19,8 +19,9 @@ class PublicationCoordinator(private val root: File, private val target: Publica
         val journal = File(root, manifest.id + ".json")
         val existing = if (journal.exists()) V2JSON.parse(journal.readBytes()) else null
         if (existing != null && (existing["hash"] != manifest.sha256 || (existing["size"] as Number).toLong() != manifest.size)) throw TransferFailure("source_changed")
+        if (existing != null && existing["folderToken"] != manifest.folderToken) throw TransferFailure("conflict")
         fun save(uri: String?, completed: Boolean) = TransferDisk.atomic(journal, V2JSON.encodeObject(mapOf(
-            "hash" to manifest.sha256, "size" to manifest.size, "uri" to uri, "completed" to completed)))
+            "hash" to manifest.sha256, "size" to manifest.size, "uri" to uri, "completed" to completed, "folderToken" to manifest.folderToken)))
         if (existing == null) save(null, false)
         val token = ".android-relay-" + manifest.id
         var uri = existing?.get("uri") as? String ?: target.findPending(token)

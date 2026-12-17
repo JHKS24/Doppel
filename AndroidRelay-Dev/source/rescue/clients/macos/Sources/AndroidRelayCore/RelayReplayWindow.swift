@@ -17,8 +17,9 @@ public struct RelayReplayWindow: Sendable {
         nowEpochMilliseconds: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
     ) -> Bool {
         guard sentAtEpochMilliseconds >= nowEpochMilliseconds - Self.maximumPastMilliseconds,
-              sentAtEpochMilliseconds <= nowEpochMilliseconds + Self.maximumFutureMilliseconds,
-              ids.insert(id).inserted else { return false }
+            sentAtEpochMilliseconds <= nowEpochMilliseconds + Self.maximumFutureMilliseconds,
+            ids.insert(id).inserted
+        else { return false }
         order.append(id)
         if order.count > capacity {
             let expired = order.prefix(order.count - capacity)
@@ -41,12 +42,13 @@ struct V2ReplayWindow {
     }
     mutating func commit(_ counter: UInt64) {
         if let highest, counter > highest {
-            if counter - highest >= Self.size { words = [UInt64](repeating: 0, count: 64) }
-            else {
-                for value in (highest+1)...counter { words[Int((value % Self.size)/64)] &= ~(1 << (value % 64)) }
+            if counter - highest >= Self.size {
+                words = [UInt64](repeating: 0, count: 64)
+            } else {
+                for value in (highest + 1)...counter { words[Int((value % Self.size) / 64)] &= ~(1 << (value % 64)) }
             }
         }
         if highest == nil || counter > highest! { highest = counter }
-        words[Int((counter % Self.size)/64)] |= 1 << (counter % 64)
+        words[Int((counter % Self.size) / 64)] |= 1 << (counter % 64)
     }
 }

@@ -16,7 +16,10 @@ import Foundation
     private final class PreparedFile: @unchecked Sendable {
         let descriptor: Int32
         init(_ descriptor: Int32) { self.descriptor = descriptor }
-        deinit { flock(descriptor, LOCK_UN); Darwin.close(descriptor) }
+        deinit {
+            flock(descriptor, LOCK_UN)
+            Darwin.close(descriptor)
+        }
     }
     private let preparation: Task<PreparedFile?, Never>
     private var file: PreparedFile?
@@ -26,7 +29,8 @@ import Foundation
     }
     func prepare() async { file = await preparation.value }
     nonisolated static func openLockFile(_ url: URL) throws -> Int32 {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let descriptor = Darwin.open(url.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -42,6 +46,9 @@ import Foundation
         return true
     }
     func release() {
-        if owned, let file { flock(file.descriptor, LOCK_UN); owned = false }
+        if owned, let file {
+            flock(file.descriptor, LOCK_UN)
+            owned = false
+        }
     }
 }

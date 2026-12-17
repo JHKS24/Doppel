@@ -12,16 +12,19 @@ import Foundation
         }
     }
     static func makeInbox() -> PermissionRequestInbox {
-        PermissionRequestInbox(supported: { !$0.isPhone }, granted: { category in
-            currentGrant(category) == true
-        }, begin: { category, live in
-            guard live() else { return }
-            switch category {
-            case .macAccessibility: CGReverseScreenInputPlatform.requestFromLocalUserAction()
-            case .macScreenRecording: _ = MacScreenCapturePermission.requestFromLocalUserAction()
-            default: break
-            }
-        })
+        PermissionRequestInbox(
+            supported: { !$0.isPhone },
+            granted: { category in
+                currentGrant(category) == true
+            },
+            begin: { category, live in
+                guard live() else { return }
+                switch category {
+                case .macAccessibility: CGReverseScreenInputPlatform.requestFromLocalUserAction()
+                case .macScreenRecording: _ = MacScreenCapturePermission.requestFromLocalUserAction()
+                default: break
+                }
+            })
     }
 }
 
@@ -35,46 +38,64 @@ import Foundation
     private var clockReady = false
     private let wallNow: () -> Int64
     private let monotonicNow: () -> Int64
-    init(wallNow: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
-         monotonicNow: @escaping () -> Int64 = { Int64(ProcessInfo.processInfo.systemUptime * 1000) }) {
-        self.wallNow = wallNow; self.monotonicNow = monotonicNow
+    init(
+        wallNow: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
+        monotonicNow: @escaping () -> Int64 = { Int64(ProcessInfo.processInfo.systemUptime * 1000) }
+    ) {
+        self.wallNow = wallNow
+        self.monotonicNow = monotonicNow
     }
     deinit { poll?.cancel() }
 
-    func request(_ category: PermissionRequestCategory, transport: PermissionRequestTransport,
-                 selected: @escaping () -> Bool) async -> PermissionRequestSnapshot {
+    func request(
+        _ category: PermissionRequestCategory, transport: PermissionRequestTransport,
+        selected: @escaping () -> Bool
+    ) async -> PermissionRequestSnapshot {
         cancel()
-        var input = PermissionRequestInput(requestID: UUID().uuidString.lowercased(), category: category,
+        var input = PermissionRequestInput(
+            requestID: UUID().uuidString.lowercased(), category: category,
             expiresAtEpochMilliseconds: wallNow() + PermissionRequestContract.maximumLifetimeMilliseconds)
         let record = PermissionRequestRecord(owner: transport.owner, request: input, status: .pending)
-        self.transport = transport; self.selected = selected; current = record
+        self.transport = transport
+        self.selected = selected
+        current = record
         let started = monotonicNow()
         do {
-            guard selected(), await transport.isLive(), current?.id == record.id, current?.snapshot.status == .pending else {
+            guard selected(), await transport.isLive(), current?.id == record.id, current?.snapshot.status == .pending
+            else {
                 throw MacControlErrorCode.stale
             }
             let probe = input.clockProbe
             let sample = try await transport.exchange(probe)
-            let clock = try PermissionRequestClock(probe: probe, reply: sample, startedAt: started, receivedAt: monotonicNow())
-            guard selected(), await transport.isLive(), current?.id == record.id, current?.snapshot.status == .pending else {
+            let clock = try PermissionRequestClock(
+                probe: probe, reply: sample, startedAt: started, receivedAt: monotonicNow())
+            guard selected(), await transport.isLive(), current?.id == record.id, current?.snapshot.status == .pending
+            else {
                 throw MacControlErrorCode.stale
             }
-            input = .init(requestID: input.requestID, category: category, expiresAtEpochMilliseconds: clock.requestDeadline)
+            input = .init(
+                requestID: input.requestID, category: category, expiresAtEpochMilliseconds: clock.requestDeadline)
             current = .init(id: record.id, owner: transport.owner, request: input, status: .pending)
-            deadline = clock.localDeadline; clockReady = true
+            deadline = clock.localDeadline
+            clockReady = true
         } catch {
             if current?.id == record.id, current?.snapshot.status == .pending {
-                current?.snapshot = .init(input, status: (error as? MacControlErrorCode) == .unsupported ? .unsupported : .cancelled)
+                current?.snapshot = .init(
+                    input, status: (error as? MacControlErrorCode) == .unsupported ? .unsupported : .cancelled)
             }
             return current?.id == record.id ? current!.snapshot : .init(input, status: .cancelled)
         }
         await exchange(ticket: record.id, operation: .request)
-        if current?.id == record.id, current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true {
+        if current?.id == record.id,
+            current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
+        {
             poll = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
                     guard let self, self.current?.id == record.id,
-                          self.current?.snapshot.status.isPending == true || self.current?.snapshot.permissionGranted == true else { return }
+                        self.current?.snapshot.status.isPending == true
+                            || self.current?.snapshot.permissionGranted == true
+                    else { return }
                     await self.exchange(ticket: record.id, operation: .status)
                 }
             }
@@ -85,7 +106,8 @@ import Foundation
         let waiter = PhonePermissionCompletionWaiter()
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                waiter.start($current.eraseToAnyPublisher(), requestID: requestID, timeout: timeout, continuation: continuation)
+                waiter.start(
+                    $current.eraseToAnyPublisher(), requestID: requestID, timeout: timeout, continuation: continuation)
                 if Task.isCancelled { waiter.finish() }
             }
         } onCancel: {
@@ -95,17 +117,24 @@ import Foundation
 
     func unavailable(_ category: PermissionRequestCategory, deviceID: String, status: PermissionRequestStatus) {
         cancel()
-        let input = PermissionRequestInput(requestID: UUID().uuidString.lowercased(), category: category,
+        let input = PermissionRequestInput(
+            requestID: UUID().uuidString.lowercased(), category: category,
             expiresAtEpochMilliseconds: wallNow() + 60_000)
-        current = .init(owner: .init(pairingID: "", session: "", route: "", deviceID: deviceID), request: input, status: status)
+        current = .init(
+            owner: .init(pairingID: "", session: "", route: "", deviceID: deviceID), request: input, status: status)
     }
     func cancel() {
         intent = UUID()
-        poll?.cancel(); poll = nil
+        poll?.cancel()
+        poll = nil
         let old = clockReady ? transport : nil
         clockReady = false
-        guard let record = current, record.snapshot.status.isPending || record.snapshot.permissionGranted else { transport = nil; return }
-        current?.snapshot = .init(record.request, status: .cancelled); transport = nil
+        guard let record = current, record.snapshot.status.isPending || record.snapshot.permissionGranted else {
+            transport = nil
+            return
+        }
+        current?.snapshot = .init(record.request, status: .cancelled)
+        transport = nil
         Task {
             guard let old, await old.isLive() else { return }
             _ = try? await old.exchange(record.request.withOperation(.cancel))
@@ -113,38 +142,56 @@ import Foundation
     }
     private func exchange(ticket: UUID, operation: PermissionRequestOperation) async {
         guard let record = current, record.id == ticket,
-              record.snapshot.status.isPending || record.snapshot.permissionGranted, let transport else { return }
+            record.snapshot.status.isPending || record.snapshot.permissionGranted, let transport
+        else { return }
         guard selected(), await transport.isLive(), current?.id == ticket, selected(),
-              current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true else {
-            if current?.id == ticket, current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true {
+            current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
+        else {
+            if current?.id == ticket,
+                current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
+            {
                 current?.snapshot = .init(record.request, status: .cancelled)
             }
             return
         }
         guard operation == .status || record.snapshot.status != .pending || monotonicNow() < deadline else {
-            current?.snapshot = .init(record.request, status: .expired); return
+            current?.snapshot = .init(record.request, status: .expired)
+            return
         }
         do {
             let result = try await transport.exchange(record.request.withOperation(operation))
             try result.validate()
-            guard current?.id == ticket, current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true else { return }
+            guard current?.id == ticket,
+                current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
+            else { return }
             guard selected(), await transport.isLive(), current?.id == ticket, selected(),
-                  current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true else {
-                if current?.id == ticket, current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true {
+                current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
+            else {
+                if current?.id == ticket,
+                    current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
+                {
                     current?.snapshot = .init(record.request, status: .cancelled)
                 }
                 return
             }
             guard result.matches(record.request), result.status != .pending || monotonicNow() < deadline else {
-                current?.snapshot = .init(record.request, status: .expired); return
+                current?.snapshot = .init(record.request, status: .expired)
+                return
             }
             current?.snapshot = result
         } catch {
-            guard current?.id == ticket, current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true else { return }
+            guard current?.id == ticket,
+                current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
+            else { return }
             if operation == .status, Self.isTransientStatusError(error),
                 (record.snapshot.status != .pending || monotonicNow() < deadline), selected(), await transport.isLive(),
-                current?.id == ticket, selected() { return }
-            current?.snapshot = .init(record.request, status: record.snapshot.status == .pending && monotonicNow() >= deadline ? .expired : .cancelled)
+                current?.id == ticket, selected()
+            {
+                return
+            }
+            current?.snapshot = .init(
+                record.request,
+                status: record.snapshot.status == .pending && monotonicNow() >= deadline ? .expired : .cancelled)
         }
     }
     private static func isTransientStatusError(_ error: Error) -> Bool {
@@ -152,7 +199,9 @@ import Foundation
         if case ProductError.notConnected = error { return true }
         if case CommandRunnerError.timeout = error { return true }
         if let error = error as? V2Error { return [.busy, .closed, .handshakeTimeout].contains(error) }
-        if let error = error as? URLError { return [.timedOut, .networkConnectionLost, .notConnectedToInternet].contains(error.code) }
+        if let error = error as? URLError {
+            return [.timedOut, .networkConnectionLost, .notConnectedToInternet].contains(error.code)
+        }
         return false
     }
 }
@@ -162,21 +211,29 @@ import Foundation
     private var observation: AnyCancellable?
     private var expiry: Task<Void, Never>?
 
-    func start(_ states: AnyPublisher<PermissionRequestRecord?, Never>, requestID: String,
-               timeout: Duration, continuation: CheckedContinuation<Void, Never>) {
+    func start(
+        _ states: AnyPublisher<PermissionRequestRecord?, Never>, requestID: String,
+        timeout: Duration, continuation: CheckedContinuation<Void, Never>
+    ) {
         self.continuation = continuation
         observation = states.sink { [weak self] record in
             if record?.request.requestID != requestID || record?.snapshot.status.isPending != true { self?.finish() }
         }
-        guard self.continuation != nil else { observation = nil; return }
+        guard self.continuation != nil else {
+            observation = nil
+            return
+        }
         expiry = Task { [weak self] in
             do { try await Task.sleep(for: timeout) } catch { return }
             self?.finish()
         }
     }
     func finish() {
-        observation = nil; expiry?.cancel(); expiry = nil
-        let pending = continuation; continuation = nil
+        observation = nil
+        expiry?.cancel()
+        expiry = nil
+        let pending = continuation
+        continuation = nil
         pending?.resume()
     }
 }

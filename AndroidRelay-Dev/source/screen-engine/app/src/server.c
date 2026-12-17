@@ -498,8 +498,6 @@ connect_and_read_byte(struct sc_intr *intr, sc_socket socket,
     }
 
     if (!relay_private_authenticate(intr, socket, 0)) return false;
-    // Gateway media may arrive after local handoff. Authenticate the remaining
-    // local lanes before spending time on that first remote video byte.
     if (relay_private_enabled && getenv("ANDROID_RELAY_GATEWAY_PROFILE")) return true;
     char byte;
     // the connection may succeed even if the server behind the "adb tunnel"
@@ -978,7 +976,6 @@ sc_server_kill_adb_if_requested(struct sc_server *server) {
     }
 }
 
-// C7 owns remote bootstrap before spawning this process. No ADB code runs here.
 static int
 run_gateway_server(struct sc_server *server) {
     if (!relay_private_init() || !relay_private_enabled || !server->params.tunnel_port) goto failed;

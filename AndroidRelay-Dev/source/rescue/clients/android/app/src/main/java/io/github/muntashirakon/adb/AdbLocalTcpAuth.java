@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.PrivateKey;
 
-/** One signature from the phone's already-paired key; never offers a new public key. */
 final class AdbLocalTcpAuth {
     private final PrivateKey key;
     private boolean sent;

@@ -13,7 +13,7 @@ class V2CapabilityOffer(capabilities: List<String>) {
         const val MARKER = "capabilityExtensionsV1"
         val extensionOnly = setOf("phoneNumberIdentityV1", V2Capabilities.TRAFFIC_EPOCH, "macTrackpadV1", "retainedSelfUpdateV2", "notificationRetentionV1", "macMediaV1", "independentVideoV1",
             "helperSyncV1", "helperSyncV1Minor1", "helperSyncV1Minor2", "helperSyncV1Minor3",
-            "macNotificationsV1", "phoneFeatureEnableV1", "reverseScreenV1",
+            "macNotificationsV1", "doppChatV1", "phoneFeatureEnableV1", "reverseScreenV1",
             "reverseScreenInputV1", "reverseScreenTextV1", "phoneMediaRangesV1", "galaxyWebcamV1", "phoneControlV1", "adbUserEnableV1", "connectionDebuggingV1", "wirelessAdbRestoreConsentV1", "nativePeerReadyV1")
             .plus(local.androidrelay.companion.permissions.PermissionRequestContract.CAPABILITY)
             .plus(V2Capabilities.MAC_PERMISSION_STATE)

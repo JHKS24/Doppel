@@ -16,9 +16,14 @@ public final class GatewayRealtimeControl: @unchecked Sendable {
     private var waiting: [(String, CheckedContinuation<Void, Error>)] = []
     private static let maximumPending = 64
 
-    public init(router: GatewayRouter, route: String, resource: String,
-                sendFrame: @escaping @Sendable (Data) async throws -> Void) {
-        self.router = router; self.route = route; self.resource = resource; self.sendFrame = sendFrame
+    public init(
+        router: GatewayRouter, route: String, resource: String,
+        sendFrame: @escaping @Sendable (Data) async throws -> Void
+    ) {
+        self.router = router
+        self.route = route
+        self.resource = resource
+        self.sendFrame = sendFrame
     }
 
     public func send(_ bytes: Data) async throws {
@@ -32,10 +37,14 @@ public final class GatewayRealtimeControl: @unchecked Sendable {
         guard command.operation == .screenControl, command.resourceID == resource else { throw GatewayError.wrongRoute }
         try await reserve(command.requestID)
         do {
-            guard router.onControlCompletion(command.requestID, perform: { [weak self] in
-                guard let self else { return }
-                self.release(command.requestID)
-            }) else { throw GatewayError.closed }
+            guard
+                router.onControlCompletion(
+                    command.requestID,
+                    perform: { [weak self] in
+                        guard let self else { return }
+                        self.release(command.requestID)
+                    })
+            else { throw GatewayError.closed }
             try Task.checkCancellation()
             try await sendFrame(bytes)
             try lock.withLock { guard !closed else { throw GatewayError.closed } }
@@ -48,13 +57,16 @@ public final class GatewayRealtimeControl: @unchecked Sendable {
     public func receive(_ bytes: Data) throws {
         guard !bytes.isEmpty, bytes.count <= Self.maximumFrameBytes else { throw V2Error.size }
         let result = try V2JSON.decode(V2GatewayResult.self, from: bytes)
-        guard result.resourceID == resource || (!result.ok && result.resourceID == nil) else { throw GatewayError.wrongRoute }
+        guard result.resourceID == resource || (!result.ok && result.resourceID == nil) else {
+            throw GatewayError.wrongRoute
+        }
         let claimed = try lock.withLock {
             guard !closed else { throw GatewayError.closed }
             return pending.contains(result.requestID)
         }
         guard claimed else { return }
-        _ = try router.receive(V2OpenedRecord(kind: .screenControl, counter: 0, plaintext: bytes, message: result), route: route)
+        _ = try router.receive(
+            V2OpenedRecord(kind: .screenControl, counter: 0, plaintext: bytes, message: result), route: route)
     }
 
     private func reserve(_ id: String) async throws {
@@ -62,15 +74,27 @@ public final class GatewayRealtimeControl: @unchecked Sendable {
             try Task.checkCancellation()
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
-                if closed { lock.unlock(); continuation.resume(throwing: GatewayError.closed) }
-                else if Task.isCancelled { lock.unlock(); continuation.resume(throwing: CancellationError()) }
-                else if pending.contains(id) || waiting.contains(where: { $0.0 == id }) {
-                    lock.unlock(); continuation.resume(throwing: V2Error.replay)
+                if closed {
+                    lock.unlock()
+                    continuation.resume(throwing: GatewayError.closed)
+                } else if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                } else if pending.contains(id) || waiting.contains(where: { $0.0 == id }) {
+                    lock.unlock()
+                    continuation.resume(throwing: V2Error.replay)
                 } else if pending.count < Self.maximumPending {
-                    pending.insert(id); lock.unlock(); continuation.resume()
-                } else { waiting.append((id, continuation)); lock.unlock() }
+                    pending.insert(id)
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    waiting.append((id, continuation))
+                    lock.unlock()
+                }
             }
-        } onCancel: { self.release(id) }
+        } onCancel: {
+            self.release(id)
+        }
     }
     private func release(_ id: String) {
         var cancelled: CheckedContinuation<Void, Error>?
@@ -78,7 +102,9 @@ public final class GatewayRealtimeControl: @unchecked Sendable {
         lock.lock()
         if let index = waiting.firstIndex(where: { $0.0 == id }) { cancelled = waiting.remove(at: index).1 }
         if pending.remove(id) != nil, !closed, !waiting.isEmpty {
-            let next = waiting.removeFirst(); pending.insert(next.0); admitted = next.1
+            let next = waiting.removeFirst()
+            pending.insert(next.0)
+            admitted = next.1
         }
         lock.unlock()
         cancelled?.resume(throwing: CancellationError())
@@ -88,8 +114,10 @@ public final class GatewayRealtimeControl: @unchecked Sendable {
     public func close() {
         let (ids, waiters) = lock.withLock {
             closed = true
-            let ids = pending, waiters = waiting
-            pending.removeAll(); waiting.removeAll()
+            let ids = pending
+            let waiters = waiting
+            pending.removeAll()
+            waiting.removeAll()
             return (ids, waiters)
         }
         for (_, waiter) in waiters { waiter.resume(throwing: GatewayError.closed) }

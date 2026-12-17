@@ -124,7 +124,7 @@ internal class HelperRuntime internal constructor(private val app: Context,
                     }
                     runCatching { c.catalog.refresh() }; state.reload(); delay(86_400_000)
                 }
-            } catch (_: Exception) {  }
+            } catch (_: Exception) { }
         }
     }
     private suspend fun peerCredentials():JSONObject {
@@ -161,16 +161,16 @@ internal class HelperRuntime internal constructor(private val app: Context,
         keyOffers.clearUnlessPairing(binding)
         if (!peerState(binding).first) keyOffers.clear()
         state.refreshBudget()
-    } catch (_: Exception) {  } }
+    } catch (_: Exception) { } }
     fun peerChanged() = scope.launch { try {
         val binding=primaryPairing()
         components.await().engine.pairingChanged(binding)
         keyOffers.clearUnlessPairing(binding)
         if (!peerState(binding).first) keyOffers.clear()
         runCatching { components.await().sync.exchange() }; state.reload()
-    } catch (_: Exception) {  } }
+    } catch (_: Exception) { } }
     fun resume() = scope.launch { try { components.await().actions.reconcileWatches(); state.reload() }
-        catch (_: Exception) {  } }
+        catch (_: Exception) { } }
     companion object {
         @Volatile private var instance: HelperRuntime? = null
         private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
