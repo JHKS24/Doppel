@@ -42,7 +42,23 @@ import SwiftUI
         clear: { [weak self] item, device in
             await self?.collections.dismissDoppNotice(item, device: device) == true
         },
-        summarize: { try await AIConnections.shared.summarize(account: $0, format: $1, items: $2) })
+        summarize: { try await AIConnections.shared.summarize(account: $0, format: $1, items: $2) },
+        announce: { [weak self] id, title, body in
+            guard let self else { return }
+            _ = await localStatusNotifications.postStatus(
+                title: title, body: body, audible: false,
+                statusID: "dopp.auto." + (id?.uuidString ?? "digest"),
+                category: id == nil ? nil : RelayUserNotifications.doppAutoCategory)
+            DoppVoice.shared.say(
+                title + "\n" + body, busy: [ProductCallState.State.ringing, .active].contains(phone.callState.state))
+        },
+        waiting: { [weak self] entry in
+            self?.collections.notifications.contains { DoppNotice.fingerprint($0) == entry.source } == true
+        })
+    lazy var doppPhone = DoppPhoneSync(
+        agent: doppAgent, settings: doppAgent.autoSettings,
+        route: { [weak self] in self?.service.doppPhoneRoute ?? self?.mobileData.doppPhoneRoute },
+        connected: { [weak self] in self.map { $0.service.isConnected || $0.mobileData.state.isConnected } == true })
     var unlockRecordings = MirrorLabUnlockOwner.shared
     lazy var recordedUnlock: any RecordedUnlockPort = makeRecordedUnlock()
     lazy var keyboardLanguageSync = makeKeyboardLanguageSync()
@@ -556,6 +572,14 @@ import SwiftUI
                             pairingID: pairingID, until: seconds > 0 ? Date().addingTimeInterval(seconds) : nil)
                     })
             }
+            Task {
+                await handler.setDoppReminders { [weak self] device in
+                    guard let self, !isPhone, service.mainDeviceID == device || mobileData.deviceID == device else {
+                        return
+                    }
+                    doppPhone.nudge()
+                }
+            }
         }
         preferences.$policy.map(\.appearance).removeDuplicates()
             .sink { [weak self] name in
@@ -573,6 +597,10 @@ import SwiftUI
             .sink { [weak self] link in self?.mirrorLinkChanged(link) }
             .store(in: &subscriptions)
         if startsBackgroundWork && !phone {
+            doppAgent.phone = doppPhone
+            doppPhone.watch(
+                service.objectWillChange.merge(with: mobileData.objectWillChange).map { _ in () }
+                    .debounce(for: .milliseconds(300), scheduler: RunLoop.main).eraseToAnyPublisher())
             service.objectWillChange.merge(with: preferences.objectWillChange)
                 .debounce(for: .seconds(1), scheduler: RunLoop.main)
                 .map { [weak service] _ -> String? in

@@ -136,12 +136,12 @@ struct NotificationsPage: View {
         }
         .toolbarSearch(text: $search, prompt: L10n.render("알림 검색"))
         .modifier(
-            WorkspaceActions(minimumWidth: 804) {
+            WorkspaceActions(minimumWidth: 884) {
                 Button {
                     DoppActivityWindow.shared.open(root)
                 } label: {
-                    Label(L10n.render("모아보기"), systemImage: "tray.full").labelStyle(.titleAndIcon)
-                }.help(L10n.render("모아보기와 알림 규칙"))
+                    Label(L10n.render("Dopp 알림"), systemImage: "tray.full").labelStyle(.titleAndIcon)
+                }
                 ProductNotificationDeliveryMenu(collection: collection).labelStyle(.titleAndIcon)
                     .buttonStyle(RelayActionButtonStyle())
                 Picker(

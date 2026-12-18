@@ -104,5 +104,5 @@ codesign --verify --deep --strict "$KIT/work/build/clone-package/Doppel.app"
 ```
 
 The signed APK is under `clients/android/app/build/outputs/apk/clone/release`.
-The version is 1.0.1, with Mac build 337 and Android versionCode
-270. Use higher, unused build numbers before distributing an update.
+The version is 1.0.1, with Mac build 351 and Android versionCode
+277. Use higher, unused build numbers before distributing an update.

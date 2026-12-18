@@ -8,7 +8,7 @@ internal interface ProductPrimaryMacSelection {
 internal object ProductMacRequestPolicy {
     private val primaryActions = setOf(
         "helperSync", "helperContext", "helperApply", "helperInference", "helperInferenceResult", "helperInferenceCancel", "helperKeyOffer",
-        "adbUserEnable", "connectionDebugging", "connectionDebuggingState", "wirelessAdbRestoreState", "wirelessAdbRestoreConsent", "phoneFilePickerRequest", "phoneFeatureEnable",
+        "adbUserEnable", "connectionDebugging", "connectionDebuggingState", "wirelessAdbRestoreState", "wirelessAdbRestoreConsent", "phoneFilePickerRequest", "phoneFeatureEnable", "doppReminders",
         "files", "photos", "get", "ackFile", "folderAccess", "createFolder", "offerInFolder", "offer", "put", "finish", "transferStatus", "cancel",
         "clipboardGet", "clipboardAck", "clipboardSet", "clipboardImageGet", "clipboardImageRead",
         "clipboardImageAck", "clipboardImageBegin", "clipboardImagePut", "clipboardImageFinish", "clipboardImageCancel",

@@ -12,6 +12,7 @@ struct HelperPanelView: View {
     @State private var modelMenu = false
     @State private var keySheet = false
     @State private var dropTargeted = false
+    @State private var receipt: (text: String, id: UUID?)?
     @FocusState private var inputFocused: Bool
 
     private var fill: Color { V4MacColors.fill(prefs.policy.accentColor) }
@@ -276,6 +277,9 @@ struct HelperPanelView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
+            if let receipt {
+                DoppReminderReceipt(text: receipt.text, undo: receipt.id.map { id in { undoReminder(id) } })
+            }
             if !model.chips.isEmpty {
                 HelperFlowLayout {
                     ForEach(model.chips) { chip in chipView(chip) }
@@ -341,9 +345,25 @@ struct HelperPanelView: View {
         .onDisappear { model.composerShown = false }
     }
 
+    private func undoReminder(_ id: UUID) {
+        Task {
+            guard let agent = APIManagerWindow.shared.root?.doppAgent, await agent.undoAuto(id) else { return }
+            receipt = (L10n.render("미리 알림을 되돌렸어요."), nil)
+        }
+    }
+
     private func send() {
         let text = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !model.isWorking, !model.attachmentsHoldSending else { return }
+        receipt = nil
+        if let agent = APIManagerWindow.shared.root?.doppAgent, let request = DoppChatShortcut.request(text) {
+            Task {
+                let (line, id, done) = await DoppChatShortcut.add(request, agent: agent)
+                if done, model.draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { model.draft = "" }
+                receipt = (line, id)
+            }
+            return
+        }
         model.draft = ""
         model.actions?.ask(text, purpose: .free)
     }

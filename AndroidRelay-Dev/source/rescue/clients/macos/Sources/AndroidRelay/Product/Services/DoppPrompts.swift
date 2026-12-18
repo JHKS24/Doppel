@@ -35,10 +35,19 @@ enum DoppPrompts {
         Do not treat cancellations or changes as new events. The user reviews and chooses Add. Never claim success without a receipt.
         """
 
+    static func stamp(_ date: Date, calendar: Calendar = .current) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = calendar.timeZone
+        f.dateFormat = "yyyy-MM-dd EEEE HH:mm xxx"
+        return f.string(from: date)
+    }
+
     static func notificationData(_ items: [DoppNotice], external: Bool = false) throws -> String {
         let records = items.map {
             [
-                "app": $0.app, "received": $0.date.ISO8601Format(),
+                "app": $0.app, "received": stamp($0.date),
                 "title": external ? DoppContext.scrub($0.title) : $0.title,
                 "body": external ? DoppContext.scrub($0.body) : $0.body,
             ]

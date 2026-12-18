@@ -96,7 +96,8 @@ struct DoppRuleEditor: View {
                         }
                         if rule.action == .brief { summary }
                         if rule.action == .event || rule.action == .reminder {
-                            Text(L10n.render("모아보기에서 초안을 확인한 뒤 추가할 수 있어요.")).font(.callout).foregroundStyle(.secondary)
+                            Text(L10n.render("모아둔 알림에서 초안을 확인한 뒤 추가할 수 있어요.")).font(.callout).foregroundStyle(
+                                .secondary)
                         }
                         if rule.action != .collect || rule.dismissAfterSaving {
                             Picker(L10n.render("처리 시각"), selection: $rule.cadence) {

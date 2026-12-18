@@ -117,6 +117,14 @@ class ProductAPI internal constructor(internal val context: Context, internal va
             kotlinx.coroutines.runBlocking {
                 receiveHelper(helper,pairingID,primaryAuthority)
             }
+        } else if (request.action == DoppReminders.ACTION) {
+            check(primaryAuthority() && DoppReminders.CAPABILITY in channel.negotiatedCapabilities) { "permission" }
+            require(request.parameters.keys == setOf("payload")) { "invalid" }
+            val payload = request.parameters.getValue("payload") as? String ?: error("invalid")
+            require(payload.toByteArray(Charsets.UTF_8).size <= 262_144) { "size" }
+            val reply = DoppReminders.receive(context, pairingID, JSONObject(payload))
+            check(primaryAuthority()) { "permission" }
+            reply
         } else if (request.action == local.androidrelay.companion.bridge.RemoteResumeEndpoint.ACTION) {
             check(shellAuthority() && local.androidrelay.companion.bridge.RemoteResumeEndpoint.CAPABILITY in channel.negotiatedCapabilities) { "permission" }
             require(request.parameters.isEmpty()) { "invalid" }

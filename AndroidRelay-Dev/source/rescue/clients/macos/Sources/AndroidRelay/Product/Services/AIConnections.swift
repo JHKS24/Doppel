@@ -216,7 +216,7 @@ import Foundation
         let data = try DoppPrompts.notificationData(items, external: true)
         let requested = format.isEmpty ? "" : "\nOwner's formatting preference: " + format
         return try await infer(
-            [.init(isUser: true, text: data)], via: account, key: key,
+            [.init(isUser: true, text: "Now: " + DoppPrompts.stamp(Date()) + "\n" + data)], via: account, key: key,
             instructions: DoppPrompts.digest + requested)
     }
 

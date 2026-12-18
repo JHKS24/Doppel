@@ -4,7 +4,7 @@ import local.androidrelay.companion.permissions.*
 
 enum class MacControlAction(val wireValue: String) {
     HELPER_SYNC("helperSync"), HELPER_CONTEXT("helperContext"), HELPER_APPLY("helperApply"), HELPER_INFERENCE("helperInference"), HELPER_INFERENCE_RESULT("helperInferenceResult"), HELPER_INFERENCE_CANCEL("helperInferenceCancel"),
-    DOPP_CHAT("doppChat"),
+    DOPP_CHAT("doppChat"), DOPP_REMINDERS("doppReminders"),
     GET_STATE("getState"),
     LOCK("lock"),
     SET_BRIGHTNESS("setBrightness"),
@@ -85,6 +85,7 @@ object MacControlPolicy {
         if (command.action !in setOf(MacControlAction.FIND_MAC, MacControlAction.STOP_FIND_MAC) && command.findToken != null) return null
         return when (command.action) {
             MacControlAction.DOPP_CHAT -> command.takeIf { it.value == null && it.muted == null && it.dopp?.valid() == true }
+            MacControlAction.DOPP_REMINDERS -> command.takeIf { it.value == null && it.muted == null }
             MacControlAction.HELPER_SYNC, MacControlAction.HELPER_CONTEXT, MacControlAction.HELPER_APPLY,MacControlAction.HELPER_INFERENCE,MacControlAction.HELPER_INFERENCE_RESULT,MacControlAction.HELPER_INFERENCE_CANCEL -> command.takeIf { it.value == null && it.muted == null && it.helper != null && it.action.wireValue == "helper" + it.helper.value.getString("kind").replaceFirstChar(Char::uppercaseChar) }
             MacControlAction.PERMISSION_REQUEST -> command.takeIf {
                 it.value == null && it.muted == null && it.permission?.valid() == true && !it.permission.category.phone }

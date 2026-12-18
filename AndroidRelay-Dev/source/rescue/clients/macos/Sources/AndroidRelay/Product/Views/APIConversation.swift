@@ -11,6 +11,7 @@ struct APIConversation: View {
     @State private var usage: AIConnection?
     @State private var plan: DoppPlan?
     @State private var receipt: String?
+    @State private var reminder: UUID?
     let settings: () -> Void
     private var root: ProductRoot? { APIManagerWindow.shared.root }
 
@@ -24,8 +25,8 @@ struct APIConversation: View {
                     Button {
                         DoppActivityWindow.shared.open(root)
                     } label: {
-                        Label(L10n.render("모아보기와 알림 규칙"), systemImage: "tray.full")
-                    }.help(L10n.render("모아보기와 알림 규칙"))
+                        Label(L10n.render("Dopp 알림"), systemImage: "tray.full")
+                    }.help(L10n.render("Dopp 알림"))
                 }
                 Button {
                     accounts.clearChat()
@@ -50,7 +51,7 @@ struct APIConversation: View {
                                 scope = true
                             }
                             Button(L10n.render("알림 정리")) {
-                                if let root { DoppActivityWindow.shared.open(root, rules: true) }
+                                if let root { DoppActivityWindow.shared.open(root, page: .rules) }
                             }
                             Button(L10n.render("일정 추가")) { startPlan(event: true) }
                         }
@@ -62,7 +63,8 @@ struct APIConversation: View {
                     Label(issue, systemImage: "exclamationmark.triangle.fill").font(.callout)
                         .foregroundStyle(RelayStatusColor.danger).padding(.horizontal, 18)
                 } else if let receipt {
-                    Text(receipt).font(.callout).foregroundStyle(.secondary)
+                    DoppReminderReceipt(text: receipt, undo: reminder.map { id in { undoReminder(id) } }).padding(
+                        .horizontal, 18)
                 }
                 composer(item).padding(16)
             } else {
@@ -83,6 +85,7 @@ struct APIConversation: View {
         }
         .onChange(of: accounts.selectedID) { _, _ in
             receipt = nil
+            reminder = nil
             focused = true
         }
         .onChange(of: accounts.running, initial: true) { _, busy in if !busy { focused = true } }
@@ -176,7 +179,7 @@ struct APIConversation: View {
                         Button(L10n.render("일정 추가")) { startPlan(event: true) }
                         Button(L10n.render("미리 알림 추가")) { startPlan(event: false) }
                         if let root {
-                            Button(L10n.render("알림 규칙")) { DoppActivityWindow.shared.open(root, rules: true) }
+                            Button(L10n.render("규칙 관리")) { DoppActivityWindow.shared.open(root, page: .rules) }
                             Divider()
                             Button(L10n.render("대화 이어가기")) { sharing = true }
                         }
@@ -225,7 +228,25 @@ struct APIConversation: View {
 
     private func submit() {
         receipt = nil
+        reminder = nil
+        if let root, let request = DoppChatShortcut.request(accounts.draft) {
+            Task {
+                let (line, id, done) = await DoppChatShortcut.add(request, agent: root.doppAgent)
+                if done { accounts.draft = "" }
+                receipt = line
+                reminder = id
+            }
+            return
+        }
         accounts.send(extra: attached.isEmpty ? nil : attached.joined(separator: "\n"))
+    }
+
+    private func undoReminder(_ id: UUID) {
+        Task {
+            guard let root, await root.doppAgent.undoAuto(id) else { return }
+            receipt = L10n.render("미리 알림을 되돌렸어요.")
+            reminder = nil
+        }
     }
 
     private func startPlan(event: Bool, text: String? = nil) {

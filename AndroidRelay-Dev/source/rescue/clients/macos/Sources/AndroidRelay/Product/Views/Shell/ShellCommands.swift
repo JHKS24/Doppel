@@ -45,6 +45,8 @@ public struct RelayShellCommands: Commands {
                 Button(section.title) { root.showMainSection(section) }
                     .keyboardShortcut(KeyEquivalent(section.shortcut.first!), modifiers: .command)
             }
+            Button(L10n.render("Dopp 알림")) { DoppActivityWindow.shared.open(root) }
+                .keyboardShortcut(DoppActivityWindow.shortcut, modifiers: DoppActivityWindow.shortcutModifiers)
             Divider()
             Button(navigation.sidebarVisible ? L10n.render("사이드바 숨기기") : L10n.render("사이드바 보기")) {
                 navigation.sidebarVisible.toggle()
@@ -195,6 +197,10 @@ struct ShellKeyboardShortcuts: View {
                         Text(section.title)
                         Text("⌘" + section.shortcut).foregroundStyle(.secondary)
                     }
+                }
+                GridRow {
+                    Text(L10n.render("Dopp 알림"))
+                    Text(DoppActivityWindow.shortcutDisplay).foregroundStyle(.secondary)
                 }
                 GridRow {
                     Text(L10n.render("폰 화면 열기/닫기"))

@@ -31,6 +31,8 @@ object RelayStartupCoordinator {
         local.androidrelay.companion.product.AccessibilityUpdateRecovery.ensure(context)
         val settings = ProductSettings(context)
         local.androidrelay.companion.product.PhoneOff.restore(context)
+        runCatching { local.androidrelay.companion.product.DoppReminders.restore(context) }
+            .onFailure { Log.w(TAG, "Unable to restore Dopp reminders", it) }
         if (settings.off) return false
         PhonePauseExpiry.restore(context)
         local.androidrelay.companion.adb.ConnectionDebugging.reconcileAsync(context)

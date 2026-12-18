@@ -478,10 +478,32 @@ enum SettingsSearchIndex {
                     L10n.render("오류 코드", language: language), L10n.render("기술 정보", language: language),
                 ]),
             .init(
-                id: "helper-notification-rules", page: .privacyHelp,
-                label: L10n.render("모아보기와 알림 규칙", language: language),
+                id: "helper-notification-auto", page: .privacyHelp,
+                label: L10n.render("알림 알아서 챙기기", language: language),
                 keywords: [
-                    "Dopp", L10n.render("미리 알림", language: language), L10n.render("일정 추가", language: language),
+                    "Dopp", L10n.render("미리 알림", language: language), L10n.render("오늘 챙길 것", language: language),
+                    L10n.render("소리로 읽기", language: language),
+                ]),
+            .init(
+                id: "helper-notification-phone", page: .privacyHelp, label: L10n.render("폰에서도 알리기", language: language),
+                keywords: [
+                    "Dopp", L10n.render("미리 알림", language: language), L10n.render("챙긴 일", language: language),
+                    "Android",
+                ]),
+            .init(
+                id: "helper-dopp-memory", page: .privacyHelp, label: L10n.render("Dopp가 알아둘 것", language: language),
+                keywords: [
+                    "Dopp", L10n.render("나를 부르는 말", language: language), L10n.render("사람", language: language),
+                    L10n.render("중요", language: language),
+                ]),
+            .init(
+                id: "helper-notification-rules", page: .privacyHelp, label: L10n.render("Dopp 알림", language: language),
+                keywords: [
+                    "Dopp", L10n.render("모아보기와 알림 규칙", language: language), L10n.render("모아보기", language: language),
+                    L10n.render("알림 규칙", language: language), L10n.render("규칙", language: language),
+                    L10n.render("규칙 관리", language: language), L10n.render("챙긴 일", language: language),
+                    L10n.render("분류", language: language), L10n.render("미리 알림", language: language),
+                    L10n.render("일정 추가", language: language),
                     L10n.render("요약", language: language),
                 ]),
             .init(

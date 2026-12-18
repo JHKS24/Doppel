@@ -300,6 +300,10 @@ internal class V4Shell(
         showShellApproval(HelperScreenModel.state.shellApproval)
         showRunPause(HelperScreenModel.state.runPause)
         openNotifiedCard()
+        if (local.androidrelay.companion.product.DoppReminders.openRequested) {
+            local.androidrelay.companion.product.DoppReminders.openRequested = false
+            V4DoppReminders(activity, palette, sortedTab = local.androidrelay.companion.product.DoppReminders.openSorted).show()
+        }
         showKeyOffer(HelperScreenModel.state.keyOffer)
         showOfferResult(HelperScreenModel.state.keyOfferResult)
         showPlanNotice(HelperScreenModel.state.planNoticePending)
@@ -962,8 +966,18 @@ internal class V4Shell(
         addView(ui.caption(UiText.text("알림, 문자, 전화는 Mac에서 보고 답해요. 여기서는 켜고 끄거나 권한을 확인해요. 항목을 누르면 해당 기능 페이지로 이동해요.")),
             LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = theme.dp(12) })
         addView(group(V4Features.order.map(::featureListRow)))
+        addView(group(listOf(doppRow())), LinearLayout.LayoutParams(-1, -2).apply { topMargin = theme.dp(8) })
         addView(label(UiText.text("권한")))
         addView(pages.permissionRows { callbacks.requestAccess(it) })
+    }
+
+    private fun doppRow(): View {
+        val book = local.androidrelay.companion.product.DoppReminders.book(activity)
+        val today = book.today.values.sum()
+        val detail = if (book.enabled) UiText.format("오늘 {0}개", today.toString()) else ""
+        return ui.settingsRow("list", UiText.text("Dopp 알림"), detail, null, action = {
+            V4DoppReminders(activity, palette, sortedTab = book.enabled).show()
+        })
     }
 
     private fun featureListRow(feature: String): View {

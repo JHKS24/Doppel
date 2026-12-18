@@ -123,6 +123,9 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
     private var incomingRejectHandler: ((String) -> Void)?
     private var incomingOpenHandler: (() -> Void)?
     var openDoppInbox: ((UUID) -> Void)?
+    var doppAutoAction: ((UUID?, Bool) -> Void)?
+    nonisolated static let doppAutoCategory = "doppel.dopp.auto"
+    nonisolated static let doppUndoAction = "doppel.dopp.undo"
     private var missedCallOpenHandler: (() -> Void)?
     private var pendingMissedCalls = Set<String>()
     private var postedMissedCalls: [String] = []
@@ -677,7 +680,14 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
                     options: [])
             ],
             intentIdentifiers: [], options: [.customDismissAction])
-        var categories: Set<UNNotificationCategory> = [category, incoming, missed, find]
+        let doppUndo = UNNotificationCategory(
+            identifier: Self.doppAutoCategory,
+            actions: [
+                UNNotificationAction(
+                    identifier: Self.doppUndoAction, title: L10n.render("되돌리기", language: language), options: [])
+            ],
+            intentIdentifiers: [], options: [])
+        var categories: Set<UNNotificationCategory> = [category, incoming, missed, find, doppUndo]
         for mask in 1...3 {
             var actions: [UNNotificationAction] = []
             if mask & 1 != 0 { actions.append(reply) }
@@ -779,10 +789,11 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
     @discardableResult
     func postStatus(
         title: String, body: String, audible: Bool? = nil, mayRequestPermission: Bool = false,
-        statusID: String? = nil
+        statusID: String? = nil, category: String? = nil
     ) async -> Bool {
         let submission = statusID ?? UUID().uuidString
         let content = UNMutableNotificationContent()
+        if let category { content.categoryIdentifier = category }
         content.title = title
         content.body = body
         content.userInfo["statusAudible"] = audible
@@ -1526,6 +1537,14 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
             id.hasPrefix("dopp.rule."), let rule = UUID(uuidString: String(id.dropFirst("dopp.rule.".count)))
         {
             await MainActor.run { [weak self] in self?.openDoppInbox?(rule) }
+            return
+        }
+        if let id = response.notification.request.content.userInfo["macSubmissionID"] as? String,
+            id.hasPrefix("dopp.auto.")
+        {
+            let entry = UUID(uuidString: String(id.dropFirst("dopp.auto.".count)))
+            let undo = actionIdentifier == Self.doppUndoAction
+            await MainActor.run { [weak self] in self?.doppAutoAction?(entry, undo) }
             return
         }
         if categoryIdentifier == MacFinderController.category {

@@ -18,7 +18,7 @@ internal object RelayPhoneCapabilities {
         "messageFieldsV2", "mmsLimitsV2", "helperGatewayV2", "helperSyncV1", "helperSyncV1Minor1", "helperSyncV1Minor2", "helperSyncV1Minor3", "remoteGuardV1",
         V2Capabilities.RELAY_CONTROL_SOCKET, V2Capabilities.RELIABLE_VIDEO_LANE, V2Capabilities.GUARD_REASONS, "screenAdaptationV1", "screenResolutionV1", "updateCleanupV1", "macControlV1", "macTrackpadV1",
         "macMediaV1", "macNotificationsV1", local.androidrelay.companion.maccontrol.MacControlPolicy.QUICK_CONTROLS_CAPABILITY,
-        "doppChatV1", "phoneFeatureEnableV1", "phoneMediaRangesV1", "contentSyncSettingsV1", "phoneControlV1", "adbUserEnableV1",
+        "doppChatV1", local.androidrelay.companion.product.DoppReminders.CAPABILITY, "phoneFeatureEnableV1", "phoneMediaRangesV1", "contentSyncSettingsV1", "phoneControlV1", "adbUserEnableV1",
         "phoneNumberIdentityV1", "connectionDebuggingV1", "wirelessAdbRestoreConsentV1", NativeLANPromotion.CAPABILITY,
         NativeLANPromotion.ATTACHMENT_CAPABILITY, "typedDiagnostics", V2Capabilities.RELAY_REBOOTSTRAP,
     ).plus(

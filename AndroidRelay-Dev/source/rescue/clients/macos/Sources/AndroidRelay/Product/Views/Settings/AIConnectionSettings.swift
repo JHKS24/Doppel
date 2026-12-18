@@ -51,10 +51,16 @@ struct AIConnectionSettings: View {
                         DoppSharingControl(root: root)
                     }
                     Section(L10n.render("알림")) {
-                        LabeledContent(L10n.render("모아보기와 알림 규칙")) {
-                            Button(L10n.render("모아보기")) { DoppActivityWindow.shared.open(root) }
-                            Button(L10n.render("규칙 관리")) { DoppActivityWindow.shared.open(root, rules: true) }
+                        DoppAutoSwitch(settings: root.doppAgent.autoSettings, reminders: root.doppAgent.reminders)
+                            .settingsSearchTarget("helper-notification-auto")
+                        DoppPhoneSwitch(settings: root.doppAgent.autoSettings, phone: root.doppPhone)
+                            .settingsSearchTarget("helper-notification-phone")
+                        LabeledContent(L10n.render("Dopp 알림")) {
+                            Button(L10n.render("열기")) { DoppActivityWindow.shared.open(root) }
                         }.settingsSearchTarget("helper-notification-rules")
+                    }
+                    Section {
+                        DoppMemorySummary(agent: root.doppAgent).settingsSearchTarget("helper-dopp-memory")
                     }
                     Section {
                         Button {
@@ -82,9 +88,13 @@ struct AIConnectionSettings: View {
         }
         .onChange(of: selection.selectionID, initial: true) { _, _ in
             guard let id = selection.location.itemID, id.hasPrefix("helper-") else { return }
+            if ["helper-notification-auto", "helper-notification-phone", "helper-dopp-memory"].contains(id) {
+                advanced = false
+                return
+            }
             if id == "helper-notification-rules" {
                 advanced = false
-                DoppActivityWindow.shared.open(root, rules: true)
+                DoppActivityWindow.shared.open(root, page: .rules)
                 return
             }
             let direct = ["helper-providers", "helper-chatgpt", "helper-key", "helper-model"].contains(id)

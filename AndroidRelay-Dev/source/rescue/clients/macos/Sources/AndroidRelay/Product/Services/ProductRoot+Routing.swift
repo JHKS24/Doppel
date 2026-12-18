@@ -58,7 +58,15 @@ extension ProductRoot {
         localStatusNotifications.openDoppInbox = { [weak self] rule in
             guard let self else { return }
             DoppActivityWindow.shared.open(
-                self, filter: doppAgent.book?.rules.contains { $0.id == rule } == true ? rule : nil)
+                self, page: .rules, notice: DoppRulesPage.newest(doppAgent.items, rule: rule))
+        }
+        localStatusNotifications.doppAutoAction = { [weak self] entry, undo in
+            guard let self else { return }
+            if undo, let entry {
+                Task { await self.doppAgent.undoAuto(entry) }
+            } else {
+                DoppActivityWindow.shared.open(self, page: .auto)
+            }
         }
         doppAgent.select(service.mainDeviceID)
         collections.onDoppNotifications = { [weak self] device, rows in

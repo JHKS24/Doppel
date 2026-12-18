@@ -25,5 +25,6 @@ class V2CapabilityOffer(capabilities: List<String>) {
             .plus(local.androidrelay.companion.relay.ScreenVideoSuspension.CAPABILITY)
             .plus(local.androidrelay.companion.relay.ScreenVideoSuspension.OWNER_CAPABILITY)
             .plus(local.androidrelay.companion.maccontrol.MacControlPolicy.QUICK_CONTROLS_CAPABILITY)
+            .plus(local.androidrelay.companion.product.DoppReminders.CAPABILITY)
     }
 }

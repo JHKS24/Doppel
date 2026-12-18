@@ -10,6 +10,7 @@ public enum MacControlV2Adapter {
     public static func requiredCapability(for action: MacControlAction) -> String {
         switch action {
         case .doppChat: doppCapability
+        case .doppReminders: DoppPhoneContract.capability
         case .helperSync, .helperContext, .helperApply: HelperWire.capability
         case .helperInference, .helperInferenceResult, .helperInferenceCancel: HelperWire.minorCapability
         case .trackpad: trackpadCapability

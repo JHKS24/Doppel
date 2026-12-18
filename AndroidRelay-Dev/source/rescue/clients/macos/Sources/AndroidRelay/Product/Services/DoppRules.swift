@@ -134,6 +134,7 @@ struct DoppRuleBook: Codable, Equatable, Sendable {
     var items: [DoppNotice] = []
     var keepDays = 7
     var olderItems: UUID?
+    var auto: DoppAutoState?
 
     mutating func prune(at now: Date) -> Bool {
         let count = items.count

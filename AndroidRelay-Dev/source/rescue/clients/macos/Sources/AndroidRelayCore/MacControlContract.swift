@@ -17,7 +17,7 @@ public enum MacControlContract {
 }
 
 public enum MacControlAction: String, Codable, CaseIterable, Sendable {
-    case doppChat
+    case doppChat, doppReminders
     case helperSync, helperContext, helperApply, helperInference, helperInferenceResult, helperInferenceCancel
     case getState
     case lock
@@ -185,7 +185,7 @@ public struct MacControlRequest: Codable, Equatable, Sendable {
                 action.rawValue == HelperWire.action(helper.value["kind"].string ?? "")
             else { throw MacControlErrorCode.invalidRequest }
             return self
-        case .enableAllFeatures:
+        case .enableAllFeatures, .doppReminders:
             guard value == nil, muted == nil else { throw MacControlErrorCode.invalidRequest }
             return self
         case .permissionRequest:
@@ -646,6 +646,8 @@ public actor MacControlRequestHandler: MacControlRequestHandling {
         @MainActor @Sendable (DoppChatQuery, String, @escaping @Sendable () -> Bool) throws -> DoppChatPage
     private var doppHandler: DoppHandler?
     public func setDopp(_ handler: @escaping DoppHandler) { doppHandler = handler }
+    private var doppReminders: (@MainActor @Sendable (String) -> Void)?
+    public func setDoppReminders(_ handler: @escaping @MainActor @Sendable (String) -> Void) { doppReminders = handler }
     private var helperHandler: HelperHandler?
     public func setHelper(_ handler: @escaping HelperHandler) { helperHandler = handler }
     private var featureEnable: FeatureEnableHandler?
@@ -775,6 +777,13 @@ public actor MacControlRequestHandler: MacControlRequestHandling {
                 guard let pairedPrincipal, route != nil, authorized() else { return .failure(.permissionDenied) }
                 guard let sendClipboardToPhone else { return .failure(.unsupported) }
                 if let error = await sendClipboardToPhone(pairedPrincipal) { return .failure(error) }
+                return .acknowledged
+            case .doppReminders:
+                guard pairedPrincipal != nil, route != nil, let deviceID, authorized() else {
+                    return .failure(.permissionDenied)
+                }
+                guard let doppReminders else { return .failure(.unsupported) }
+                await doppReminders(deviceID)
                 return .acknowledged
             case .phoneOff:
                 guard let pairedPrincipal, route != nil, authorized() else { return .failure(.permissionDenied) }

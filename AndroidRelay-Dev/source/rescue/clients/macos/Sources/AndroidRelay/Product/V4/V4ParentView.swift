@@ -81,6 +81,20 @@ struct V4ParentView: View {
                 .listStyle(.sidebar)
                 Divider()
                 Button {
+                    DoppActivityWindow.shared.open(root)
+                } label: {
+                    HStack(spacing: RelayMetrics.Spacing.m) {
+                        Image(systemName: "tray.full").foregroundStyle(.secondary).accessibilityHidden(true)
+                        Text(L10n.render("Dopp 알림"))
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, RelayMetrics.Spacing.xl).padding(.vertical, RelayMetrics.Spacing.m)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(L10n.render("Dopp 알림") + " (" + DoppActivityWindow.shortcutDisplay + ")")
+                .accessibilityLabel(L10n.render("Dopp 알림"))
+                Button {
                     SettingsNavigator.open(location: V4SettingsEntry.dashboard.location)
                 } label: {
                     HStack(spacing: RelayMetrics.Spacing.m) {

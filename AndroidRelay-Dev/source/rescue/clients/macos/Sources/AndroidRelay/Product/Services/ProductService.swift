@@ -1476,6 +1476,19 @@ private final class HelperConnectionLoss: @unchecked Sendable {
     var helperAvailable: Bool {
         session?.ready == true && session?.channel.negotiatedCapabilities.contains(HelperWire.capability) == true
     }
+    var doppPhoneRoute: DoppPhoneRoute? {
+        guard let session, session.ready, session.channel.negotiatedCapabilities.contains(DoppPhoneContract.capability),
+            let device = mainDeviceID
+        else { return nil }
+        return DoppPhoneRoute(key: ObjectIdentifier(session)) { [weak self] snapshot in
+            let reply = try await session.request(
+                ProductRequest(
+                    action: DoppPhoneContract.action,
+                    parameters: ["payload": try snapshot.payload()], target: device), timeout: 8)
+            guard self?.mainDeviceID == device else { throw ProductError.changedDevice }
+            return try reply.decode(DoppPhoneContract.Reply.self)
+        }
+    }
     var helperMinor: Int {
         session?.channel.negotiatedCapabilities.contains(HelperWire.judgeCapability) == true
             ? 3

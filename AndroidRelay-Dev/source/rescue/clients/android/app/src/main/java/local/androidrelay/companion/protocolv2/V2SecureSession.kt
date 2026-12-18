@@ -31,6 +31,7 @@ object V2Capabilities {
         .plus(local.androidrelay.companion.relay.RelayNativeReadySignal.CAPABILITY)
         .plus(local.androidrelay.companion.relay.NativeLANPromotion.ATTACHMENT_CAPABILITY)
         .plus(local.androidrelay.companion.maccontrol.MacControlPolicy.QUICK_CONTROLS_CAPABILITY)
+        .plus(local.androidrelay.companion.product.DoppReminders.CAPABILITY)
     fun negotiate(mac: V2Hello, phone: V2Hello): List<String> {
         mac.validate(); phone.validate()
         require(mac.role == V2Role.MAC && phone.role == V2Role.PHONE && mac.pairingID == phone.pairingID)

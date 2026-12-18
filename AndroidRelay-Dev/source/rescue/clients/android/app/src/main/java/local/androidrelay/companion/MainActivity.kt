@@ -165,6 +165,7 @@ class MainActivity : local.androidrelay.companion.LocalizedActivity() {
     override fun onResume() {
         super.onResume()
         local.androidrelay.companion.product.v4.V4HelperNotice.takeCardIntent(intent)
+        local.androidrelay.companion.product.DoppReminders.takeIntent(intent)
         local.androidrelay.companion.clipboard.BackgroundClipboard.reconcile()
         getSystemService(ClipboardManager::class.java).addPrimaryClipChangedListener(clipboardListener)
         ProductSignals.addListener(oneTimeListener)

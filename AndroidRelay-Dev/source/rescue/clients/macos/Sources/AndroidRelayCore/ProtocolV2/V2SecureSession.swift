@@ -32,6 +32,7 @@ public enum V2Capabilities {
     .union(["helperSyncV1Minor3"])
     .union([GoogleScreenMediaSignal.bitrateCapability])
     .union([guardReasons, relayControlSocket, reliableVideoLane])
+    .union([DoppPhoneContract.capability])
     public static func negotiate(mac: V2Hello, phone: V2Hello) throws -> [String] {
         try mac.validate()
         try phone.validate()

@@ -14,8 +14,8 @@ public struct V2CapabilityOffer: Sendable {
         PhoneControlContract.capability, PhoneADBUserEnable.capability, PhoneConnectionDebugging.capability,
         PhoneWirelessAdbRestoreConsent.capability, RelayNativeReadySignal.capability,
         PermissionRequestContract.capability, V2Capabilities.macPermissionState,
-        MacControlV2Adapter.quickControlsCapability, V2Capabilities.guardReasons, V2Capabilities.relayControlSocket,
-        V2Capabilities.reliableVideoLane,
+        MacControlV2Adapter.quickControlsCapability, DoppPhoneContract.capability, V2Capabilities.guardReasons,
+        V2Capabilities.relayControlSocket, V2Capabilities.reliableVideoLane,
     ]
     public let base: [String]
     public let extended: [String]

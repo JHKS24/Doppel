@@ -19,9 +19,11 @@ struct DoppPlan: Identifiable, Sendable {
         self.isEvent = isEvent
         self.title = title
         evidence = text
-        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
+        let when = DoppWhen.resolve(text, base: now, allowRelative: sourceID == nil)
+        let detector = when == nil ? try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue) : nil
         let match = detector?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
-        let proposed = match?.date ?? now.addingTimeInterval(3600)
+        let found = when?.date ?? match?.date
+        let proposed = found ?? now.addingTimeInterval(3600)
         start = proposed
         let duration = match?.duration ?? 0
         end = proposed.addingTimeInterval(duration > 0 ? duration : 3600)
@@ -35,7 +37,7 @@ struct DoppPlan: Identifiable, Sendable {
                 of:
                     #"(?i)\d{1,2}:\d{2}|(?:\d{1,2}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*시(?:간)?(?=$|\s|에|로|부터|까지)|\d{1,2}\s*[ap]m\b"#,
                 options: .regularExpression) != nil
-        dateConfirmed = match?.date != nil && proposed > now && explicitDay && explicitTime && sourceID == nil
+        dateConfirmed = found != nil && proposed > now && explicitDay && explicitTime && sourceID == nil
     }
 
     var valid: Bool {

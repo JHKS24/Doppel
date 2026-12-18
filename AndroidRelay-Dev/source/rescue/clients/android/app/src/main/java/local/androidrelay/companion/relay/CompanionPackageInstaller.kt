@@ -143,15 +143,7 @@ internal object CompanionPackageInstaller {
         val nonce = intent.data?.lastPathSegment ?: return
         val session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-        val state = when (status) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION -> CompanionInstallCoordinator.State.PENDING_CONSENT
-            PackageInstaller.STATUS_SUCCESS -> CompanionInstallCoordinator.State.AWAITING_RECONNECT
-            PackageInstaller.STATUS_FAILURE, PackageInstaller.STATUS_FAILURE_ABORTED, PackageInstaller.STATUS_FAILURE_BLOCKED,
-            PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE,
-            PackageInstaller.STATUS_FAILURE_INVALID, PackageInstaller.STATUS_FAILURE_STORAGE,
-            PackageInstaller.STATUS_FAILURE_TIMEOUT -> CompanionInstallCoordinator.State.REJECTED
-            else -> CompanionInstallCoordinator.State.UNKNOWN
-        }
+        val state = CompanionInstallMode.state(status)
         if (state == CompanionInstallCoordinator.State.PENDING_CONSENT) {
             @Suppress("DEPRECATION")
             val confirmation = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
@@ -211,7 +203,11 @@ internal object CompanionPackageInstaller {
         override fun prepare(receipt: CompanionInstallCoordinator.Receipt): Int {
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(context.packageName); setSize(receipt.bytes)
-                if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+                CompanionInstallMode.requireUserAction(Build.VERSION.SDK_INT, ProductSettings(context).companionUpdatesEnabled,
+                    runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.isSuccess)?.let {
+                    setRequireUserAction(if (it) PackageInstaller.SessionParams.USER_ACTION_REQUIRED
+                        else PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                }
                 if (Build.VERSION.SDK_INT >= 33) setPackageSource(PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE)
             }
             val id = installer.createSession(params)
@@ -283,5 +279,22 @@ internal object CompanionPackageInstaller {
             try { output.write(json.toString().toByteArray()); atomic.finishWrite(output); cached = receipt; loaded = true }
             catch (error: Exception) { atomic.failWrite(output); throw error }
         }
+    }
+}
+
+internal object CompanionInstallMode {
+    fun requireUserAction(sdk: Int, updatesFromMac: Boolean, updatesItself: Boolean): Boolean? = when {
+        sdk < 31 -> null
+        else -> !(updatesFromMac && updatesItself)
+    }
+
+    fun state(status: Int): CompanionInstallCoordinator.State = when (status) {
+        PackageInstaller.STATUS_PENDING_USER_ACTION -> CompanionInstallCoordinator.State.PENDING_CONSENT
+        PackageInstaller.STATUS_SUCCESS -> CompanionInstallCoordinator.State.AWAITING_RECONNECT
+        PackageInstaller.STATUS_FAILURE, PackageInstaller.STATUS_FAILURE_ABORTED, PackageInstaller.STATUS_FAILURE_BLOCKED,
+        PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE,
+        PackageInstaller.STATUS_FAILURE_INVALID, PackageInstaller.STATUS_FAILURE_STORAGE,
+        PackageInstaller.STATUS_FAILURE_TIMEOUT -> CompanionInstallCoordinator.State.REJECTED
+        else -> CompanionInstallCoordinator.State.UNKNOWN
     }
 }

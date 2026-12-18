@@ -60,6 +60,7 @@ internal class V4HelperSheet(
     private var modelContent: LinearLayout? = null
     private var attachSheet: Dialog? = null
     private var macChat: Dialog? = null
+    private var reminders: Dialog? = null
     private val thumbnails = HashMap<String, Bitmap?>()
     private var drawnAttachments: Any? = null
 
@@ -128,6 +129,7 @@ internal class V4HelperSheet(
             modelSheet?.dismiss()
             attachSheet?.dismiss()
             macChat?.dismiss(); macChat = null
+            reminders?.dismiss(); reminders = null
             dialog = null
         })
         shown.setOnKeyListener { _, keyCode, event ->
@@ -230,6 +232,23 @@ internal class V4HelperSheet(
             setOnClickListener { macChat = V4DoppConversation(activity, palette).show() }
         }
         addBlock(mac)
+        val book = local.androidrelay.companion.product.DoppReminders.book(activity)
+        if (book.enabled) {
+            val now = System.currentTimeMillis()
+            val today = book.visible.count { local.androidrelay.companion.product.DoppReminderRules.today(it.due, now) }
+            addBlock(LinearLayout(activity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true; isFocusable = true
+                minimumHeight = dp(48)
+                background = theme.ripple(palette.tile, 14, stroke = null)
+                setPadding(dp(14), 0, dp(14), 0)
+                addView(glyph("list", theme.label), LinearLayout.LayoutParams(dp(20), dp(20)))
+                addView(words(UiText.text("Dopp 알림"), 15f, theme.label, true),
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12) })
+                addView(words(UiText.format("오늘 {0}개", today.toString()), 13f, theme.secondary).apply { numbers() })
+                setOnClickListener { reminders = V4DoppReminders(activity, palette).show() }
+            })
+        }
         if (state.turns.isEmpty()) addBlock(quickQuestions(state))
         state.turns.forEach { addBlock(turn(it)) }
     }

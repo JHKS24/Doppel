@@ -1187,6 +1187,21 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
         client?.secureContext.ready == true
             && client?.secureContext.channel.negotiatedCapabilities.contains(HelperWire.capability) == true
     }
+    var doppPhoneRoute: DoppPhoneRoute? {
+        guard let client, client.secureContext.ready,
+            client.secureContext.channel.negotiatedCapabilities.contains(DoppPhoneContract.capability),
+            let device = deviceID, device == pairings.main?.deviceID
+        else { return nil }
+        let context = client.secureContext
+        return DoppPhoneRoute(key: ObjectIdentifier(context)) { [weak self] snapshot in
+            let reply = try await context.request(
+                ProductRequest(
+                    action: DoppPhoneContract.action,
+                    parameters: ["payload": try snapshot.payload()], target: device), timeout: 8)
+            guard self?.deviceID == device else { throw ProductError.changedDevice }
+            return try reply.decode(DoppPhoneContract.Reply.self)
+        }
+    }
     var helperMinor: Int {
         client?.secureContext.channel.negotiatedCapabilities.contains(HelperWire.judgeCapability) == true
             ? 3

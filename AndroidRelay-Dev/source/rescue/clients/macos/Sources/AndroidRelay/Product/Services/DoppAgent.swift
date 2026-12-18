@@ -3,8 +3,9 @@ import Combine
 import Foundation
 
 @MainActor final class DoppAgent: ObservableObject {
-    @Published var showRules = false
-    @Published var filter: UUID?
+    @Published var page = DoppPage.auto
+    @Published var openNotice: UUID?
+    @Published var opened: Set<DoppGroup> = []
     @Published private(set) var book: DoppRuleBook?
     @Published private(set) var issue: String?
     @Published private(set) var working = false
@@ -16,6 +17,18 @@ import Foundation
     private let alert: (String, String) async -> Bool
     private let clear: (DoppNotice, String) async -> Bool
     private let summarize: (UUID, String, [DoppNotice]) async throws -> String
+    let autoSettings: DoppAutoSettings
+    let reminders: any DoppReminderStore
+    private let reader: any DoppNoticeReader
+    private let announce: @MainActor (UUID?, String, String) async -> Void
+    private let waiting: @MainActor (DoppAutoEntry) -> Bool
+    var calendar = Calendar.current
+    var clock: () -> Date = { Date() }
+    private var autoQueue: [DoppIncoming] = []
+    private var draining: Task<Void, Never>?
+    private var autoChain: Task<Void, Never>?
+    private var digestTimer: Task<Void, Never>?
+    private var watchers: [AnyCancellable] = []
     private var membershipRevision = 0
     private var selected: String?
     private var timer: Task<Void, Never>?
@@ -28,7 +41,12 @@ import Foundation
         visible: @escaping (DoppNotice, String) -> Bool,
         alert: @escaping (String, String) async -> Bool,
         clear: @escaping (DoppNotice, String) async -> Bool,
-        summarize: @escaping (UUID, String, [DoppNotice]) async throws -> String
+        summarize: @escaping (UUID, String, [DoppNotice]) async throws -> String,
+        autoSettings: DoppAutoSettings? = nil,
+        reader: any DoppNoticeReader = DoppDeviceReader(),
+        reminders: (any DoppReminderStore)? = nil,
+        announce: @escaping @MainActor (UUID?, String, String) async -> Void = { _, _, _ in },
+        waiting: @escaping @MainActor (DoppAutoEntry) -> Bool = { _ in true }
     ) {
         self.archive = archive
         self.ready = ready
@@ -36,6 +54,188 @@ import Foundation
         self.alert = alert
         self.clear = clear
         self.summarize = summarize
+        self.autoSettings = autoSettings ?? .shared
+        self.reader = reader
+        self.reminders = reminders ?? EventKitDoppReminders()
+        self.announce = announce
+        self.waiting = waiting
+        watchers.append(
+            self.autoSettings.$enabled.combineLatest(self.autoSettings.$digestMinute).dropFirst()
+                .sink { [weak self] _ in Task { @MainActor in self?.scheduleDigest() } })
+    }
+
+    var auto: DoppAutoState { book?.auto ?? DoppAutoState() }
+    var phone: DoppPhoneSync?
+    private var decider: DoppDecider { DoppDecider(reader: reader, store: reminders, calendar: calendar) }
+
+    private func enqueueAuto(_ incoming: [AndroidNotificationSnapshot]) {
+        let since = (autoSettings.since ?? .distantPast).addingTimeInterval(-60)
+        let known = Set(auto.read).union(autoQueue.map(\.source))
+        var fresh = [DoppIncoming]()
+        for n in incoming.reversed() where DoppNotice.eligible(n) {
+            let item = DoppIncoming(n)
+            guard item.date >= since, !known.contains(item.source), !fresh.contains(where: { $0.source == item.source })
+            else { continue }
+            fresh.append(item)
+        }
+        autoQueue.append(contentsOf: fresh)
+        if autoQueue.count > 50 { autoQueue.removeFirst(autoQueue.count - 50) }
+        guard draining == nil, !autoQueue.isEmpty else { return }
+        draining = Task { [weak self] in
+            while let self, self.autoSettings.enabled, !self.autoQueue.isEmpty {
+                let next = self.autoQueue.removeFirst()
+                let now = self.clock()
+                let made =
+                    await self.serial { state, decider in await decider.handle(next, state: &state, now: now) } ?? []
+                if self.autoSettings.callNow, let call = self.auto.sorted.first(where: { $0.source == next.source }),
+                    let title = call.call
+                {
+                    await self.announce(call.id, title, call.callText ?? call.line)
+                } else {
+                    for entry in made { await self.tell(entry) }
+                }
+            }
+            self?.draining = nil
+        }
+    }
+
+    func settleAuto() async {
+        await draining?.value
+        await autoChain?.value
+    }
+
+    @discardableResult private func serial<T: Sendable>(
+        _ op: @escaping @MainActor (inout DoppAutoState, DoppDecider) async -> T
+    ) async -> T? {
+        let previous = autoChain
+        let decider = self.decider
+        let task = Task { @MainActor [weak self] () -> T? in
+            await previous?.value
+            guard let self, let device = self.book?.device else { return nil }
+            var state = self.book?.auto ?? DoppAutoState()
+            let result = await op(&state, decider)
+            guard self.book?.device == device else { return nil }
+            let changed = state
+            _ = await self.update { $0.auto = changed }
+            return result
+        }
+        autoChain = Task { _ = await task.value }
+        return await task.value
+    }
+
+    private func tell(_ entry: DoppAutoEntry) async {
+        guard let body = DoppAutoWords.banner(entry, calendar: calendar) else { return }
+        await announce(entry.id, entry.title, body)
+    }
+
+    @discardableResult func undoAuto(_ id: UUID) async -> Bool {
+        let now = clock()
+        return await serial { state, decider in decider.undo(id, state: &state, now: now) } ?? false
+    }
+
+    func setMemory(_ memory: DoppMemory) async {
+        await serial { state, _ in
+            let seen = state.memory.seen
+            state.memory = memory
+            state.memory.seen = seen
+        }
+    }
+
+    @discardableResult func doneAuto(_ id: UUID) async -> Bool {
+        await serial { state, decider in
+            let done = decider.done(id, state: state)
+            if done { state.seeEntry(id) }
+            return done
+        } ?? false
+    }
+
+    func remindAuto(_ id: UUID) async {
+        guard await reminders.requestAccess() else {
+            autoSettings.accessDenied = true
+            return
+        }
+        let now = clock()
+        if case .added(let made) = await serial({ state, decider in decider.remind(id, state: &state, now: now) })
+            ?? nil
+        {
+            await tell(made)
+        }
+    }
+
+    func seeRecord(_ id: UUID) async {
+        await serial { state, _ in
+            guard let i = state.sorted.firstIndex(where: { $0.id == id }) else { return }
+            state.sorted[i].seen = true
+        }
+    }
+
+    @discardableResult func meetCall(_ id: UUID, at: Date) async -> Bool {
+        guard await reminders.requestAccess() else {
+            autoSettings.accessDenied = true
+            return false
+        }
+        let now = clock()
+        return await serial({ state, decider in decider.meet(id, at: at, state: &state, now: now) }) != nil
+    }
+
+    func morningAuto(_ id: UUID) async {
+        let now = clock()
+        await serial { state, decider in decider.toMorning(id, state: &state, now: now) }
+    }
+
+    func chatReminder(_ request: DoppChatRequest) async -> DoppChatResult {
+        guard book?.device != nil else { return .noPhone }
+        guard await reminders.requestAccess() else { return .noAccess }
+        let now = clock()
+        return await serial { state, decider in decider.chat(request, state: &state, now: now) } ?? .noPhone
+    }
+
+    func scheduleDigest() {
+        digestTimer?.cancel()
+        digestTimer = nil
+        guard autoSettings.enabled, book != nil else { return }
+        let minute = autoSettings.digestMinute
+        guard
+            let fire = calendar.nextDate(
+                after: clock(), matching: DateComponents(hour: minute / 60, minute: minute % 60),
+                matchingPolicy: .nextTime)
+        else { return }
+        digestTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(1, fire.timeIntervalSinceNow))) } catch { return }
+            await self?.sendDigest()
+            self?.scheduleDigest()
+        }
+    }
+
+    func sendDigest() async {
+        let now = clock()
+        let day = String(
+            calendar.component(.year, from: now) * 10000 + calendar.component(.month, from: now) * 100
+                + calendar.component(.day, from: now))
+        guard auto.digestDay != day else { return }
+        let store = reminders
+        let waiting = self.waiting
+        let text = DoppAutoWords.digest(
+            auto, now: now, open: { $0.reminder.map { store.status($0) == .open } ?? false },
+            waiting: waiting, calendar: calendar)
+        await serial { state, _ in state.digestDay = day }
+        if let text { await announce(nil, L10n.render("오늘 챙길 것"), text) }
+    }
+
+    private func readOnDevice(_ batch: [DoppNotice]) async throws -> String {
+        if reader is DoppDeviceReader, DoppSummaryMethod.deviceIssue != nil { throw AIServiceError.unavailable }
+        var readings = [(DoppNotice, DoppReading)]()
+        for item in batch {
+            if DoppWhen.isPromotion(title: item.title, body: item.body) || DoppWhen.addressesAssistant(item.body) {
+                readings.append((item, DoppReading(kind: .promotion, title: "")))
+                continue
+            }
+            let reading =
+                (try? await reader.read(app: item.app, sender: item.title, body: item.body, part: nil))
+                ?? DoppReading(kind: .chatter, title: "")
+            readings.append((item, reading))
+        }
+        return DoppAutoWords.summary(readings, calendar: calendar)
     }
 
     var items: [DoppNotice] {
@@ -52,13 +252,15 @@ import Foundation
     func select(_ device: String?) {
         guard device != selected || book == nil && loading == nil else { return }
         timer?.cancel()
+        digestTimer?.cancel()
+        autoQueue.removeAll()
         loading?.cancel()
         membershipRevision &+= 1
         book = nil
         selected = device
         waitingForPhone = false
         deliveryIssue = nil
-        filter = nil
+        openNotice = nil
         issue = nil
         guard let device else {
             loading = nil
@@ -75,6 +277,7 @@ import Foundation
                 loading = nil
                 if pruned { _ = await save() }
                 schedule()
+                scheduleDigest()
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.loading = nil
@@ -86,7 +289,9 @@ import Foundation
     func receive(_ incoming: [AndroidNotificationSnapshot], device: String?, now: Date = Date()) async {
         if selected != device { select(device) }
         await loading?.value
-        guard book?.device == device, var current = book, !current.rules.isEmpty, !incoming.isEmpty else { return }
+        guard book?.device == device, var current = book, !incoming.isEmpty else { return }
+        if autoSettings.enabled { enqueueAuto(incoming) }
+        guard !current.rules.isEmpty else { return }
         current.collect(incoming, now: now)
         guard current != book else { return }
         membershipRevision &+= 1
@@ -117,7 +322,7 @@ import Foundation
                 guard selected == value.device else { return false }
                 issue =
                     error as? V2Error == .size
-                    ? L10n.render("모아보기 저장 공간이 부족해요. 지난 항목을 비운 뒤 다시 저장하세요.")
+                    ? L10n.render("모아둔 알림을 저장할 공간이 부족해요. 지난 항목을 비운 뒤 다시 저장하세요.")
                     : L10n.render("이 Mac에 저장하지 못했어요. 폰 알림은 그대로 두었습니다.")
                 return false
             }
@@ -225,9 +430,7 @@ import Foundation
                     if let account = rule.summaryAccount {
                         summary = try await summarize(account, rule.instructions, batch)
                     } else {
-                        summary = try await DoppSummaryMethod.onDevice(
-                            DoppPrompts.notificationData(batch),
-                            instructions: DoppPrompts.digest + "\n" + rule.instructions)
+                        summary = try await readOnDevice(batch)
                     }
                     guard stillActive(first, under: rule) else { continue }
                     summaries[first.id] = (String(summary.prefix(1800)), batch.map(\.id), rule.summaryAccount == nil)
