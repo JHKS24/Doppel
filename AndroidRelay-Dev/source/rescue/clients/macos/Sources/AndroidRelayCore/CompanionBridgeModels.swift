@@ -31,6 +31,7 @@ public struct AndroidNotificationSnapshot: Codable, Equatable, Identifiable, Sen
     public let groupAlertBehavior: NotificationGroupAlert?
     public let sourceProfileID: String?
     public let sourceIsCurrentProfile: Bool?
+    public let hiddenByAndroid: Bool?
     public var isContinuousStatus: Bool { isOngoing == true || usesChronometer == true || !isClearable }
     public var openAction: AndroidNotificationAction? { actions?.first { $0.kind == "open" } }
     public var replyAction: AndroidNotificationAction? { actions?.first { $0.kind == "reply" } }
@@ -56,7 +57,8 @@ public struct AndroidNotificationSnapshot: Codable, Equatable, Identifiable, Sen
         fieldsV2: V2NotificationFields? = nil,
         groupAlertBehavior: NotificationGroupAlert? = nil,
         sourceProfileID: String? = nil,
-        sourceIsCurrentProfile: Bool? = nil
+        sourceIsCurrentProfile: Bool? = nil,
+        hiddenByAndroid: Bool? = nil
     ) {
         self.id = id
         self.packageName = packageName
@@ -75,6 +77,7 @@ public struct AndroidNotificationSnapshot: Codable, Equatable, Identifiable, Sen
         self.groupAlertBehavior = groupAlertBehavior
         self.sourceProfileID = sourceProfileID
         self.sourceIsCurrentProfile = sourceIsCurrentProfile
+        self.hiddenByAndroid = hiddenByAndroid
     }
 }
 

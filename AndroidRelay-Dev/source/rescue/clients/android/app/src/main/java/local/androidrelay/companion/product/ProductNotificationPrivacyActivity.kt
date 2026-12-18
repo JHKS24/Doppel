@@ -83,7 +83,7 @@ internal class NotificationAccessCoordinator(context: Context) {
 
     fun detach(from: Observer) { if (observer === from) observer = null }
 
-    fun start() {
+    fun start(target: NotificationSensitiveAccess.Computer) {
         if (active) return
         val mine = ++epoch
         active = true
@@ -91,6 +91,7 @@ internal class NotificationAccessCoordinator(context: Context) {
         try {
             val stop = NotificationSensitiveAccess.request(
                 app,
+                target,
                 launch = { sender -> main.post { onLaunch(mine, sender) } },
                 changed = { next -> main.post { onChanged(mine, next) } },
             )
@@ -165,6 +166,7 @@ class ProductNotificationPrivacyActivity : local.androidrelay.companion.Localize
     private lateinit var accessRow: View
     private lateinit var coordinator: NotificationAccessCoordinator
     private var applying = false
+    private var accessNote: String? = null
 
     private val observer = object : NotificationAccessCoordinator.Observer {
         override fun state(state: NotificationSensitiveAccess.State) = bindAccess(state)
@@ -271,7 +273,7 @@ class ProductNotificationPrivacyActivity : local.androidrelay.companion.Localize
             NotificationSensitiveAccess.State.GRANTED -> UiText.text("기기 승인 완료")
             NotificationSensitiveAccess.State.FAILED -> UiText.text("승인하지 못했어요. 다시 시도해 보세요")
             null -> UiText.text("상태를 확인하지 못했어요")
-        }
+        }.let { if (canRequest(next)) accessNote ?: it else it }
         ui.rowSubtitle(accessRow)?.let { if (it.text.toString() != text) it.text = text }
         val requestable = canRequest(next) && !coordinator.active
         ui.enabled(accessRow, requestable)
@@ -284,8 +286,36 @@ class ProductNotificationPrivacyActivity : local.androidrelay.companion.Localize
 
     private fun requestAccess() {
         if (Build.VERSION.SDK_INT < 33 || coordinator.active || !canRequest(readState())) return
-        coordinator.start()
+        val computers = NotificationSensitiveAccess.computers(this)
+        if (computers == null) {
+            requestPermissions(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT), PERMISSION_CODE)
+            return
+        }
+        accessNote = if (computers.isEmpty())
+            UiText.text("Mac과 블루투스로 연결돼 있어야 해요. 아니면 Mac 설정 > 알림에서 USB로 허용할 수 있어요.") else null
+        when (computers.size) {
+            0 -> bindAccess(readState())
+            1 -> startAccess(computers.first())
+            else -> android.app.AlertDialog.Builder(this).setTitle(UiText.text("허용할 Mac 고르기"))
+                .setItems(computers.map { it.name }.toTypedArray()) { _, index -> startAccess(computers[index]) }
+                .setNegativeButton(UiText.text("취소"), null).show()
+        }
+    }
+
+    private fun startAccess(target: NotificationSensitiveAccess.Computer) {
+        if (coordinator.active || !canRequest(readState())) return
+        coordinator.start(target)
         bindAccess(readState())
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != PERMISSION_CODE) return
+        if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) requestAccess()
+        else {
+            accessNote = UiText.text("주변 기기 권한이 있어야 Mac을 찾을 수 있어요.")
+            bindAccess(readState())
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -307,6 +337,7 @@ class ProductNotificationPrivacyActivity : local.androidrelay.companion.Localize
 
     private companion object {
         const val REQUEST_CODE = 0x4e50
+        const val PERMISSION_CODE = 0x4e51
         const val READ_ERROR = "read"
     }
 }

@@ -37,8 +37,7 @@ internal class NotificationApprovalState(private val store: Store,
         load(); check(!failed && pair == currentPair) { "association_storage" }
         check(receipt.cleanup.size < 32) { "association_cleanup" }
         verified = false
-        replace(receipt.copy(managed = true, pending = token, pendingPair = pair,
-            pendingWasManaged = receipt.pendingWasManaged ?: receipt.managed))
+        replace(receipt.copy(pending = token, pendingPair = pair, pendingWasManaged = null))
     }
     @Synchronized fun created(token: String, pair: String, id: Int, accepted: Boolean) {
         load(); require(id >= 0)
@@ -48,19 +47,18 @@ internal class NotificationApprovalState(private val store: Store,
             receipt.copy(managed = true, pair = pair, id = id, pending = null, pendingPair = null,
                 approvals = approvals() + (pair to id), pendingWasManaged = null,
                 cleanup = receipt.cleanup + listOfNotNull(approvals()[pair]?.takeIf { it != id }))
-        else receipt.copy(managed = true, pending = if (ownsPending) null else receipt.pending,
+        else receipt.copy(pending = if (ownsPending) null else receipt.pending,
             pendingPair = if (ownsPending) null else receipt.pendingPair, cleanup = receipt.cleanup + id)
         replace(next)
     }
     @Synchronized fun unsuccessful(token: String) {
         load()
-        if (receipt.pending == token) replace(receipt.copy(pending = null, pendingPair = null,
-            managed = (receipt.pendingWasManaged ?: receipt.managed) || receipt.cleanup.isNotEmpty() || approvals().isNotEmpty(), pendingWasManaged = null))
+        if (receipt.pending == token) replace(receipt.copy(pending = null, pendingPair = null, pendingWasManaged = null))
     }
     @Synchronized fun recoverInterrupted(pair: String?, ownedIDs: Set<Int>, requestInFlight: Boolean) {
         load()
         if (requestInFlight || receipt.pending == null || receipt.pendingPair != pair || currentPair != pair) return
-        replace(receipt.copy(managed = true, pending = null, pendingPair = null, pendingWasManaged = null))
+        replace(receipt.copy(pending = null, pendingPair = null, pendingWasManaged = null))
         validate(pair, ownedIDs)
     }
     @Synchronized fun cleanupIDs(): Set<Int> { load(); return receipt.cleanup.toSet() }
@@ -83,13 +81,15 @@ internal class NotificationApprovalState(private val store: Store,
         publish()
     }
     private fun replace(next: Receipt) {
-        verified = false; epoch++; hidden(true)
+        verified = false; epoch++
+        if (receipt.managed || next.managed) hidden(true)
         try { store.write(next); receipt = next; failed = false }
         catch (error: Exception) { failed = true; publish(); throw error }
         publish()
     }
     private fun publish() {
-        managed(receipt.managed || failed)
-        hidden(failed || (receipt.managed && !verified))
+        val closed = failed && (receipt.managed || !loaded)
+        managed(receipt.managed || closed)
+        hidden(closed || (receipt.managed && !verified))
     }
 }

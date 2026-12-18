@@ -20,6 +20,7 @@ data class NotificationPreview(
     val groupAlertBehavior: String? = null,
     val sourceProfileID: String? = null,
     val sourceIsCurrentProfile: Boolean? = null,
+    val hiddenByAndroid: Boolean = false,
 )
 
 object EphemeralRelayState {

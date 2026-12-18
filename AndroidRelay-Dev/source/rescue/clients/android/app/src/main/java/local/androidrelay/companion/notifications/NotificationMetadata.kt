@@ -76,6 +76,10 @@ object NotificationMetadata {
             }.getOrNull()
         }
     }
+    @Synchronized fun hiddenByAndroid(body: String): Boolean =
+        android.os.Build.VERSION.SDK_INT >= 35 && redacted(systemRedactedText(), body)
+    internal fun redacted(marker: String?, body: String): Boolean =
+        !marker.isNullOrBlank() && body.trim() == marker.trim()
     @Synchronized fun forget(key: String) { checkNotNull(revisions).forget(key) }
     @Synchronized fun retain(keys: Set<String>) { checkNotNull(revisions).retain(keys) }
     @Synchronized internal fun currentRevisions(): Set<String> = checkNotNull(revisions).currentRevisions()

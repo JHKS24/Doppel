@@ -6,14 +6,7 @@ import Foundation
     @Published private(set) var apps: [NotificationSource] = []
     @Published private(set) var matchCount = 0
     @Published private(set) var isLoading = false
-    @Published private(set) var sensitiveNotificationAccess: SensitiveNotificationAccess = .unavailable
-    @Published private(set) var isUpdatingSensitiveNotificationAccess = false
-    @Published private(set) var sensitiveNotificationError: Error?
-    private let service: ProductService
-    private var sensitiveNotificationSubscription: AnyCancellable?
-    private var sensitiveNotificationIdentityEpoch = -1
-    private var sensitiveNotificationSerial: String?
-    private var sensitiveNotificationRefreshPending = false
+    let codes: SensitiveCodesAccess
     private var matches: [NotificationSource] = []
     private var input: NotificationPreferenceInput?
     private var search = ""
@@ -34,8 +27,8 @@ import Foundation
             })
     }
 
-    init(collection: ProductCollections, preferences: ProductPreferences, service: ProductService) {
-        self.service = service
+    init(collection: ProductCollections, preferences: ProductPreferences, codes: SensitiveCodesAccess) {
+        self.codes = codes
         subscription = Publishers.CombineLatest4(
             preferences.$policy, collection.$applications,
             collection.$notificationSources, collection.$deliveryPolicy
@@ -59,23 +52,6 @@ import Foundation
             self.input = input
             rebuild()
         }
-        sensitiveNotificationSubscription = Publishers.CombineLatest4(
-            service.connection.$devices,
-            service.connection.$selectedDeviceID, service.connection.$devicesAreStale, service.$identityEpoch
-        )
-        .dropFirst()
-        .receive(on: DispatchQueue.main)
-        .sink { [weak self] _, _, _, _ in
-            guard let self else { return }
-            let serial = service.connection.devicesAreStale ? nil : service.connection.adbSnapshot?.device.serial
-            guard sensitiveNotificationIdentityEpoch != service.identityEpoch || sensitiveNotificationSerial != serial
-            else { return }
-            sensitiveNotificationIdentityEpoch = service.identityEpoch
-            sensitiveNotificationSerial = serial
-            sensitiveNotificationAccess = .unavailable
-            sensitiveNotificationError = nil
-            if isActive { Task { await self.refreshSensitiveNotificationAccess() } }
-        }
     }
 
     func setActive(_ value: Bool) {
@@ -83,39 +59,11 @@ import Foundation
         isActive = value
         if value {
             rebuild()
-            Task { await refreshSensitiveNotificationAccess() }
         } else {
             worker.cancel()
             isLoading = false
         }
-    }
-    func refreshSensitiveNotificationAccess() async {
-        await updateSensitiveNotificationAccess(allow: false)
-    }
-    func allowSensitiveNotifications() async {
-        await updateSensitiveNotificationAccess(allow: true)
-    }
-    private func updateSensitiveNotificationAccess(allow: Bool) async {
-        guard !isUpdatingSensitiveNotificationAccess else {
-            if !allow { sensitiveNotificationRefreshPending = true }
-            return
-        }
-        sensitiveNotificationIdentityEpoch = service.identityEpoch
-        sensitiveNotificationSerial =
-            service.connection.devicesAreStale ? nil : service.connection.adbSnapshot?.device.serial
-        isUpdatingSensitiveNotificationAccess = true
-        sensitiveNotificationError = nil
-        defer {
-            isUpdatingSensitiveNotificationAccess = false
-            if sensitiveNotificationRefreshPending {
-                sensitiveNotificationRefreshPending = false
-                Task { await refreshSensitiveNotificationAccess() }
-            }
-        }
-        do { sensitiveNotificationAccess = try await service.sensitiveNotificationAccess(allow: allow) } catch {
-            sensitiveNotificationAccess = .unavailable
-            sensitiveNotificationError = error
-        }
+        codes.watch(value)
     }
     func setSearch(_ value: String) {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)

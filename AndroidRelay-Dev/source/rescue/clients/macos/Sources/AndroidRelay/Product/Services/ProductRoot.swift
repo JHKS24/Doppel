@@ -55,6 +55,20 @@ import SwiftUI
         waiting: { [weak self] entry in
             self?.collections.notifications.contains { DoppNotice.fingerprint($0) == entry.source } == true
         })
+    lazy var sensitiveCodes = SensitiveCodesAccess(
+        service: service, defaults: productDefaults,
+        phone: { [weak self] in
+            guard let self, pairings.isLoaded, pairings.problem == nil else { return .init(loaded: false, id: nil) }
+            return .init(loaded: true, id: pairings.main?.deviceID)
+        },
+        phoneChanges: pairings.$value.map { _ in () }.merge(with: pairings.$isLoaded.map { _ in () })
+            .eraseToAnyPublisher(),
+        refreshed: { [weak self] in await self?.collections.refreshNotifications() },
+        announce: { [weak self] body in
+            _ = await self?.localStatusNotifications.postStatus(
+                title: ProductName.app, body: body, audible: false,
+                statusID: "notifications.codes.allowed")
+        })
     lazy var doppPhone = DoppPhoneSync(
         agent: doppAgent, settings: doppAgent.autoSettings,
         route: { [weak self] in self?.service.doppPhoneRoute ?? self?.mobileData.doppPhoneRoute },
@@ -814,6 +828,7 @@ import SwiftUI
         connection.$devices.sink { [weak self] _ in
             Task { self?.reconcileCompanionUpdate() }
         }.store(in: &subscriptions)
+        if startsBackgroundWork, !isPhone { _ = sensitiveCodes }
         service.$status.removeDuplicates().sink { [weak self] status in
             guard let self else { return }
             self.sharing?.observeClipboardPermission(status)

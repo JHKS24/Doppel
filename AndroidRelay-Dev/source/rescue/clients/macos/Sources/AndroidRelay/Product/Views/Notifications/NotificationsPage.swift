@@ -58,7 +58,10 @@ struct NotificationsPage: View {
                     .padding(.horizontal, RelayMetrics.Spacing.xxl)
                     .accessibilityAddTraits(.updatesFrequently)
             }
-            NotificationHealthNotice(collection: collection, hasRows: !snapshot.isEmpty, center: notificationCenter)
+            NotificationHealthNotice(
+                collection: collection, hasRows: !snapshot.isEmpty, center: notificationCenter,
+                codes: root.sensitiveCodes, authority: service.preferences.isAuthority,
+                liveRows: live ? collection.notifications : [])
             NotificationListNotices(
                 collection: collection, notifications: notificationCenter, hasRows: !snapshot.isEmpty)
             if !empty, service.notificationUpdatesPaused {

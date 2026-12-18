@@ -277,13 +277,15 @@ class RelayNotificationListenerService : NotificationListenerService() {
         val extras = value.notification.extras
         val appName = appNames.get(value.packageName)
         val sourceProfile = NotificationSourceProfile.read(this, value)
+        val body = NotificationMetadata.text(extras.getCharSequence(Notification.EXTRA_TEXT), 4096)
         return NotificationPreview(
             key = value.key,
             sourceProfileID = sourceProfile.id, sourceIsCurrentProfile = sourceProfile.isCurrent,
             appPackage = value.packageName,
             appName = appName,
             title = NotificationMetadata.text(extras.getCharSequence(Notification.EXTRA_TITLE), 512),
-            body = NotificationMetadata.text(extras.getCharSequence(Notification.EXTRA_TEXT), 4096),
+            body = body,
+            hiddenByAndroid = NotificationMetadata.hiddenByAndroid(body),
             postedAtEpochMilliseconds = value.postTime,
             isClearable = value.isClearable,
             canDismiss = NotificationDismissalPolicy.canDismiss(Build.VERSION.SDK_INT, value.notification.flags),
@@ -311,6 +313,11 @@ class RelayNotificationListenerService : NotificationListenerService() {
         private val exactClears = linkedMapOf<String, ExactClearWork>()
 
         fun unbindWhileOff() { activeInstance?.let { runCatching { it.requestUnbind() } } }
+
+        fun rebindForTrust(context: android.content.Context) {
+            if (local.androidrelay.companion.product.ProductSettings(context).off) return
+            activeInstance?.let { runCatching { it.requestUnbind() } }
+        }
 
         fun invalidateAppName(packageName: String?) {
             val cache = activeInstance?.appNames ?: return

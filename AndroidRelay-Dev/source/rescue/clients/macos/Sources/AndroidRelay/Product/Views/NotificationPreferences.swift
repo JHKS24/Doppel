@@ -7,6 +7,7 @@ struct NotificationPreferences: View {
     @ObservedObject private var prefs: ProductPreferences
     private let collection: ProductCollections
     @StateObject private var model: NotificationPreferenceModel
+    @ObservedObject private var codes: SensitiveCodesAccess
     @State private var previewPolicy: NotificationPreviewPolicy
     @State private var search = ""
 
@@ -16,9 +17,11 @@ struct NotificationPreferences: View {
         prefs = root.preferences
         collection = root.collections
         _previewPolicy = State(initialValue: root.collections.defaultPreviewPolicy)
+        codes = root.sensitiveCodes
         _model = StateObject(
             wrappedValue: NotificationPreferenceModel(
-                collection: root.collections, preferences: root.preferences, service: root.service))
+                collection: root.collections, preferences: root.preferences,
+                codes: root.sensitiveCodes))
     }
 
     var body: some View {
@@ -50,27 +53,11 @@ struct NotificationPreferences: View {
                 }.disabled(!prefs.isAuthority)
                     .help(NotificationPreviewChoice.help)
                     .onReceive(collection.previewPolicyChanges) { _ in previewPolicy = collection.defaultPreviewPolicy }
-                if model.sensitiveNotificationAccess != .notNeeded {
-                    SettingsAdaptiveRow {
-                        SettingsExplanation(
-                            title: L10n.render("인증번호 알림 받기"),
-                            detail: model.sensitiveNotificationAccess == .allowed
-                                ? L10n.render("허용했어요.")
-                                : model.sensitiveNotificationAccess == .notAllowed
-                                    ? L10n.render("Android가 인증번호 알림을 가려서 보내고 있어요.")
-                                    : L10n.render("폰을 USB로 연결하거나 같은 Wi-Fi에 두면 허용할 수 있어요."))
-                    } trailing: {
-                        if model.isUpdatingSensitiveNotificationAccess {
-                            ProgressView().controlSize(.small)
-                        } else if model.sensitiveNotificationAccess != .allowed {
-                            Button(L10n.render("허용")) { Task { await model.allowSensitiveNotifications() } }
-                                .disabled(!prefs.isAuthority || model.sensitiveNotificationAccess == .unavailable)
-                        }
-                    }
-                    if let error = model.sensitiveNotificationError {
-                        Text(error.localizedDescription).font(.caption).foregroundStyle(RelayStatusColor.warning)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                if codes.state != .notNeeded {
+                    SensitiveCodesRow(
+                        state: codes.state, working: codes.isWorking, error: codes.error?.localizedDescription,
+                        authority: prefs.isAuthority
+                    ) { Task { await codes.allow() } }
                 }
             }
             NotificationAutoDismissSection(collection: collection).disabled(!prefs.isAuthority)
@@ -179,5 +166,31 @@ struct NotificationPreviewPolicyPicker: View {
         }
         .disabled(!preferences.isAuthority)
         .accessibilityLabel(L10n.render("\(appName) 내용 미리보기"))
+    }
+}
+
+struct SensitiveCodesRow: View {
+    let state: SensitiveCodesAccess.State
+    let working: Bool
+    let error: String?
+    let authority: Bool
+    let allow: () -> Void
+
+    var body: some View {
+        SettingsAdaptiveRow {
+            SettingsExplanation(title: L10n.render("인증번호 알림 받기"), detail: SensitiveCodesAccess.detail(state))
+        } trailing: {
+            if working {
+                ProgressView().controlSize(.small)
+            } else if state != .allowed, state != .remembered {
+                Button(L10n.render("허용"), action: allow)
+                    .disabled(!authority)
+                    .help(L10n.render("Android가 가린 인증번호를 \(ProductName.app)이 받게 해요."))
+            }
+        }
+        if let error {
+            Text(error).font(.caption).foregroundStyle(RelayStatusColor.warning)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

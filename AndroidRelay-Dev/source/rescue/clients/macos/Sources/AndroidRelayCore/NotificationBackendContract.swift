@@ -31,7 +31,8 @@ extension AndroidNotificationSnapshot {
             isOngoing: isOngoing, usesChronometer: usesChronometer, canDismiss: canDismiss,
             canDismissAll: canDismissAll, hasExpandedContent: hasExpandedContent, fieldsV2: fieldsV2,
             groupAlertBehavior: groupAlertBehavior, sourceProfileID: sourceProfileID,
-            sourceIsCurrentProfile: sourceIsCurrentProfile)
+            sourceIsCurrentProfile: sourceIsCurrentProfile,
+            hiddenByAndroid: hiddenByAndroid)
     }
     public var seenRevision: String { fieldsV2?.logicalRevision ?? NotificationReconciliation.fingerprint(self) }
     public var groupingIdentity: String? {

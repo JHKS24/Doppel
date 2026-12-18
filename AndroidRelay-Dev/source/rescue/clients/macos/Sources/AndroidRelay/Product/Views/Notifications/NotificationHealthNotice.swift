@@ -8,11 +8,13 @@ enum NotificationHealthIssue: Equatable {
     case showingLastKnown
     case refreshingLastKnown
     case buttonsBusy
+    case codesHidden, codesRemembered
 
     static func current(
         listener: NotificationListenerState?, mac: RelayUserNotifications.AuthorizationState,
         stale: Bool, hasRows: Bool,
-        buttons: RelayUserNotifications.ButtonAcceptanceIssue? = nil
+        buttons: RelayUserNotifications.ButtonAcceptanceIssue? = nil,
+        codes: SensitiveCodesAccess.State? = nil
     ) -> [NotificationHealthIssue] {
         var issues: [NotificationHealthIssue] = []
         switch listener {
@@ -32,6 +34,11 @@ enum NotificationHealthIssue: Equatable {
         case .enabled, .unknown: break
         }
         if buttons == .busy { issues.append(.buttonsBusy) }
+        switch codes {
+        case .remembered: issues.append(.codesRemembered)
+        case .notAllowed, .unknown: issues.append(.codesHidden)
+        case .allowed, .notNeeded, nil: break
+        }
         return issues
     }
 
@@ -47,6 +54,8 @@ enum NotificationHealthIssue: Equatable {
         case .showingLastKnown: L10n.render("다시 연결하는 중이에요. 마지막으로 받은 알림을 보여 주고 있어요.")
         case .refreshingLastKnown: L10n.render("새 알림을 불러오는 중이에요. 그동안 마지막으로 받은 알림을 보여 줘요.")
         case .buttonsBusy: L10n.render("처리 중인 알림 버튼이 많아 방금 누른 버튼은 받지 못했어요. 잠시 뒤 다시 눌러 주세요.")
+        case .codesHidden: L10n.render("Android가 인증번호 알림 내용을 가렸어요.")
+        case .codesRemembered: L10n.render("폰이 USB나 같은 Wi-Fi로 연결되면 허용해요.")
         }
     }
 
@@ -57,6 +66,7 @@ enum NotificationHealthIssue: Equatable {
             "arrow.triangle.2.circlepath"
         case .phoneReadFailed: "exclamationmark.circle"
         case .buttonsBusy: "hourglass"
+        case .codesHidden, .codesRemembered: "eye.slash"
         }
     }
 }
@@ -81,12 +91,16 @@ struct NotificationHealthNotice: View {
     @ObservedObject var collection: ProductCollections
     let hasRows: Bool
     @ObservedObject var center: RelayUserNotifications
+    @ObservedObject var codes: SensitiveCodesAccess
+    let authority: Bool
+    let liveRows: [AndroidNotificationSnapshot]
 
     var body: some View {
         let issues = NotificationHealthIssue.current(
             listener: collection.notificationListenerHealth,
             mac: collection.macNotificationHealth, stale: collection.notificationsAreStale, hasRows: hasRows,
-            buttons: center.buttonAcceptanceIssue)
+            buttons: center.buttonAcceptanceIssue,
+            codes: SensitiveCodesAccess.notice(authority: authority, rows: liveRows, state: codes.state))
         if !issues.isEmpty {
             VStack(alignment: .leading, spacing: RelayMetrics.Spacing.s) {
                 ForEach(issues, id: \.self) { issue in
@@ -98,7 +112,8 @@ struct NotificationHealthNotice: View {
                     }
                 }
             }
-            .padding(.horizontal, RelayMetrics.Spacing.xxl).padding(.bottom, RelayMetrics.Spacing.m)
+            .padding(.horizontal, RelayMetrics.Spacing.xxl).padding(.top, RelayMetrics.Spacing.s).padding(
+                .bottom, RelayMetrics.Spacing.m)
         }
     }
 
@@ -119,8 +134,16 @@ struct NotificationHealthNotice: View {
         case .macPermissionNotAsked:
             Button(L10n.render("알림 허용")) { Task { _ = await center.requestAuthorization() } }
                 .fixedSize()
+        case .codesHidden:
+            if codes.isWorking {
+                ProgressView().controlSize(.small)
+            } else {
+                Button(L10n.render("허용")) { Task { await codes.allow() } }
+                    .help(L10n.render("Android가 가린 인증번호를 \(ProductName.app)이 받게 해요.")).fixedSize()
+            }
         case .phoneAccessDenied, .phoneRecovering, .phoneDisconnected, .showingLastKnown, .refreshingLastKnown,
-            .buttonsBusy:
+            .buttonsBusy,
+            .codesRemembered:
             EmptyView()
         }
     }

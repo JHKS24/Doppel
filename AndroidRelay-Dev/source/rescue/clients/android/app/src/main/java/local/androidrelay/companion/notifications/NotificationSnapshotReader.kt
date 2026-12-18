@@ -83,6 +83,7 @@ object NotificationSnapshotReader {
             .put("usesChronometer", n.usesChronometer).put("actions", visibleActions).apply {
                 n.sourceProfileID?.let { put("sourceProfileID", it) }
                 n.sourceIsCurrentProfile?.let { put("sourceIsCurrentProfile", it) }
+                if (n.hiddenByAndroid) put("hiddenByAndroid", true)
                 if (fieldsV2) { put("fieldsV2", n.fieldsV2?.let { field -> JSONObject((if (forced || hide && private) field.copy(imageStatus = V2ImageStatus.RESTRICTED,
                     publicVersion = field.publicVersion.takeIf { field.visibility == V2Visibility.PRIVATE }) else field).toMap()) }); put("groupAlertBehavior", n.groupAlertBehavior) }
             }

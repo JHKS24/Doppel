@@ -278,7 +278,8 @@ extension AndroidNotificationSnapshot {
             isOngoing: isOngoing, usesChronometer: usesChronometer, canDismiss: canDismiss,
             canDismissAll: canDismissAll,
             hasExpandedContent: hasExpandedContent, fieldsV2: fieldsV2, groupAlertBehavior: groupAlertBehavior,
-            sourceProfileID: sourceProfileID, sourceIsCurrentProfile: sourceIsCurrentProfile)
+            sourceProfileID: sourceProfileID, sourceIsCurrentProfile: sourceIsCurrentProfile,
+            hiddenByAndroid: hiddenByAndroid)
     }
 }
 

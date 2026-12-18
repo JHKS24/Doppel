@@ -49,7 +49,7 @@ android {
         applicationId = "local.androidrelay.companion"
         minSdk = 29
         targetSdk = 35
-        versionCode = 277
+        versionCode = 278
         versionName = "1.0.1"
 
         ndk { abiFilters += "arm64-v8a" }

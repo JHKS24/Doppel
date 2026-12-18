@@ -5358,7 +5358,11 @@
 "인증번호 알림 받기" = "Receive Verification Codes";
 "허용했어요." = "Allowed.";
 "Android가 인증번호 알림을 가려서 보내고 있어요." = "Android is hiding verification-code notifications from Doppel.";
-"폰을 USB로 연결하거나 같은 Wi-Fi에 두면 허용할 수 있어요." = "Connect the phone by USB or the same Wi-Fi to allow it.";
+"Android 15부터는 허용해야 인증번호 알림 내용이 보여요." = "From Android 15, allow this to see the text of verification-code notifications.";
+"폰이 USB나 같은 Wi-Fi로 연결되면 허용해요." = "Allowed when the phone connects by USB or the same Wi-Fi.";
+"Android가 인증번호 알림 내용을 가렸어요." = "Android hid the text of a verification-code notification.";
+"Android가 가린 인증번호를 {0}이 받게 해요." = "Lets {0} receive the verification codes Android hides.";
+"이제 인증번호 알림도 내용이 보여요." = "Verification-code notifications now show their text.";
 "{0}개 지움" = "Cleared {0}";
 "{0}개 변경됨" = "{0} updated";
 "{0}개 실패" = "{0} failed";

@@ -1,10 +1,15 @@
 package local.androidrelay.companion.notifications
 
+import android.Manifest
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothManager
 import android.companion.AssociationInfo
 import android.companion.AssociationRequest
+import android.companion.BluetoothDeviceFilter
 import android.companion.CompanionDeviceManager
 import android.content.Context
 import android.content.IntentSender
+import android.content.pm.PackageManager
 import android.os.Build
 import local.androidrelay.companion.relay.RelayAuthenticatedPeerHistory
 import local.androidrelay.companion.relay.RelayConfigurationStore
@@ -14,8 +19,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 object NotificationSensitiveAccess {
     enum class State { UNSUPPORTED, UNPAIRED, NOT_GRANTED, REQUESTING, GRANTED, FAILED }
+    data class Computer(val address: String, val name: String)
+    data class Bonded(val address: String, val name: String?, val major: Int?)
     private const val STORE = "notification_sensitive_association"
-    private const val RECEIPT = "approval_v1"
+    private const val RECEIPT = "approval_v2"
+    private const val SELF_MANAGED_RECEIPT = "approval_v1"
     private val tickets = NotificationAssociationTickets()
     private var approval: NotificationApprovalState? = null
     private val initialized = AtomicBoolean(false)
@@ -25,12 +33,15 @@ object NotificationSensitiveAccess {
             private val prefs = context.applicationContext.getSharedPreferences(STORE, Context.MODE_PRIVATE)
             override fun read(): NotificationApprovalState.Receipt {
                 val raw = prefs.getString(RECEIPT, null)
-                if (raw == null) {
-                    val id = prefs.getInt("associationID", -1)
-                    val pair = prefs.getString("pairingID", null)
-                    check((id < 0) == (pair == null)) { "association_storage" }
-                    return NotificationApprovalState.Receipt(managed = pair != null, pair = pair, id = id.takeIf { it >= 0 })
-                }
+                if (raw != null) return parse(raw)
+                val selfManaged = prefs.getString(SELF_MANAGED_RECEIPT, null)
+                if (selfManaged != null) return migrated(runCatching { parse(selfManaged) }.getOrNull())
+                val id = prefs.getInt("associationID", -1)
+                val pair = prefs.getString("pairingID", null)
+                check((id < 0) == (pair == null)) { "association_storage" }
+                return NotificationApprovalState.Receipt(managed = pair != null, pair = pair, id = id.takeIf { it >= 0 })
+            }
+            private fun parse(raw: String): NotificationApprovalState.Receipt {
                 require(raw.length <= 8192) { "association_storage" }
                 val value = JSONObject(raw)
                 val ids = value.getJSONArray("cleanup")
@@ -42,7 +53,7 @@ object NotificationSensitiveAccess {
                 val pendingPair = value.optString("pendingPair").takeIf { it.isNotEmpty() }
                 require((pair == null) == (id == null) && (pending == null) == (pendingPair == null))
                 val managed = value.getBoolean("managed")
-                require(managed || (pair == null && pending == null && cleanup.isEmpty()))
+                require(managed || pair == null)
                 val stored = value.optJSONObject("approvals") ?: JSONObject()
                 require(stored.length() <= 32)
                 val approvals = stored.keys().asSequence().associateWith { stored.getInt(it).also { id -> require(id >= 0) } }
@@ -55,9 +66,10 @@ object NotificationSensitiveAccess {
                 val value = JSONObject().put("managed", receipt.managed).put("cleanup", JSONArray(receipt.cleanup.sorted()))
                     .put("pair", receipt.pair).put("id", receipt.id).put("pending", receipt.pending).put("pendingPair", receipt.pendingPair)
                     .put("approvals", JSONObject(receipt.approvals)).put("pendingWasManaged", receipt.pendingWasManaged)
-                val previous = listOf(RECEIPT, "pairingID").associateWith { prefs.getString(it, null) }
+                val previous = listOf(RECEIPT, SELF_MANAGED_RECEIPT, "pairingID").associateWith { prefs.getString(it, null) }
                 val oldID = prefs.getInt("associationID", -1)
-                val committed = runCatching { prefs.edit().putString(RECEIPT, value.toString()).remove("associationID").remove("pairingID").commit() }.getOrDefault(false)
+                val committed = runCatching { prefs.edit().putString(RECEIPT, value.toString()).remove(SELF_MANAGED_RECEIPT)
+                    .remove("associationID").remove("pairingID").commit() }.getOrDefault(false)
                 if (!committed) {
                     runCatching { prefs.edit().apply {
                         previous.forEach { (key, value) -> if (value == null) remove(key) else putString(key, value) }
@@ -67,6 +79,10 @@ object NotificationSensitiveAccess {
                 }
             }
         }, NotificationPrivacySettings.readProof::require, NotificationPrivacySettings::updateAssociationGate).also { approval = it }
+
+    internal fun migrated(old: NotificationApprovalState.Receipt?): NotificationApprovalState.Receipt =
+        if (old == null || old.pair == null && old.approvals.isEmpty()) NotificationApprovalState.Receipt(cleanup = old?.cleanup.orEmpty())
+        else old.copy(pending = null, pendingPair = null, pendingWasManaged = null)
 
     private fun paired(context: Context): String? {
         val configuration = RelayConfigurationStore.load(context) ?: return null
@@ -79,7 +95,7 @@ object NotificationSensitiveAccess {
         try {
             val state = approval(context)
             if (readable) state.observePairing(pair, paired) else state.failure()
-        } catch (_: Exception) { NotificationPrivacySettings.updateAssociationGate(true) }
+        } catch (_: Exception) { runCatching { approval(context).failure() } }
     }
     internal fun initialize(context: Context) {
         if (Build.VERSION.SDK_INT < 33) { NotificationPrivacySettings.updateAssociationGate(false); return }
@@ -94,7 +110,7 @@ object NotificationSensitiveAccess {
         }
         NotificationPrivacySettings.readProof.refresh {
             val target = owner.readTarget() ?: return@refresh false
-            val owned = manager(app)?.myAssociations.orEmpty().any { it.id == target.id && (Build.VERSION.SDK_INT < 35 || it.isSelfManaged) }
+            val owned = manager(app)?.myAssociations.orEmpty().any { it.id == target.id }
             owned && owner.readTarget() == target
         }
     }
@@ -104,7 +120,7 @@ object NotificationSensitiveAccess {
         val pending = state.cleanupIDs()
         if (pending.isEmpty() && !state.needsValidation()) return !state.storageFailed()
         val cdm = checkNotNull(manager(context)) { "association_unavailable" }
-        val owned = cdm.myAssociations.filter { Build.VERSION.SDK_INT < 35 || it.isSelfManaged }.map { it.id }.toSet()
+        val owned = cdm.myAssociations.map { it.id }.toSet()
         for (id in pending) {
             if (NotificationAssociationTickets.ownsStoredID(id, owned)) cdm.disassociate(id)
             state.cleaned(id)
@@ -124,10 +140,27 @@ object NotificationSensitiveAccess {
             else if (approval(context).granted()) State.GRANTED
             else if (tickets.requesting(pair)) State.REQUESTING else State.NOT_GRANTED
         } catch (_: Exception) {
-            runCatching { approval(context).failure() }; NotificationPrivacySettings.updateAssociationGate(true); State.FAILED
+            runCatching { approval(context).failure() }; State.FAILED
         }
     }
-    fun request(context: Context, launch: (IntentSender) -> Unit, changed: (State) -> Unit = {}): () -> Unit {
+    fun computers(context: Context): List<Computer>? {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return null
+        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return emptyList()
+        return try {
+            computers(adapter.bondedDevices.orEmpty().map { Bonded(it.address, it.name, it.bluetoothClass?.majorDeviceClass) })
+        } catch (_: SecurityException) { null }
+    }
+    internal fun computers(bonded: List<Bonded>): List<Computer> =
+        bonded.filter { it.major == BluetoothClass.Device.Major.COMPUTER }
+            .map { Computer(it.address, it.name?.trim()?.takeIf(String::isNotEmpty) ?: it.address) }
+            .distinctBy { it.address.uppercase() }.sortedBy { it.name }
+    internal fun associationRequest(target: Computer): AssociationRequest =
+        AssociationRequest.Builder()
+            .addDeviceFilter(BluetoothDeviceFilter.Builder().setAddress(target.address).build())
+            .setSingleDevice(true).setDisplayName(target.name).build()
+
+    fun request(context: Context, target: Computer, launch: (IntentSender) -> Unit, changed: (State) -> Unit = {}): () -> Unit {
         val app = context.applicationContext
         if (Build.VERSION.SDK_INT < 33) { changed(State.UNSUPPORTED); return {} }
         val pair = try { paired(app) } catch (_: Exception) { changed(State.FAILED); return {} }
@@ -148,15 +181,13 @@ object NotificationSensitiveAccess {
             try {
                 approval(app).created(token.id.toString(), pair, info.id, false)
                 reconcile(app, RelayConfigurationStore.load(app)?.pairingID)
-            } catch (_: Exception) { runCatching { approval(app).failure() }; NotificationPrivacySettings.updateAssociationGate(true) }
+            } catch (_: Exception) { runCatching { approval(app).failure() } }
         }
         try {
             approval(app).begin(token.id.toString(), pair)
             changed(State.REQUESTING)
             val cdm = checkNotNull(manager(app))
-            val request = AssociationRequest.Builder().setSelfManaged(true)
-                .setDisplayName(local.androidrelay.companion.UiText.text("페어링한 Mac")).setForceConfirmation(true).build()
-            cdm.associate(request, app.mainExecutor, object : CompanionDeviceManager.Callback() {
+            cdm.associate(associationRequest(target), app.mainExecutor, object : CompanionDeviceManager.Callback() {
                 override fun onAssociationPending(intentSender: IntentSender) {
                     if (!current()) return
                     try { launch(intentSender) } catch (_: Exception) {
@@ -165,7 +196,6 @@ object NotificationSensitiveAccess {
                     }
                 }
                 override fun onAssociationCreated(info: AssociationInfo) {
-                    if (Build.VERSION.SDK_INT >= 35 && !info.isSelfManaged) { finish(State.FAILED); return }
                     if (!current()) { cleanup(info); finish(State.NOT_GRANTED); return }
                     try {
                         var accepted = false
@@ -179,6 +209,7 @@ object NotificationSensitiveAccess {
                         }) { "changed_pairing" }
                         check(accepted) { "changed_pairing" }
                         if (currentPairIs(app, pair) && reconcile(app, pair) && approval(app).granted()) {
+                            RelayNotificationListenerService.rebindForTrust(app)
                             if (!cancelled.get()) changed(State.GRANTED)
                         } else if (!cancelled.get()) changed(State.FAILED)
                     } catch (_: Exception) { cleanup(info); finish(State.FAILED) }
@@ -195,7 +226,7 @@ object NotificationSensitiveAccess {
         return {
             synchronized(tickets) { cancelled.set(true); tickets.finish(token) }
             runCatching { approval(app).unsuccessful(token.id.toString()); reconcile(app, pair) }
-                .onFailure { runCatching { approval(app).failure() }; NotificationPrivacySettings.updateAssociationGate(true) }
+                .onFailure { runCatching { approval(app).failure() } }
         }
     }
     private fun currentPairIs(context: Context, pair: String) = paired(context) == pair

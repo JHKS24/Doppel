@@ -1375,11 +1375,18 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         if phoneFilePickerAvailability != next { phoneFilePickerAvailability = next }
     }
 
+    var sensitiveNotificationRoute: String? {
+        guard let target = mainDeviceID, connection.currentMainDeviceID == target, !connection.devicesAreStale else {
+            return nil
+        }
+        return connection.adbSnapshot?.device.serial
+    }
+
     func sensitiveNotificationAccess(allow: Bool = false) async throws -> SensitiveNotificationAccess {
         if allow, !preferences.isAuthority { throw ProductError.remote("permission") }
-        guard let target = mainDeviceID, connection.currentMainDeviceID == target,
-            !connection.devicesAreStale, let snapshot = connection.adbSnapshot
-        else { return .unavailable }
+        guard let target = mainDeviceID, sensitiveNotificationRoute != nil, let snapshot = connection.adbSnapshot else {
+            return .unavailable
+        }
         let adb = ADBClient(executableURL: snapshot.executableURL, runner: runner)
         let access =
             if allow { try await adb.allowSensitiveNotifications(serial: snapshot.device.serial) } else {
