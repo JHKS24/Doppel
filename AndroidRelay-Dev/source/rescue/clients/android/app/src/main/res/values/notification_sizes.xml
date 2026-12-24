@@ -1,0 +1,6 @@
+<resources>
+    <array name="notification_compact_sizes">
+        <item>13dp</item>
+        <item>13sp</item>
+    </array>
+</resources>

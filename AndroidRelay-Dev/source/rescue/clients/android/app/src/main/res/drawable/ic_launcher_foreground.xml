@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M26,23 Q26,18 31,18 L60,18 Q65,18 65,23 L65,85 Q65,90 60,90 L31,90 Q26,90 26,85 Z"
+        android:strokeColor="@color/relay_icon_silver"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M39,26 L52,26"
+        android:strokeColor="@color/relay_cyan"
+        android:strokeLineCap="round"
+        android:strokeWidth="4" />
+    <path
+        android:fillColor="@color/relay_lime"
+        android:pathData="M46,54 m-5,0 a5,5 0,1 0,10 0 a5,5 0,1 0,-10 0" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M57,42 C68,47 68,61 57,66"
+        android:strokeColor="@color/relay_cyan"
+        android:strokeLineCap="round"
+        android:strokeWidth="5" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M67,33 C87,43 87,65 67,75"
+        android:strokeColor="@color/relay_cyan"
+        android:strokeLineCap="round"
+        android:strokeWidth="5" />
+    <path
+        android:fillColor="@color/relay_icon_silver"
+        android:pathData="M43,82 m-2,0 a2,2 0,1 0,4 0 a2,2 0,1 0,-4 0" />
+</vector>

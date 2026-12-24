@@ -1,0 +1,4 @@
+module RelayRTC [system] {
+    header "../../../../packages/rtc/include/relay_rtc.h"
+    export *
+}

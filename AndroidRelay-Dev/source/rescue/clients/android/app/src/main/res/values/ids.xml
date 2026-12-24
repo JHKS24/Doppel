@@ -1,0 +1,6 @@
+<resources>
+    <item name="product_toast" type="id" />
+    <item name="product_send" type="id" />
+    <item name="product_photo_large" type="id" />
+    <item name="product_photos_hide" type="id" />
+</resources>

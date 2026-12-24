@@ -1,0 +1,6 @@
+"NSAppleEventsUsageDescription" = "페어링한 폰에서 Music 및 Spotify 재생을 제어해요.";
+"NSBluetoothAlwaysUsageDescription" = "Android 폰의 통화 제어와 통화 오디오 연결에 Bluetooth를 사용해요.";
+"NSCalendarsWriteOnlyAccessUsageDescription" = "Dopp에서 확인한 일정을 기본 캘린더에 추가해요.";
+"NSLocalNetworkUsageDescription" = "같은 Wi-Fi의 폰을 찾아 연결하는 데 사용해요.";
+"NSMicrophoneUsageDescription" = "Android 폰 통화에서 Mac의 마이크를 사용해요.";
+"NSRemindersFullAccessUsageDescription" = "Dopp이 챙긴 일을 미리 알림에 추가하고, 바뀐 내용도 맞춰 둬요.";

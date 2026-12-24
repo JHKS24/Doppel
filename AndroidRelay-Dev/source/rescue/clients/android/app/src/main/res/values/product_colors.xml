@@ -1,0 +1,21 @@
+<resources>
+    <color name="product_background">#F1F2F4</color>
+    <color name="product_surface">#FFFFFF</color>
+    <color name="product_label">#141517</color>
+    <color name="product_secondary">#5E6168</color>
+    <color name="product_line">#E1E3E6</color>
+    <color name="product_off">#A9ACB4</color>
+    <color name="product_knob">#FFFFFF</color>
+    <color name="product_knob_off">#FFFFFF</color>
+    <color name="product_accent">#1F57C8</color>
+    <color name="product_pick">#E5ECFB</color>
+    <color name="product_warning">#8F4F00</color>
+    <color name="product_danger">#D92D20</color>
+    <color name="product_tile">#E3E5E9</color>
+    <color name="product_track">#D3D6DB</color>
+    <color name="product_segment">#FFFFFF</color>
+    <color name="product_strong">#17181B</color>
+    <color name="product_on_strong">#FFFFFF</color>
+    <color name="product_control_highlight">#281F57C8</color>
+    <color name="product_text_highlight">#461F57C8</color>
+</resources>

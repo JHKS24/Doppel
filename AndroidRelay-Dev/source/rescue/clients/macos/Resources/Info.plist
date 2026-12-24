@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Doppel</string>
+	<key>CFBundleExecutable</key>
+	<string>AndroidRelay</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.androidrelay.app</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Doppel</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.1</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>Doppel</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>androidrelay</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>376</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+	<string>Dopp에서 확인한 일정을 기본 캘린더에 추가하는 데 사용해요.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Dopp가 챙긴 일을 미리 알림에 추가하고 바꾸는 데 사용해요.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>페어링한 폰에서 Music과 Spotify 재생을 조작하는 데 사용해요.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>폰의 전화를 Mac에서 걸고 받고, 통화 소리를 연결하는 데 사용해요.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_adb-tls-connect._tcp</string>
+		<string>_adb-tls-pairing._tcp</string>
+		<string>_adb._tcp</string>
+		<string>_androidrelay._tcp</string>
+	</array>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>GPL-3.0-or-later. Third-party components retain their own licenses.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>같은 Wi-Fi에 있는 폰을 찾아 연결하는 데 사용해요.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>폰으로 통화할 때 Mac 마이크를 쓰는 데 사용해요.</string>
+</dict>
+</plist>

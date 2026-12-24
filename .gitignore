@@ -1,0 +1,12 @@
+.DS_Store
+AndroidRelay-Dev/work/
+AndroidRelay-Dev/source/rescue/.deps
+AndroidRelay-Dev/source/rescue/clients/macos/.build/
+AndroidRelay-Dev/source/rescue/clients/macos/Tests/
+AndroidRelay-Dev/source/rescue/clients/android/.gradle/
+AndroidRelay-Dev/source/rescue/clients/android/.kotlin/
+AndroidRelay-Dev/source/rescue/clients/android/local.properties
+AndroidRelay-Dev/source/rescue/clients/android/app/build/
+AndroidRelay-Dev/source/rescue/clients/android/build/
+AndroidRelay-Dev/source/screen-engine/.gradle/
+AndroidRelay-Dev/source/screen-engine/server/build/

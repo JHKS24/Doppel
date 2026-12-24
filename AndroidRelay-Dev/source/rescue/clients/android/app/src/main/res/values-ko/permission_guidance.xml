@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="permission_selection_unknown">선택한 권한을 찾지 못했어요. 설정의 ‘Mac에서 쓰는 기능’에서 쓸 기능을 골라 주세요.</string>
+    <string name="permission_selection_separate">설정의 ‘Mac에서 쓰는 기능’에서 그 기능을 열고 설정이나 승인 버튼을 눌러 주세요.</string>
+    <string name="permission_check_complete">앱 권한을 확인했어요. 화면 공유 승인과 ADB 페어링은 Mac에서 쓰는 기능 &gt; 폰 화면에서 따로 해 주세요.</string>
+    <string name="permission_already_granted">이 기능의 일반 앱 권한은 이미 허용됐어요. 기능 켜기, 화면 공유 승인과 ADB 설정은 별도예요.</string>
+    <string name="permission_launch_failed">Android 권한 요청 또는 설정 화면을 열지 못했어요. 다시 시도하거나, 폰 설정 &gt; 애플리케이션 &gt; Doppel에서 권한을 확인해 주세요.</string>
+    <string name="permission_denied">아직 이 권한이 허용되지 않았어요. 다시 시도를 누르거나 건너뛰기를 선택해 주세요.</string>
+    <string name="permission_settings_required">아직 허용되지 않았고 Android가 요청 창을 다시 표시하지 않을 수 있어요. ‘앱 설정 열기’에서 이 권한을 허용한 뒤 돌아와 주세요.</string>
+    <string name="permission_open_app_settings">앱 설정 열기</string>
+    <string name="permission_request_pending">권한 요청이 진행 중이에요. Android 확인을 마친 뒤 다시 선택해 주세요.</string>
+    <string name="permission_feature_launch_failed">설정이나 승인 화면을 열지 못했어요. 다시 시도하거나 설정의 ‘Mac에서 쓰는 기능’에서 직접 열어 주세요.</string>
+    <string name="capture_unsupported">보기 전용 화면 공유는 Android 12 이상에서 지원해요. 일반 앱 권한을 허용해도 이 제한은 바뀌지 않아요.</string>
+    <string name="capture_opt_in_required">Mac에서 쓰는 기능 &gt; 폰 화면을 켜고 화면 공유 승인을 눌러 주세요.</string>
+    <string name="capture_connection_paused">연결을 잠시 멈췄어요. 다시 연결한 뒤 화면 공유 승인을 눌러 주세요.</string>
+    <string name="capture_already_ready">이미 화면 공유를 승인했어요. Mac에서 폰 화면을 열어 주세요.</string>
+    <string name="capture_scope">화면 보기는 폰 승인이 필요하고 보기만 가능해요. 직접 조작하려면 별도 연결 설정이 필요해요.</string>
+    <string name="permission_check_scope">화면 공유 승인과 ADB 설정은 별도예요.</string>
+</resources>

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "buildMode": "distribution",
+  "artifacts": {
+    "scrcpy": "9915b6fab195b4195dbdc458b96d8af8fa3d185c63f15ce9d4159feb553b2ed8",
+    "scrcpy-server": "cc46d818f33ff43f36de1fabd9c5f6afca281f9371b1b92743bd82a0d068746e"
+  },
+  "inputTraceServerSHA256": "cc46d818f33ff43f36de1fabd9c5f6afca281f9371b1b92743bd82a0d068746e",
+  "videoSuspensionServerSHA256": "cc46d818f33ff43f36de1fabd9c5f6afca281f9371b1b92743bd82a0d068746e",
+  "libraries": []
+}

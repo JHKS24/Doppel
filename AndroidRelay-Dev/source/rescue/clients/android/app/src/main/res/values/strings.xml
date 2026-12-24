@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Android Relay</string>
+    <string name="notification_access_label">Android Relay notification connection</string>
+    <string name="find_phone_detail">Doppel Find phone alert.\nIt stops automatically after 60 seconds.</string>
+    <string name="relay_channel_name">Mac connection status</string>
+    <string name="resource_disk_read">Disk read</string>
+    <string name="resource_disk_write">Disk write</string>
+    <string name="resource_io_measured_total">Measured total</string>
+    <string name="resource_io_unavailable">The app\'s disk read/write usage isn\'t available</string>
+    <string name="guard_accessibility_label">Android Relay screen protection</string>
+    <string name="guard_accessibility_description">Blocks phone touches while using your phone on your Mac. Uncover it by sliding the circle or disconnecting. When the phone asks for your fingerprint, face or PIN, it shows only the names and places of the buttons on your Mac. Doesn\'t read or store any other personal information or screen content.</string>
+    <string name="composited_capture_title">%1$s approved screen sharing</string>
+</resources>

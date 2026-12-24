@@ -1,0 +1,42 @@
+<resources>
+    <style name="Theme.AndroidRelay" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorBackground">@color/product_background</item>
+        <item name="android:statusBarColor">?android:attr/colorBackground</item>
+        <item name="android:navigationBarColor">?android:attr/colorBackground</item>
+        <item name="android:colorAccent">@color/product_accent</item>
+        <item name="android:colorControlActivated">@color/product_accent</item>
+        <item name="android:colorControlHighlight">@color/product_control_highlight</item>
+        <item name="android:textColorHighlight">@color/product_text_highlight</item>
+        <item name="android:buttonStyle">@style/Widget.AndroidRelay.Button</item>
+        <item name="android:borderlessButtonStyle">@style/Widget.AndroidRelay.Button.Borderless</item>
+    </style>
+    <style name="Theme.AndroidRelay.Dialog" parent="android:style/Theme.Material.Dialog">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorAccent">@color/product_accent</item>
+        <item name="android:colorControlActivated">@color/product_accent</item>
+        <item name="android:datePickerStyle">@style/Widget.AndroidRelay.DatePicker</item>
+        <item name="android:timePickerStyle">@style/Widget.AndroidRelay.TimePicker</item>
+    </style>
+    <style name="Theme.AndroidRelay.Transparent" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorAccent">@color/product_accent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+    </style>
+    <style name="Widget.AndroidRelay.DatePicker" parent="android:style/Widget.Material.DatePicker">
+        <item name="android:headerBackground">@android:color/transparent</item>
+        <item name="android:headerMonthTextAppearance">@style/TextAppearance.AndroidRelay.Picker</item>
+    </style>
+    <style name="Widget.AndroidRelay.TimePicker" parent="android:style/Widget.Material.TimePicker">
+        <item name="android:headerBackground">@android:color/transparent</item>
+        <item name="android:headerTimeTextAppearance">@style/TextAppearance.AndroidRelay.Picker</item>
+        <item name="android:numbersBackgroundColor">@color/product_tile</item>
+    </style>
+</resources>

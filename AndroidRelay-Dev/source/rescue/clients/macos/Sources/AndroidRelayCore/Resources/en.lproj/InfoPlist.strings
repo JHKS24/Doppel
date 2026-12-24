@@ -1,0 +1,6 @@
+"NSAppleEventsUsageDescription" = "Your paired phone can control playback in Music and Spotify on this Mac.";
+"NSBluetoothAlwaysUsageDescription" = "Bluetooth connects call controls and audio for calls on your Android phone.";
+"NSCalendarsWriteOnlyAccessUsageDescription" = "Dopp adds events you confirm to your default calendar.";
+"NSLocalNetworkUsageDescription" = "Find and connect to your phone on the same Wi-Fi network.";
+"NSMicrophoneUsageDescription" = "Use the Mac microphone for calls on your Android phone.";
+"NSRemindersFullAccessUsageDescription" = "Dopp adds its tasks to Reminders and keeps them up to date.";

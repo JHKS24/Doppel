@@ -1,0 +1,36 @@
+diff --git a/src/video/cocoa/SDL_cocoamouse.m b/src/video/cocoa/SDL_cocoamouse.m
+--- a/src/video/cocoa/SDL_cocoamouse.m
++++ b/src/video/cocoa/SDL_cocoamouse.m
+@@ -496,5 +496,14 @@ NSWindow *Cocoa_GetMouseFocus()
+ static void Cocoa_ReconcileButtonState(NSEvent *event)
+ {
++    // Same opt-in as the private SDL 3.4.16 build: injected button/drag
++    // events need not match physical pressedMouseButtons. Do not synthesize
++    // an UP at the previous position before the explicit event is handled.
++    // Plain motion still repairs a genuinely missed release.
++    if ([event type] != NSEventTypeMouseMoved &&
++        !SDL_GetMouse()->relative_mode &&
++        SDL_GetHintBoolean("SDL_ANDROID_RELAY_EVENT_COORDINATES", false)) {
++        return;
++    }
+     // Send mouse up events for any buttons that are no longer pressed
+     Uint32 buttons = SDL_GetMouseState(NULL, NULL);
+     if (buttons && ![NSEvent pressedMouseButtons]) {
+diff --git a/src/video/cocoa/SDL_cocoawindow.m b/src/video/cocoa/SDL_cocoawindow.m
+--- a/src/video/cocoa/SDL_cocoawindow.m
++++ b/src/video/cocoa/SDL_cocoawindow.m
+@@ -1726,6 +1726,14 @@ static void Cocoa_SendMouseButtonClicks(SDL_Mouse *mouse, NSEvent *theEvent, SDL_Win
+     //  event for the background window, this just makes sure the button is reported at the
+     //  correct position in its own event.
+     if (focus && ([theEvent window] == ((__bridge SDL_CocoaWindowData *)focus->internal).nswindow)) {
++        // Remote taps can carry a new position without any preceding motion.
++        // Keep SDL coordinates in window points (also on Retina displays).
++        // Refresh before both edges, so a drag starts and ends at its own event.
++        if (!mouse->relative_mode && SDL_GetHintBoolean("SDL_ANDROID_RELAY_EVENT_COORDINATES", false)) {
++            const NSPoint point = [theEvent locationInWindow];
++            SDL_SendMouseMotion(Cocoa_GetEventTimestamp([theEvent timestamp]), window, mouseID,
++                                false, point.x, window->h - point.y);
++        }
+         //SDL_SendMouseButtonClicks(Cocoa_GetEventTimestamp([theEvent timestamp]), window, mouseID, button, down, clicks);
+         SDL_SendMouseButton(Cocoa_GetEventTimestamp([theEvent timestamp]), window, mouseID, button, down);
+     } else {

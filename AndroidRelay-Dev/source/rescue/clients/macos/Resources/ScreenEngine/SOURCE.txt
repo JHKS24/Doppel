@@ -1,0 +1,9 @@
+Doppel screen engine is based on scrcpy 4.1 (Apache-2.0).
+Upstream: https://github.com/Genymobile/scrcpy
+Upstream commit: 2926c06c5dc3064ae6d8db706f1a98a37cfcf3f0
+Doppel changes include the native window, input, video and Android server integration.
+Source: AndroidRelay-Dev/source/screen-engine
+Build: AndroidRelay-Dev/tools/clone_engine.sh
+Server inputs and SHA-256: Scripts/screen-server-inputs.json
+SDL 3.4.12 uses the zlib license and the included Cocoa mouse-button patch.
+FFmpeg 8.1.2 uses an LGPL configuration; dav1d uses BSD-2-Clause and libusb uses LGPL-2.1-or-later.

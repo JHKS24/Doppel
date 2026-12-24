@@ -1,0 +1,648 @@
+{
+  "schemaVersion": 1,
+  "limits": {
+    "requestAttempts": 24,
+    "mutations": 6,
+    "shellRuns": 12,
+    "closedRuns": 200
+  },
+  "unknownAction": "never",
+  "neverEffects": [
+    "readSecrets",
+    "collectPrivateBodies",
+    "changeHelperAuthority",
+    "shellDoppelManagement",
+    "simulatePermissionInput"
+  ],
+  "actions": [
+    {
+      "id": "mac.reconnect",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "both",
+      "effects": [
+        "refreshConnectionRoutes",
+        "refreshDeviceStatus",
+        "recoverScreenSessions"
+      ],
+      "recovery": {
+        "verification": "connected30",
+        "timeoutMs": 30000,
+        "failures": {
+          "connectionLost": "report",
+          "screenNotRecovered": "report",
+          "timeout": "report",
+          "ownerError": "report",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.refresh",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "both",
+      "effects": [
+        "refreshConnectionRoutes",
+        "refreshDeviceStatus",
+        "recoverScreenSessions"
+      ],
+      "recovery": {
+        "verification": "connected30",
+        "timeoutMs": 30000,
+        "failures": {
+          "connectionLost": "report",
+          "screenNotRecovered": "report",
+          "timeout": "report",
+          "ownerError": "report",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.connectionResume",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "both",
+      "effects": [
+        "resumeConnection",
+        "refreshConnectionRoutes",
+        "refreshDeviceStatus",
+        "recoverScreenSessions"
+      ],
+      "recovery": {
+        "verification": "connected30",
+        "timeoutMs": 30000,
+        "failures": {
+          "connectionLost": "report",
+          "screenNotRecovered": "report",
+          "timeout": "report",
+          "ownerError": "report",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.recoverScreens",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "both",
+      "effects": [
+        "recoverScreenSessions"
+      ],
+      "recovery": {
+        "verification": "firstFrame15",
+        "timeoutMs": 15000,
+        "failures": {
+          "connectionLost": "report",
+          "screenNotRecovered": "report",
+          "timeout": "report",
+          "ownerError": "report",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.resetScreenPreparation",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "both",
+      "effects": [
+        "resetScreenPreparation",
+        "recoverScreenSessions"
+      ],
+      "recovery": {
+        "verification": "firstFrame15",
+        "timeoutMs": 15000,
+        "failures": {
+          "connectionLost": "report",
+          "screenNotRecovered": "report",
+          "timeout": "report",
+          "ownerError": "report",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.wakePhoneScreen",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "phone",
+      "effects": [
+        "temporarilyReleaseScreenCover",
+        "sendWakeKey",
+        "offerWakeUndo"
+      ]
+    },
+    {
+      "id": "mac.retryScreenCover",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "phone",
+      "effects": [
+        "applyScreenCover"
+      ],
+      "recovery": {
+        "verification": "protected15",
+        "timeoutMs": 15000,
+        "failures": {
+          "connectionLost": "report",
+          "screenNotRecovered": "report",
+          "timeout": "report",
+          "ownerError": "report",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.restartADBServer",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "both",
+      "effects": [
+        "restartOwnedADBServer"
+      ]
+    },
+    {
+      "id": "mac.transportSelection",
+      "effect": {
+        "kind": "scopeChoice",
+        "scopes": {
+          "localOnly": [
+            "local"
+          ],
+          "directOnly": [
+            "internet"
+          ],
+          "automaticStable": [
+            "local",
+            "internet"
+          ]
+        }
+      },
+      "otherwise": "automatic",
+      "widening": "askEachTime",
+      "recovery": {
+        "verification": "connected30",
+        "timeoutMs": 30000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.autoReconnect",
+      "effect": {
+        "kind": "reversible"
+      },
+      "otherwise": "automatic",
+      "recovery": {
+        "verification": "connected30",
+        "timeoutMs": 30000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.mobileScreenTransport",
+      "effect": {
+        "kind": "reversible"
+      },
+      "otherwise": "automatic",
+      "recovery": {
+        "verification": "firstFrame15",
+        "timeoutMs": 15000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.clearScreenNetworkChoice",
+      "effect": {
+        "kind": "reversible"
+      },
+      "otherwise": "automatic",
+      "recovery": {
+        "verification": "firstFrame15",
+        "timeoutMs": 15000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.mobileScreenProfile",
+      "effect": {
+        "kind": "reversible"
+      },
+      "otherwise": "automatic",
+      "recovery": {
+        "verification": "firstFrame15",
+        "timeoutMs": 15000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.internetScreenQuality",
+      "effect": {
+        "kind": "reversible"
+      },
+      "otherwise": "automatic",
+      "recovery": {
+        "verification": "firstFrame15",
+        "timeoutMs": 15000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.localScreenQuality",
+      "effect": {
+        "kind": "reversible"
+      },
+      "otherwise": "automatic",
+      "recovery": {
+        "verification": "firstFrame15",
+        "timeoutMs": 15000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.developerScreenMode",
+      "effect": {
+        "kind": "reversible"
+      },
+      "otherwise": "automatic",
+      "recovery": {
+        "verification": "firstFrame15",
+        "timeoutMs": 15000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.clipboardAuto",
+      "effect": {
+        "kind": "scopeFlags",
+        "fields": [
+          "automatic",
+          "macToPhone",
+          "phoneToMac"
+        ],
+        "wideningValue": true
+      },
+      "otherwise": "automatic",
+      "widening": "askEachTime",
+      "recovery": {
+        "verification": "setting",
+        "timeoutMs": 10000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.idleSleep",
+      "effect": {
+        "kind": "reversible"
+      },
+      "otherwise": "automatic",
+      "recovery": {
+        "verification": "setting",
+        "timeoutMs": 10000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "mac.loginItem",
+      "effect": {
+        "kind": "reversible"
+      },
+      "otherwise": "automatic"
+    },
+    {
+      "id": "phone.retryRelay",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "both",
+      "effects": [
+        "refreshConnectionRoutes",
+        "reconcileObservers",
+        "restoreEnabledServices",
+        "restoreRequestedDebugging"
+      ],
+      "recovery": {
+        "verification": "connected30",
+        "timeoutMs": 30000,
+        "failures": {
+          "connectionLost": "report",
+          "screenNotRecovered": "report",
+          "timeout": "report",
+          "ownerError": "report",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "phone.resume",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "both",
+      "effects": [
+        "endOffPeriod",
+        "resumeConnection",
+        "restoreEnabledServices",
+        "restoreRequestedDebugging"
+      ],
+      "recovery": {
+        "verification": "connected30",
+        "timeoutMs": 30000,
+        "failures": {
+          "connectionLost": "report",
+          "screenNotRecovered": "report",
+          "timeout": "report",
+          "ownerError": "report",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "phone.turnOn",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "both",
+      "effects": [
+        "endOffPeriod",
+        "restoreEnabledServices",
+        "restoreRequestedDebugging"
+      ],
+      "recovery": {
+        "verification": "connected30",
+        "timeoutMs": 30000,
+        "failures": {
+          "connectionLost": "report",
+          "screenNotRecovered": "report",
+          "timeout": "report",
+          "ownerError": "report",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "phone.adbRecover",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "phone",
+      "effects": [
+        "recoverShellHelper",
+        "recoverClipboardReader",
+        "restoreConsentedWirelessDebugging"
+      ],
+      "recovery": {
+        "verification": "shell20",
+        "timeoutMs": 20000,
+        "failures": {
+          "connectionLost": "report",
+          "screenNotRecovered": "report",
+          "timeout": "report",
+          "ownerError": "report",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "phone.notificationRebind",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "both",
+      "effects": [
+        "rebindNotificationListener",
+        "restoreEnabledServices",
+        "restoreRequestedDebugging"
+      ],
+      "recovery": {
+        "verification": "notifications15",
+        "timeoutMs": 15000,
+        "failures": {
+          "connectionLost": "report",
+          "screenNotRecovered": "report",
+          "timeout": "report",
+          "ownerError": "report",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "phone.recheck",
+      "effect": {
+        "kind": "restoration"
+      },
+      "otherwise": "automatic",
+      "affects": "phone",
+      "effects": [
+        "reconcileObservers"
+      ]
+    },
+    {
+      "id": "phone.usbDebugging",
+      "effect": {
+        "kind": "reversible"
+      },
+      "otherwise": "automatic",
+      "recovery": {
+        "verification": "debugging20",
+        "timeoutMs": 20000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "phone.wirelessDebugging",
+      "effect": {
+        "kind": "reversible"
+      },
+      "otherwise": "automatic",
+      "recovery": {
+        "verification": "debugging20",
+        "timeoutMs": 20000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "phone.wirelessRestoreOnBoot",
+      "effect": {
+        "kind": "reversible"
+      },
+      "otherwise": "automatic",
+      "recovery": {
+        "verification": "setting",
+        "timeoutMs": 10000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "phone.mobileData",
+      "effect": {
+        "kind": "scopeFlags",
+        "fields": [
+          ""
+        ],
+        "wideningValue": true
+      },
+      "otherwise": "automatic",
+      "widening": "askEachTime",
+      "recovery": {
+        "verification": "connected30",
+        "timeoutMs": 30000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "phone.pauseNotificationsOnCellular",
+      "effect": {
+        "kind": "scopeFlags",
+        "fields": [
+          ""
+        ],
+        "wideningValue": false
+      },
+      "otherwise": "automatic",
+      "widening": "askEachTime",
+      "recovery": {
+        "verification": "setting",
+        "timeoutMs": 10000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    },
+    {
+      "id": "phone.contentSync",
+      "effect": {
+        "kind": "scopeFlags",
+        "fields": [
+          "automatic",
+          "cellular",
+          "metered"
+        ],
+        "wideningValue": true
+      },
+      "otherwise": "automatic",
+      "widening": "askEachTime",
+      "recovery": {
+        "verification": "setting",
+        "timeoutMs": 10000,
+        "failures": {
+          "connectionLost": "restoreBefore",
+          "screenNotRecovered": "restoreBefore",
+          "timeout": "restoreBefore",
+          "ownerError": "restoreBefore",
+          "unavailable": "notVerified"
+        }
+      }
+    }
+  ]
+}

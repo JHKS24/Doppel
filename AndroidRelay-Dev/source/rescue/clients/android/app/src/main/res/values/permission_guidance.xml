@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="permission_selection_unknown">Couldn\'t find this permission. Choose a feature in Settings, under Features on Mac.</string>
+    <string name="permission_selection_separate">In Settings, open the feature under Features on Mac, then tap its settings or approval button.</string>
+    <string name="permission_check_complete">App permissions checked. To approve screen sharing or pair ADB, go to Features on Mac &gt; Phone screen.</string>
+    <string name="permission_already_granted">Standard app permissions for this feature are already allowed. Enabling features, screen-sharing approval, and ADB setup are separate.</string>
+    <string name="permission_launch_failed">Couldn\'t open the Android permission request or settings screen. Try again, or check permissions in phone Settings &gt; Apps &gt; Doppel.</string>
+    <string name="permission_denied">This permission is still not allowed. Tap Try again or choose Skip.</string>
+    <string name="permission_settings_required">This permission is still not allowed, and Android may not show another request. Open app settings, allow this permission and return.</string>
+    <string name="permission_open_app_settings">Open app settings</string>
+    <string name="permission_request_pending">A permission request is in progress. Finish the Android confirmation before selecting again.</string>
+    <string name="permission_feature_launch_failed">Couldn\'t open settings or approval. Try again or open the feature in Settings, under Features on Mac.</string>
+    <string name="capture_unsupported">View-only screen sharing requires Android 12 or later. Allowing standard app permissions doesn\'t change this requirement.</string>
+    <string name="capture_opt_in_required">Turn on Phone screen in Features on Mac, then tap Screen sharing approval.</string>
+    <string name="capture_connection_paused">Connection is paused. Tap Reconnect, then tap the screen-sharing approval button.</string>
+    <string name="capture_already_ready">Screen sharing is already approved. Open the phone screen on your Mac.</string>
+    <string name="capture_scope">Screen viewing requires approval on your phone and is view-only. Remote control needs a separate connection.</string>
+    <string name="permission_check_scope">Screen-sharing approval and ADB setup are separate.</string>
+</resources>

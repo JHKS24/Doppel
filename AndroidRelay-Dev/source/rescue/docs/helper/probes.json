@@ -1,0 +1,299 @@
+{
+  "schemaVersion": 1,
+  "probes": [
+    {
+      "id": "phone.network",
+      "devices": [
+        "phone"
+      ],
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "fields": {
+        "activeNetwork": "boolean",
+        "validated": "boolean",
+        "captivePortal": "boolean",
+        "metered": "boolean",
+        "vpn": "boolean",
+        "defaultRoute": "boolean",
+        "ipv4AddressPresent": "boolean",
+        "ipv6AddressPresent": "boolean",
+        "transports": "stringArray",
+        "interfaceName": "string"
+      },
+      "source": [
+        "ConnectivityManager",
+        "NetworkCapabilities",
+        "LinkProperties"
+      ],
+      "scope": "local",
+      "timeoutMs": 10000
+    },
+    {
+      "id": "phone.wifi",
+      "devices": [
+        "phone"
+      ],
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "fields": {
+        "enabled": "boolean",
+        "connected": "boolean",
+        "rssiDbm": "integer",
+        "signalLevel": "integer",
+        "linkSpeedMbps": "integer"
+      },
+      "source": [
+        "WifiManager",
+        "WifiInfo"
+      ],
+      "scope": "local",
+      "timeoutMs": 10000
+    },
+    {
+      "id": "phone.power",
+      "devices": [
+        "phone"
+      ],
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "fields": {
+        "batteryPercent": "integer",
+        "charging": "boolean",
+        "interactive": "boolean",
+        "powerSave": "boolean",
+        "deviceIdle": "boolean",
+        "batteryOptimizationExempt": "boolean"
+      },
+      "source": [
+        "BatteryManager",
+        "PowerManager"
+      ],
+      "scope": "local",
+      "timeoutMs": 10000
+    },
+    {
+      "id": "phone.doppel",
+      "devices": [
+        "phone"
+      ],
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "fields": {
+        "appVersion": "string",
+        "appBuild": "integer",
+        "appStorageAvailableBytes": "integer",
+        "usbDebugging": "boolean",
+        "wirelessDebugging": "boolean",
+        "developerMode": "boolean",
+        "debugWriteGranted": "boolean",
+        "networkStateGranted": "boolean",
+        "wifiStateGranted": "boolean",
+        "readSMSGranted": "boolean",
+        "readContactsGranted": "boolean",
+        "readCallLogGranted": "boolean",
+        "phoneStateGranted": "boolean",
+        "shellReady": "boolean",
+        "connectionIntended": "boolean",
+        "activeRoutes": "stringArray"
+      },
+      "source": [
+        "PackageManager",
+        "ConnectionDebugging",
+        "OnDeviceAdb",
+        "ProductSettings",
+        "RelayPhoneSessions",
+        "StatFs"
+      ],
+      "scope": "local",
+      "timeoutMs": 10000
+    },
+    {
+      "id": "phone.notifications",
+      "devices": [
+        "phone"
+      ],
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "fields": {
+        "featureEnabled": "boolean",
+        "accessGranted": "boolean",
+        "listenerConnected": "boolean",
+        "policyPaused": "boolean",
+        "appNotificationsEnabled": "boolean"
+      },
+      "source": [
+        "ProductSettings",
+        "NotificationManager",
+        "RelayNotificationListenerService"
+      ],
+      "scope": "local",
+      "timeoutMs": 10000
+    },
+    {
+      "id": "mac.network",
+      "devices": [
+        "mac"
+      ],
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "fields": {
+        "pathStatus": "string",
+        "ipv4DefaultInterface": "string",
+        "ipv4DefaultGateway": "string",
+        "ipv6DefaultInterface": "string",
+        "ipv6DefaultGateway": "string",
+        "interfaceTypes": "stringArray",
+        "interfaces": "stringArray",
+        "expensive": "boolean",
+        "constrained": "boolean",
+        "supportsIPv4": "boolean",
+        "supportsIPv6": "boolean",
+        "supportsDNS": "boolean"
+      },
+      "source": [
+        "NWPathMonitor",
+        "SCDynamicStore",
+        "getifaddrs"
+      ],
+      "scope": "local",
+      "timeoutMs": 10000
+    },
+    {
+      "id": "mac.adb",
+      "devices": [
+        "mac"
+      ],
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "fields": {
+        "executableAvailable": "boolean",
+        "serverReady": "boolean",
+        "deviceListStale": "boolean",
+        "executableSource": "string",
+        "executablePath": "string",
+        "serverOwnership": "string",
+        "selectedDeviceState": "string",
+        "selectedTransport": "string",
+        "targetVerification": "string",
+        "deviceListAgeMs": "integer"
+      },
+      "source": [
+        "ConnectionController",
+        "ToolDiscovery",
+        "ADBServerStartupGate",
+        "ADBServerOwnership"
+      ],
+      "scope": "local",
+      "timeoutMs": 10000
+    },
+    {
+      "id": "screen.progress",
+      "devices": [
+        "mac"
+      ],
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "fields": {
+        "requested": "boolean",
+        "firstFrameAdmitted": "boolean",
+        "sampleClosed": "boolean",
+        "sampleFresh": "boolean",
+        "waitingForKeyFrame": "boolean",
+        "preparationState": "string",
+        "profile": "string",
+        "selectedPath": "string",
+        "sampleAgeMs": "integer",
+        "completeFrames": "integer",
+        "receivedFPSMilli": "integer",
+        "lastFrameAgeMs": "integer",
+        "frameIntervalMs": "integer",
+        "controlReceived": "integer",
+        "controlSubmitted": "integer",
+        "controlSent": "integer",
+        "controlAcknowledged": "integer",
+        "controlQueued": "integer",
+        "controlInFlight": "integer",
+        "acknowledgementMeanMicros": "integer",
+        "encodedQueueAgeMs": "integer",
+        "encodedQueueBytes": "integer"
+      },
+      "source": [
+        "ScreenProgressSample",
+        "MirroringController"
+      ],
+      "scope": "mainScreen",
+      "timeoutMs": 10000
+    },
+    {
+      "id": "endpoint.reachability",
+      "devices": [
+        "mac",
+        "phone"
+      ],
+      "arguments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "endpoint"
+        ],
+        "properties": {
+          "endpoint": {
+            "type": "string",
+            "enum": [
+              "peer",
+              "relay"
+            ]
+          }
+        }
+      },
+      "fields": {
+        "sent": "integer",
+        "received": "integer",
+        "lossPercent": "integer",
+        "roundTripMs": "integer",
+        "tcpConnectMs": "integer",
+        "tcpConnected": "boolean",
+        "selectedRoute": "string",
+        "peerIdentity": "string"
+      },
+      "source": [
+        "appKnownEndpoint",
+        "TCP"
+      ],
+      "scope": "endpoint",
+      "timeoutMs": 10000
+    }
+  ]
+}
