@@ -2,6 +2,7 @@ package local.androidrelay.companion.product.v4
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import local.androidrelay.companion.UiText
@@ -22,6 +23,9 @@ internal class V4DebuggingPausePage(private val host: V4PageHost) : LinearLayout
     private val ui = host.ui
     private val icons = V4AppIcons(activity, ui, this)
     private val list = ui.column()
+    private val note = ui.note(UiText.text("고른 앱을 여는 동안 USB와 무선 디버깅을 끄고, 홈 화면으로 가면 다시 켜요.") + " " +
+        UiText.text("다시 켤 때 허용 창이 뜨면 ‘이 네트워크에서 항상 허용’을 체크하고 허용해 주세요.") + " " +
+        UiText.text("그때 폰이 Wi-Fi에 없거나 무선 디버깅을 꺼 두었으면 Mac에서 폰 화면을 볼 준비를 다시 해야 할 수 있어요."))
     private var apps: List<DoppPhoneApp>? = null
     private var listed: Boolean? = null
 
@@ -30,9 +34,7 @@ internal class V4DebuggingPausePage(private val host: V4PageHost) : LinearLayout
         clipChildren = false
         clipToPadding = false
         addView(host.live(::state, build = ::choice))
-        addView(ui.note(UiText.text("고른 앱을 여는 동안 USB와 무선 디버깅을 끄고, 홈 화면으로 가면 다시 켜요.") + " " +
-            UiText.text("다시 켤 때 허용 창이 뜨면 ‘이 네트워크에서 항상 허용’을 체크하고 허용해 주세요.") + " " +
-            UiText.text("그때 폰이 Wi-Fi에 없거나 무선 디버깅을 꺼 두었으면 Mac에서 폰 화면을 볼 준비를 다시 해야 할 수 있어요.")))
+        addView(note)
         addView(list)
         host.follow(::showApps)
         showApps()
@@ -63,10 +65,31 @@ internal class V4DebuggingPausePage(private val host: V4PageHost) : LinearLayout
         val shown = apps.orEmpty()
         if (!on || shown.isEmpty()) return
         val chosen = DebuggingPause.apps(activity)
-        list.addView(ui.sectionCaption(UiText.text("앱")))
-        list.addView(ui.panel(*shown.sortedByDescending { it.pkg in chosen }.map { app ->
-            ui.switchRow(app.name, app.pkg in chosen, leading = icons.view(app)) { DebuggingPause.setApp(activity, app.pkg, it) }
-        }.toTypedArray()).apply { startLines(ICON_LINE) })
+        val rows = shown.sortedByDescending { it.pkg in chosen }.map { app ->
+            app.name to ui.switchRow(app.name, app.pkg in chosen, leading = icons.view(app)) { DebuggingPause.setApp(activity, app.pkg, it) }
+        }
+        val panel = ui.panel(*rows.map { it.second }.toTypedArray()).apply { startLines(ICON_LINE) }
+        val none = ui.empty(UiText.text("찾는 앱이 없어요")).apply { visibility = View.GONE }
+        list.addView(search { query ->
+            rows.forEach { (name, row) -> row.show(V4SettingsIndex.has(name, query)) }
+            val found = rows.any { it.second.visibility == View.VISIBLE }
+            panel.show(found)
+            none.show(!found)
+            note.show(query.isBlank())
+        })
+        list.addView(panel)
+        list.addView(none)
+    }
+
+    private fun View.show(on: Boolean) { visibility = if (on) View.VISIBLE else View.GONE }
+
+    private fun search(changed: (String) -> Unit): View = LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = ui.theme.rounded(ui.theme.surface, 16)
+        setPadding(ui.theme.dp(16), ui.theme.dp(4), ui.theme.dp(16), ui.theme.dp(4))
+        layoutParams = LayoutParams(-1, -2).apply { topMargin = ui.theme.dp(20); bottomMargin = ui.theme.dp(12) }
+        addView(ui.rowSymbol("search", room = 35))
+        addView(ui.searchField(UiText.text("앱 검색"), "", changed), LayoutParams(0, -2, 1f))
     }
 
     private fun load() {

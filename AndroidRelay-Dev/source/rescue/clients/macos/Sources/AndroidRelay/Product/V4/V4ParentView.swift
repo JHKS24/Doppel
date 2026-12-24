@@ -102,7 +102,7 @@ struct V4UpdateButton: View {
                         Label(AppUpdateController.actionTitle, systemImage: "arrow.down.to.line")
                     }
                     .buttonStyle(RelayActionButtonStyle(prominent: true, iconOnly: true))
-                    .help(AppUpdateController.actionTitle)
+                    .help(AppUpdateController.actionTitle).accessibilityLabel(AppUpdateController.actionTitle)
                 }
             }
             .padding(.trailing, RelayMetrics.Spacing.m)

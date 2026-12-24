@@ -138,6 +138,11 @@ internal object V4SettingsIndex {
             .sortedBy { it.first }.map { it.second }
     }
 
+    fun has(name: String, query: String): Boolean {
+        val wanted = plain(query)
+        return wanted in plain(name) || letters(wanted) in letters(plain(name))
+    }
+
     private fun rank(entry: Entry, wanted: String, letters: String, english: (String) -> String?): Int? {
         val names = listOfNotNull(entry.title, english(entry.title)).map(::plain)
         val others = entry.was + entry.was.mapNotNull(english)

@@ -273,6 +273,7 @@ struct PermissionRequestSettingsSection: View {
                 .accessibilityLabel(L10n.render("현재 권한 다시 확인"))
             }
         }.onAppear { currentPermissions.refresh() }
+            .onChange(of: inbox.records) { currentPermissions.refresh() }
             .settingsSearchTarget("mac-permissions")
         Section {
             if incoming.isEmpty {

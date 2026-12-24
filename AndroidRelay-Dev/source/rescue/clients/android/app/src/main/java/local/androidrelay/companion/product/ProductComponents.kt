@@ -2,10 +2,14 @@ package local.androidrelay.companion.product
 
 import android.app.Activity
 import android.app.Dialog
+import android.text.Editable
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -136,6 +140,24 @@ internal class ProductComponents(activity: Activity, theme: ProductTheme = Produ
         background = null
         minimumHeight = theme.dp(ProductTheme.MIN_TARGET_DP)
         setPadding(0, theme.dp(12), 0, theme.dp(12))
+    }
+
+    fun searchField(name: String, words: String, changed: (String) -> Unit): EditText = composerField().apply {
+        hint = name
+        contentDescription = name
+        setSingleLine()
+        imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+        setText(words)
+        setSelection(text.length)
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(words: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(words: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(words: Editable?) = changed(words.toString())
+        })
+        setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_SEARCH) activity.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
+            else false
+        }
     }
 
     private fun input(view: EditText) = with(view) {

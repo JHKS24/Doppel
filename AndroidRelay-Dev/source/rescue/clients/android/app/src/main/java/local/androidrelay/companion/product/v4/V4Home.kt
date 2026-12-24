@@ -109,7 +109,7 @@ internal class V4Home(private val host: V4Host, private val dock: V4PhotoDock, p
             setPadding(theme.dp(12), theme.dp(2), theme.dp(12), 0)
             listOf(brightness, volume).forEach { addView(it, LinearLayout.LayoutParams(-1, -2)) }
         }
-        val listed = ui.homeRows(*listOfNotNull(alerts.view, today?.view, playing?.view, debugging?.view).toTypedArray(), edge = true)
+        val listed = ui.homeRows(*(listOfNotNull(alerts.view, today?.view, playing?.view) + debugging?.views.orEmpty()).toTypedArray(), edge = true)
         covered = listOf(controls, listed)
         body.addView(controls, LinearLayout.LayoutParams(-1, -2).apply { marginStart = theme.dp(12); marginEnd = theme.dp(12); topMargin = theme.dp(8) })
         body.addView(listed, LinearLayout.LayoutParams(-1, -2))

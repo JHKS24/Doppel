@@ -10,6 +10,7 @@ import android.widget.TextView
 import local.androidrelay.companion.UiText
 import local.androidrelay.companion.adb.ConnectionDebugging
 import local.androidrelay.companion.adb.ConnectionDebuggingPolicy
+import local.androidrelay.companion.adb.DebuggingPause
 import local.androidrelay.companion.maccontrol.MacControlClient
 import local.androidrelay.companion.maccontrol.MacControlRemoteError
 import local.androidrelay.companion.maccontrol.MacControlUiState
@@ -332,14 +333,21 @@ internal class V4DebuggingRow(private val host: V4Host) {
     private val buttons = ways.map { way ->
         ui.smallButton(UiText.text(if (narrow) way.name else way.short)) { press(way) }.apply { contentDescription = UiText.text(way.name) }
     }
-    val view: View = if (narrow) ui.actionRow(*buttons.toTypedArray()).apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(ui.theme.dp(8), ui.theme.dp(8), ui.theme.dp(8), 0) } }
-        else ui.row(UiText.text("디버깅"), leading = ui.rowSymbol("wireless"), trailing = LinearLayout(host.activity).apply {
+    private val row = ui.row(UiText.text("디버깅"), leading = ui.rowSymbol("wireless"), mark = ProductMark.NONE,
+        trailing = if (narrow) null else LinearLayout(host.activity).apply {
             buttons.forEachIndexed { index, button -> addView(button, LinearLayout.LayoutParams(-2, -2).apply { if (index > 0) marginStart = ui.theme.dp(8) }) }
-        })
+        }, action = { host.go(V4Destinations.settings(V4SettingsLayout.DEBUGGING)) })
+    val views: List<View> = if (narrow) listOf(row, ui.actionRow(*buttons.toTypedArray()).apply {
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(ui.theme.dp(8), ui.theme.dp(8), ui.theme.dp(8), 0) }
+    }) else listOf(row)
 
     init { refresh() }
 
-    fun refresh() = ways.zip(buttons).forEach { (way, button) -> show(button, on(way)) }
+    fun refresh() {
+        ways.zip(buttons).forEach { (way, button) -> show(button, on(way)) }
+        val apps = if (DebuggingPause.enabled(host.activity)) DebuggingPause.installed(host.activity) else 0
+        row.showDetail(if (apps > 0) UiText.format("앱 {0}개를 쓰는 동안 끄기", apps) else UiText.text("앱을 쓰는 동안 끄기"), ui.theme.link)
+    }
 
     private fun show(button: TextView, on: Boolean) {
         if (button.tag == on) return

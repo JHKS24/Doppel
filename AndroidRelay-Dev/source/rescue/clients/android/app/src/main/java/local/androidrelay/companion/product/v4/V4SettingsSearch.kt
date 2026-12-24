@@ -1,8 +1,5 @@
 package local.androidrelay.companion.product.v4
 
-import android.text.Editable
-import android.text.TextWatcher
-import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -12,29 +9,8 @@ internal class V4SettingsSearch(private val host: V4PageHost, var query: String)
     private val ui = host.ui
     private var results: LinearLayout? = null
 
-    fun field(): EditText = ui.composerField().apply {
-        val name = UiText.text("설정에서 찾기")
-        hint = name
-        contentDescription = name
-        setSingleLine()
-        imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
-        setText(query)
-        setSelection(text.length)
-        addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(words: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(words: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(words: Editable?) {
-                query = words.toString()
-                show()
-            }
-        })
-        setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_SEARCH) { keyboard(this, false); true } else false }
-        if (query.isEmpty()) post { if (requestFocus()) keyboard(this, true) }
-    }
-
-    private fun keyboard(field: EditText, open: Boolean) {
-        val input = host.activity.getSystemService(InputMethodManager::class.java)
-        if (open) input.showSoftInput(field, 0) else input.hideSoftInputFromWindow(field.windowToken, 0)
+    fun field(): EditText = ui.searchField(UiText.text("설정에서 찾기"), query) { query = it; show() }.apply {
+        if (query.isEmpty()) post { if (requestFocus()) host.activity.getSystemService(InputMethodManager::class.java).showSoftInput(this, 0) }
     }
 
     fun page(): LinearLayout = ui.column().also { results = it; show() }
