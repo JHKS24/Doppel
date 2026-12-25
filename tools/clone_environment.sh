@@ -7,4 +7,4 @@ export RELAY_NDK="$ANDROID_HOME/ndk/28.1.13356709"
 export JAVA_HOME="${ANDROID_RELAY_JDK17:-${JAVA_HOME:-$(/usr/libexec/java_home -v 17)}}"
 source "$KIT/tools/environment.sh"
 export ANDROID_RELAY_IDENTITY=clone
-export ANDROID_RELAY_RTC_LIBRARY_PATH="${ANDROID_RELAY_RTC_LIBRARY_PATH:-$KIT/source/rescue/.deps/build/rtc-macos/combined}"
+export ANDROID_RELAY_RTC_LIBRARY_PATH="${ANDROID_RELAY_RTC_LIBRARY_PATH:-$KIT/source/app/.deps/build/rtc-macos/combined}"

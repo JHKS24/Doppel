@@ -11,13 +11,13 @@ export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 }
 source_tree="$KIT/source/screen-engine"
 build="$KIT/work/build/clone-engine"
-resources="$KIT/source/rescue/clients/macos/Resources/ScreenEngine"
+resources="$KIT/source/app/clients/macos/Resources/ScreenEngine"
 bash "$KIT/tools/clone_sdl.sh"
 unset PKG_CONFIG_PATH
 bash "$KIT/tools/clone_ffmpeg.sh"
 export PKG_CONFIG_LIBDIR="$build/sdl/lib/pkgconfig:$build/ffmpeg/lib/pkgconfig:$native_prefix/lib/pkgconfig"
-python3 "$KIT/source/rescue/Scripts/engine_snapshot.py" verify "$source_tree"
-python3 "$KIT/source/rescue/Scripts/verify_screen_server.py" --build-inputs --source "$source_tree"
+python3 "$KIT/source/app/Scripts/engine_snapshot.py" verify "$source_tree"
+python3 "$KIT/source/app/Scripts/verify_screen_server.py" --build-inputs --source "$source_tree"
 setup_args=(setup)
 [[ ! -f "$build/build.ninja" ]] || setup_args+=(--reconfigure)
 export ANDROID_RELAY_LOCAL_SIGN_BUILD="$build"
@@ -26,14 +26,14 @@ export CC="python3 $KIT/tools/local_signed_cc.py"
 export OBJC="$CC"
 meson "${setup_args[@]}" --clearcache "$build" "$source_tree" --buildtype=release \
     -Dcompile_server=false -Dportable=true \
-    -Dc_args="-DANDROID_RELAY_CLONE -ffile-prefix-map=$KIT/..=." \
-    -Dobjc_args="-DANDROID_RELAY_CLONE -ffile-prefix-map=$KIT/..=."
+    -Dc_args="-DANDROID_RELAY_CLONE -ffile-prefix-map=$KIT=." \
+    -Dobjc_args="-DANDROID_RELAY_CLONE -ffile-prefix-map=$KIT=."
 meson compile -C "$build" -j 4 scrcpy
 mkdir -p "$build/bundle"
 for name in Libraries LibraryNotices; do
     [[ ! -e "$build/bundle/$name" ]] || rm -rf "$build/bundle/$name"
 done
-ANDROID_RELAY_PERSONAL_BUILD=0 python3 "$KIT/source/rescue/Scripts/bundle_screen_libraries.py" \
+ANDROID_RELAY_PERSONAL_BUILD=0 python3 "$KIT/source/app/Scripts/bundle_screen_libraries.py" \
     --engine "$build/app/scrcpy" --output "$build/bundle/scrcpy" \
     --manifest "$resources/DEPENDENCIES.json"
 for name in scrcpy-server SOURCE.txt LICENSE SDL-LICENSE.txt; do
@@ -42,7 +42,7 @@ done
 cp "$build/ffmpeg-source/COPYING.LGPLv2.1" "$build/bundle/LibraryNotices/FFmpeg-LGPL-2.1.txt"
 cp "$dependency_root/engine/app/deps/work/sources/dav1d-1.5.3/COPYING" "$build/bundle/LibraryNotices/dav1d-BSD-2-Clause.txt"
 cp "$dependency_root/engine/app/deps/work/sources/libusb-1.0.30/COPYING" "$build/bundle/LibraryNotices/libusb-LGPL-2.1.txt"
-python3 "$KIT/source/rescue/Scripts/verify_screen_server.py" --build-inputs --server "$build/bundle/scrcpy-server"
+python3 "$KIT/source/app/Scripts/verify_screen_server.py" --build-inputs --server "$build/bundle/scrcpy-server"
 python3 - "$build" "$resources" <<'PY'
 import hashlib, json, os, sys
 from pathlib import Path

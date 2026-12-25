@@ -5,7 +5,7 @@ cache="${ANDROID_RELAY_CLONE_NATIVE_CACHE:-$kit/work/native-cache}"
 build="$kit/work/build/clone-engine"
 source="$build/sdl-source"
 archive="$cache/engine/app/deps/work/sources/sdl-3.4.12.tar.gz"
-patch="$kit/source/rescue/clients/macos/Scripts/sdl-cocoa-mouse-buttons.patch"
+patch="$kit/source/app/clients/macos/Scripts/sdl-cocoa-mouse-buttons.patch"
 export PATH="$cache/venv/bin:$PATH"
 printf '%s  %s\n' b68381f06a7580e63400b3b6eb547ec57d8c3ebde70f9f40e0aba530ba05da27 "$archive" | shasum -a 256 -c -
 if [[ ! -d "$source" ]]; then

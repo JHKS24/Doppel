@@ -46,7 +46,7 @@ path = Path('config.h')
 lines = path.read_text().splitlines(keepends=True)
 for i, line in enumerate(lines):
     if line.startswith('#define FFMPEG_CONFIGURATION '):
-        lines[i] = line.replace(sys.argv[1], 'AndroidRelay-Dev').replace(sys.argv[2], '.deps/native-cache')
+        lines[i] = line.replace(sys.argv[1], 'Doppel').replace(sys.argv[2], '.deps/native-cache')
 path.write_text(''.join(lines))
 PY
 make -j4

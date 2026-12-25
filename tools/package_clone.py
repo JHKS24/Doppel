@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 KIT = Path(__file__).resolve().parent.parent
-ROOT = KIT / "source/rescue"
+ROOT = KIT / "source/app"
 MAC = ROOT / "clients/macos"
 NOW_PLAYING = "Contents/Frameworks/DoppelNowPlaying.dylib"
 IDENTITY = os.environ.get("ANDROID_RELAY_SIGN_IDENTITY", "-")
@@ -112,7 +112,7 @@ def package(binaries: Path, apk: Path, engine_source: Path, relay_source: Path):
         copy(resource, bundle / "Contents/Resources" / resource.name)
     for name in ("GoogleWebRTC-SOURCE.txt", "ScrcpyIcons"):
         copy(MAC / "Resources" / name, app / "Contents/Resources" / name)
-    copy(KIT.parent / "LICENSE", app / "Contents/Resources/Doppel-LICENSE.txt")
+    copy(KIT / "LICENSE", app / "Contents/Resources/Doppel-LICENSE.txt")
     copy(ROOT / "THIRD_PARTY_NOTICES.md", app / "Contents/Resources/THIRD_PARTY_NOTICES.md")
     copy(ROOT / "packages/video/LICENSE", app / "Contents/Resources/RelayVideo-MIT.txt")
     engine = app / "Contents/Resources/ScreenEngine"

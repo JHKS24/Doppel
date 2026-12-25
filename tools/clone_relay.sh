@@ -6,7 +6,7 @@ bundle="$build/bundle"
 archive="$KIT/work/cache/cloudflared-2026.12.0-darwin-arm64.tgz"
 mkdir -p "$bundle"
 RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$KIT=/doppel --remap-path-prefix=$HOME=/home" \
-    cargo build --release --locked --manifest-path "$KIT/source/rescue/services/relay/Cargo.toml" --target-dir "$build/target"
+    cargo build --release --locked --manifest-path "$KIT/source/app/services/relay/Cargo.toml" --target-dir "$build/target"
 if [[ ! -f "$archive" ]]; then
     curl --fail --location --output "$archive" https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-darwin-arm64.tgz
 fi

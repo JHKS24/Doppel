@@ -15,14 +15,14 @@ Run from the repository root. Set paths to your installed toolchains:
 export ANDROID_HOME=/path/to/android-sdk
 export JAVA_HOME=/path/to/jdk-17/Contents/Home
 export ANDROID_RELAY_JDK17="$JAVA_HOME"
-KIT="$PWD/AndroidRelay-Dev"
-RES="$KIT/source/rescue"
+KIT="$PWD"
+RES="$KIT/source/app"
 source "$KIT/tools/clone_environment.sh"
 ```
 
 ## Inputs
 
-Downloads and pinned source checkouts go into `source/rescue/.deps`.
+Downloads and pinned source checkouts go into `source/app/.deps`.
 To reuse prepared inputs, set `DOPPEL_DEPS` to their absolute directory and run
 `ln -s "$DOPPEL_DEPS" "$RES/.deps"` before the following commands.
 All generated builds below use this checkout's output directories.
@@ -51,7 +51,7 @@ bash "$KIT/tools/fetch_native_inputs.sh"
 ```
 
 This builds dav1d 1.5.3 and libusb 1.0.30 and fetches SDL 3.4.12 and FFmpeg
-8.1.2 into `AndroidRelay-Dev/work/native-cache`. Every download is hash checked.
+8.1.2 into `work/native-cache`. Every download is hash checked.
 Alternatively, set `ANDROID_RELAY_CLONE_NATIVE_CACHE` to a prepared cache
 containing `venv/bin`, `engine/app/deps/work/install/macos-native-static`
 and, in `engine/app/deps/work/sources`, the SDL and FFmpeg archives and the
@@ -67,11 +67,11 @@ bash "$KIT/tools/clone_mac.sh" "$RES/clients/android/app/build/outputs/apk/clone
 
 `clone_mac.sh` also builds the relay service with cargo and adds the pinned
 `cloudflared` 2026.12.0 executable. It downloads the cloudflared archive into
-`AndroidRelay-Dev/work/cache` once and checks its SHA-256. Cargo needs network
+`work/cache` once and checks its SHA-256. Cargo needs network
 access the first time to fetch the crates pinned in `Cargo.lock`.
 
 The APK is under `clients/android/app/build/outputs/apk/clone/debug`.
-The Mac app is `AndroidRelay-Dev/work/build/clone-package/Doppel.app`.
+The Mac app is `work/build/clone-package/Doppel.app`.
 The Mac bundle is signed ad hoc by default and contains the APK, the native
 screen engine, the relay service, cloudflared, product resources and
 `DoppelNowPlaying.dylib`, which reads what the Mac is playing. Packaging compiles

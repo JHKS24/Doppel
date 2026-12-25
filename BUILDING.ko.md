@@ -15,14 +15,14 @@ JDK 17과 Android SDK의 `platforms;android-35`, `build-tools;35.0.0`,
 export ANDROID_HOME=/path/to/android-sdk
 export JAVA_HOME=/path/to/jdk-17/Contents/Home
 export ANDROID_RELAY_JDK17="$JAVA_HOME"
-KIT="$PWD/AndroidRelay-Dev"
-RES="$KIT/source/rescue"
+KIT="$PWD"
+RES="$KIT/source/app"
 source "$KIT/tools/clone_environment.sh"
 ```
 
 ## 입력 준비
 
-다운로드와 고정된 외부 소스는 `source/rescue/.deps`에 둡니다.
+다운로드와 고정된 외부 소스는 `source/app/.deps`에 둡니다.
 준비된 입력을 재사용하려면 `DOPPEL_DEPS`에 해당 폴더의 절대 경로를 넣고,
 아래 명령 전에 `ln -s "$DOPPEL_DEPS" "$RES/.deps"`를 실행합니다.
 생성되는 빌드는 이 체크아웃의 출력 폴더에 둡니다.
@@ -51,7 +51,7 @@ bash "$KIT/tools/fetch_native_inputs.sh"
 ```
 
 dav1d 1.5.3과 libusb 1.0.30을 빌드하고 SDL 3.4.12와 FFmpeg 8.1.2를
-`AndroidRelay-Dev/work/native-cache`에 받습니다. 다운로드 해시를 확인합니다.
+`work/native-cache`에 받습니다. 다운로드 해시를 확인합니다.
 준비된 캐시가 있으면 `ANDROID_RELAY_CLONE_NATIVE_CACHE`에 경로를 지정하고
 이 명령을 건너뜁니다. 캐시에는 `venv/bin`, `engine/app/deps/work/install/macos-native-static`,
 그리고 `engine/app/deps/work/sources`에 SDL과 FFmpeg 아카이브, 풀어 둔
@@ -67,11 +67,11 @@ bash "$KIT/tools/clone_mac.sh" "$RES/clients/android/app/build/outputs/apk/clone
 
 `clone_mac.sh`는 cargo로 릴레이 서비스도 빌드하고 고정된 `cloudflared`
 2026.12.0 실행 파일을 넣습니다. cloudflared 압축 파일은
-`AndroidRelay-Dev/work/cache`에 한 번 내려받고 SHA-256을 확인합니다. cargo는
+`work/cache`에 한 번 내려받고 SHA-256을 확인합니다. cargo는
 처음 한 번 `Cargo.lock`에 고정된 crate를 받으려고 네트워크를 씁니다.
 
 APK는 `clients/android/app/build/outputs/apk/clone/debug`, Mac 앱은
-`AndroidRelay-Dev/work/build/clone-package/Doppel.app`에 생깁니다.
+`work/build/clone-package/Doppel.app`에 생깁니다.
 Mac 앱은 기본적으로 임시 서명하며 APK, 화면 엔진, 릴레이 서비스, cloudflared,
 제품 리소스와 `DoppelNowPlaying.dylib`를 담습니다. 이 라이브러리는 Mac에서 재생
 중인 것을 읽으며, 묶을 때 `clients/macos/NowPlaying`의 소스로 짓습니다.

@@ -59,5 +59,5 @@ never URLs, bearer values, IP addresses or payloads.
 cargo build --release --locked
 ```
 
-`AndroidRelay-Dev/tools/clone_relay.sh` builds it for the Mac app and adds the
+`tools/clone_relay.sh` builds it for the Mac app and adds the
 pinned `cloudflared` 2026.12.0 executable after checking its SHA-256.

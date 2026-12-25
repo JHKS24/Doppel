@@ -29,9 +29,9 @@ Calls and Dopp are in beta. Dopp needs macOS 26 or later and Apple Intelligence 
 
 This repository is the source of Doppel 1.0.1. [BUILDING.md](BUILDING.md) explains how to build the Mac and Android apps, and which lint rules and error codes the code follows.
 
-- Apps: `AndroidRelay-Dev/source/rescue/clients`
-- Relay for connecting away from home: [`AndroidRelay-Dev/source/rescue/services/relay`](AndroidRelay-Dev/source/rescue/services/relay/README.md)
-- Screen engine, based on scrcpy: `AndroidRelay-Dev/source/screen-engine`
-- Build scripts: `AndroidRelay-Dev/tools`
+- Apps: `source/app/clients`
+- Relay for connecting away from home: [`source/app/services/relay`](source/app/services/relay/README.md)
+- Screen engine, based on scrcpy: `source/screen-engine`
+- Build scripts: `tools`
 
-Doppel is free software under GPL-3.0-or-later. See [LICENSE](LICENSE) and the [third-party notices](AndroidRelay-Dev/source/rescue/THIRD_PARTY_NOTICES.md). Report problems in [Issues](https://github.com/JHKS24/doppel-releases/issues).
+Doppel is free software under GPL-3.0-or-later. See [LICENSE](LICENSE) and the [third-party notices](source/app/THIRD_PARTY_NOTICES.md). Report problems in [Issues](https://github.com/JHKS24/doppel-releases/issues).

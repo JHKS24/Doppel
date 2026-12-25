@@ -29,9 +29,9 @@ Mac에서 쓰는 갤럭시. 폰을 들지 않고 Mac에서 폰 앱을 열고, �
 
 이 저장소는 Doppel 1.0.1의 소스예요. Mac 앱과 폰 앱을 짓는 법, 코드를 관리하는 린트와 오류 코드는 [BUILDING.ko.md](BUILDING.ko.md)에 있어요.
 
-- 앱: `AndroidRelay-Dev/source/rescue/clients`
-- 집 밖에서 연결할 때 쓰는 릴레이: [`AndroidRelay-Dev/source/rescue/services/relay`](AndroidRelay-Dev/source/rescue/services/relay/README.md)
-- scrcpy를 바탕으로 한 화면 엔진: `AndroidRelay-Dev/source/screen-engine`
-- 빌드 스크립트: `AndroidRelay-Dev/tools`
+- 앱: `source/app/clients`
+- 집 밖에서 연결할 때 쓰는 릴레이: [`source/app/services/relay`](source/app/services/relay/README.md)
+- scrcpy를 바탕으로 한 화면 엔진: `source/screen-engine`
+- 빌드 스크립트: `tools`
 
-GPL-3.0-or-later로 공개해요. [LICENSE](LICENSE)와 [제3자 고지](AndroidRelay-Dev/source/rescue/THIRD_PARTY_NOTICES.md)를 봐 주세요. 문제는 [Issues](https://github.com/JHKS24/doppel-releases/issues)에 남겨 주세요.
+GPL-3.0-or-later로 공개해요. [LICENSE](LICENSE)와 [제3자 고지](source/app/THIRD_PARTY_NOTICES.md)를 봐 주세요. 문제는 [Issues](https://github.com/JHKS24/doppel-releases/issues)에 남겨 주세요.
