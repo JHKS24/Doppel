@@ -1,6 +1,7 @@
 package local.androidrelay.companion.product
 
 import android.app.Activity
+import android.app.AlarmManager
 import android.app.Dialog
 import android.view.Gravity
 import android.view.View
@@ -31,7 +32,9 @@ internal class ProductOffSheet(
                 ui.row(UiText.text("직접 켤 때까지"), mark = ProductMark.NONE, action = { finish(PhoneOff.UNTIL_TURNED_ON) }),
             ).apply { (layoutParams as LinearLayout.LayoutParams).topMargin = theme.dp(10) })
         }
-        shown = ui.sheet(UiText.format("{0}을 얼마 동안 끌까요?", ProductName.app), content = content, onCancel = onCancel)
+        val warning = if (PhoneOff.exactAllowed(activity.getSystemService(AlarmManager::class.java))) null
+            else UiText.text("정확한 알람을 허용하지 않아 정한 시각보다 늦게 켜질 수 있어요.")
+        shown = ui.sheet(UiText.format("{0}을 얼마 동안 끌까요?", ProductName.app), line = warning, content = content, onCancel = onCancel)
     }
 
     fun dismiss() {

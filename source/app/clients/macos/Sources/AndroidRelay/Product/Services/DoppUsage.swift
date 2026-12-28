@@ -3,13 +3,13 @@ import Combine
 import Foundation
 
 struct DoppRate: Equatable, Sendable {
-    let input: Double
-    let output: Double
-    let read: Double?
-    let write: Double?
-    let request: Double
+    let input: Decimal
+    let output: Decimal
+    let read: Decimal?
+    let write: Decimal?
+    let request: Decimal
 
-    init(_ input: Double, _ output: Double, _ read: Double?, _ write: Double? = nil, request: Double = 0) {
+    init(_ input: Decimal, _ output: Decimal, _ read: Decimal?, _ write: Decimal? = nil, request: Decimal = 0) {
         self.input = input
         self.output = output
         self.read = read
@@ -27,10 +27,10 @@ struct DoppRate: Equatable, Sendable {
     static func catalogue(_ fields: [String: Any]?, tiers: [[String: Any]]? = nil) -> Self? {
         guard let fields else { return nil }
         func price(_ values: [String: Any]) -> Self? {
-            func number(_ name: String) -> Double? {
-                guard let value = values[name], let d = Double(String(describing: value)), d.isFinite, d >= 0 else {
-                    return nil
-                }
+            func number(_ name: String) -> Decimal? {
+                guard let value = values[name] else { return nil }
+                let text = String(describing: value)
+                guard Double(text)?.isFinite == true, let d = Decimal(string: text), d >= 0 else { return nil }
                 return d
             }
             guard let input = number("prompt"), let output = number("completion") else { return nil }
@@ -84,12 +84,12 @@ struct DoppRate: Equatable, Sendable {
             var utc = Calendar(identifier: .gregorian)
             utc.timeZone = TimeZone(secondsFromGMT: 0)!
             let h = utc.component(.hour, from: date)
-            let factor =
+            let factor: Decimal =
                 (2...6).contains(utc.component(.weekday, from: date)) && ((1..<4).contains(h) || (6..<10).contains(h))
                 ? 2.0 : 1.0
             return item.model == "deepseek-v4-pro"
-                ? Self(0.66 * factor, 1.98 * factor, 0.022 * factor)
-                : Self(0.15 * factor, 0.60 * factor, 0.003 * factor)
+                ? Self(66 * factor / 100, 198 * factor / 100, 22 * factor / 1000)
+                : Self(15 * factor / 100, 60 * factor / 100, 3 * factor / 1000)
         default: return nil
         }
     }
@@ -100,7 +100,7 @@ struct DoppUsage: Sendable {
     let output: Int
     let cacheRead: Int?
     let cacheWrite: Int
-    let charge: Double?
+    let charge: Decimal?
     let estimated: Bool
 
     var cacheFraction: Double? {
@@ -134,22 +134,23 @@ struct DoppUsage: Sendable {
             (0...max(0, total)).contains($0) && (raw != nil || billed?["input"] != nil) ? $0 : nil
         }
         cacheWrite = written
-        if [.openRouter, .openCodeGo, .wiro].contains(item.provider),
-            let amount = (usage["cost"] as? NSNumber)?.doubleValue
-        {
+        func amount(_ field: String) -> Decimal? {
+            (usage[field] as? NSNumber).flatMap { Decimal(string: $0.stringValue) }
+        }
+        if [.openRouter, .openCodeGo, .wiro].contains(item.provider), let amount = amount("cost") {
             charge = amount
             estimated = go?["estimated"] as? Bool == true
-        } else if item.provider == .grok, let ticks = (usage["cost_in_usd_ticks"] as? NSNumber)?.doubleValue {
+        } else if item.provider == .grok, let ticks = amount("cost_in_usd_ticks") {
             charge = ticks / 10_000_000_000
             estimated = false
         } else if let rate = rate?.applicable(to: total, at: date), raw != nil, generated != nil,
             total >= (cached ?? 0) + written,
             (cached ?? 0) == 0 || rate.read != nil, written == 0 || rate.write != nil
         {
-            let newInput = Double(total - (cached ?? 0) - written) * rate.input
-            let read = Double(cached ?? 0) * (rate.read ?? 0)
-            let write = Double(written) * (rate.write ?? 0)
-            charge = rate.request + (newInput + read + write + Double(completion) * rate.output) / 1_000_000
+            let newInput = Decimal(total - (cached ?? 0) - written) * rate.input
+            let read = Decimal(cached ?? 0) * (rate.read ?? 0)
+            let write = Decimal(written) * (rate.write ?? 0)
+            charge = rate.request + (newInput + read + write + Decimal(completion) * rate.output) / 1_000_000
             estimated = true
         } else {
             charge = nil
@@ -161,7 +162,7 @@ struct DoppUsage: Sendable {
 @MainActor final class DoppBilling: ObservableObject {
     struct Month: Codable {
         var input = 0, output = 0, cached = 0, cacheMeasured = 0, writes = 0, requests = 0, missing = 0
-        var cost = 0.0
+        var cost: Decimal = 0
         var estimated = false
         var cacheFraction: Double? { cacheMeasured > 0 ? Double(cached) / Double(cacheMeasured) : nil }
     }
@@ -188,13 +189,15 @@ struct DoppUsage: Sendable {
 
     private let defaults: UserDefaults
     @Published private var months: [String: Month]
-    @Published private var budgets: [String: Double]
+    @Published private var budgets: [String: Decimal]
     init(defaults: UserDefaults) {
         self.defaults = defaults
         months =
             defaults.data(forKey: "dopp.usage.v1").flatMap { try? JSONDecoder().decode([String: Month].self, from: $0) }
             ?? [:]
-        budgets = defaults.dictionary(forKey: "dopp.budgets.v1") as? [String: Double] ?? [:]
+        budgets = (defaults.dictionary(forKey: "dopp.budgets.v1") ?? [:]).compactMapValues {
+            ($0 as? NSNumber).flatMap { Decimal(string: $0.stringValue) }
+        }
     }
 
     private func bucket(_ id: UUID, at date: Date) -> String {
@@ -202,11 +205,11 @@ struct DoppUsage: Sendable {
         return "\(id.uuidString)/\(values.year!)/\(values.month!)"
     }
     func month(_ id: UUID, at date: Date = Date()) -> Month { months[bucket(id, at: date)] ?? Month() }
-    func limit(_ id: UUID) -> Double? { budgets[id.uuidString] }
+    func limit(_ id: UUID) -> Decimal? { budgets[id.uuidString] }
 
-    func setLimit(_ limit: Double?, for id: UUID) {
+    func setLimit(_ limit: Decimal?, for id: UUID) {
         budgets[id.uuidString] = limit
-        defaults.set(budgets, forKey: "dopp.budgets.v1")
+        defaults.set(budgets.mapValues { NSDecimalNumber(decimal: $0) }, forKey: "dopp.budgets.v1")
     }
 
     func authorize(_ id: UUID) throws {

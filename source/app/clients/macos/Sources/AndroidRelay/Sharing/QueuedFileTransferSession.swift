@@ -32,9 +32,13 @@ struct QueuedFileTransferSession: Sendable {
     private func observing(_ state: @escaping BulkFileTransferWorker.State) -> DirectFileTransferEndpoint {
         var result = endpoint
         result.transferState = { id, phase in
-            guard (try? await endpoint.validatePeer(peer)) != nil else { return }
-            await endpoint.transferState(id, phase)
-            guard (try? await endpoint.validatePeer(peer)) != nil else { return }
+            if (try? await endpoint.validatePeer(peer)) != nil {
+                await endpoint.transferState(id, phase)
+            } else if phase != .paused {
+                return
+            }
+            let validate = (phase == .paused ? endpoint.validatePublishedOwner : nil) ?? endpoint.validatePeer
+            guard (try? await validate(peer)) != nil else { return }
             await state(id, phase)
         }
         return result

@@ -3,6 +3,7 @@ package local.androidrelay.companion.product.v4
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
@@ -100,12 +101,11 @@ internal class V4PlayingRow(private val host: V4Host, private val face: () -> V4
     val cover = ProductRowCover(host.activity, ui, "music")
     private val row = ui.row(UiText.text("미디어"), trailing = controls, mark = ProductMark.NONE, leading = cover, action = ::open)
     private var mac = MacControlUiState()
-    private var player: MacMediaPlayer? = null
-    private var token = ""
+    private val playback = V4HomePlayback()
+    private val player get() = playback.player
     private var pairing = host.primaryMac()
     private var ready = false
     private var front = false
-    private var reading = false
     private var busy = false
         set(value) {
             field = value
@@ -114,7 +114,6 @@ internal class V4PlayingRow(private val host: V4Host, private val face: () -> V4
         }
     private var askedOutput = false
     private var reachable = false
-    private var players: List<MacMediaPlayer> = emptyList()
     private var opened: V4NowPlaying? = null
     private var waiting: String? = null
     val view: View get() = row
@@ -130,7 +129,7 @@ internal class V4PlayingRow(private val host: V4Host, private val face: () -> V4
     fun front(on: Boolean) {
         front = on
         handler.removeCallbacks(poll)
-        reading = false
+        if (on) playback.cancel() else playback.leave()
         busy = false
         reachable = usable()
         if (on) read()
@@ -148,19 +147,15 @@ internal class V4PlayingRow(private val host: V4Host, private val face: () -> V4
         opened?.observe(state)
         val now = if (state.connected) state.connectionToken else ""
         val usable = state.connected && state.supported && state.mediaSupported
-        val fresh = now != token || usable && !ready
-        if (now != token) {
-            token = now
-            reading = false
+        val routed = playback.route(now)
+        val fresh = routed || usable && !ready
+        if (routed) {
             busy = false
             askedOutput = false
-            if (now.isNotEmpty()) player = null
         }
         ready = usable
         waiting?.let {
             waiting = null
-            players = V4Playing.kept(token)
-            player = V4Playing.of(players)
             show(it, 1f)
         }
         if (fresh) read()
@@ -169,27 +164,23 @@ internal class V4PlayingRow(private val host: V4Host, private val face: () -> V4
 
     private fun read() {
         handler.removeCallbacks(poll)
-        if (!front || !usable() || reading || busy || opened != null) return
-        reading = true
-        val asked = token
+        if (!front || !usable() || busy || opened != null) return
+        val asked = playback.read() ?: return
         MacControlClient.mediaState { reply ->
-            if (!front || asked != token || opened != null) return@mediaState
-            reading = false
-            if (reply?.ok == true) take(reply.state?.mediaPlayers?.value.orEmpty())
+            if (!playback.finish(asked) || !front || opened != null) return@mediaState
+            take(reply?.takeIf { it.ok }?.state?.mediaPlayers?.value, reply?.error)
             later()
         }
     }
 
     private fun later() {
         handler.removeCallbacks(poll)
-        if (front && usable()) handler.postDelayed(poll, if (player?.playing == true) PLAYING_MS else QUIET_MS)
+        if (front && usable()) handler.postDelayed(poll, if (playback.playing) PLAYING_MS else QUIET_MS)
     }
 
-    private fun take(players: List<MacMediaPlayer>) {
-        this.players = players
-        V4Playing.keep(token, players)
-        player = V4Playing.of(players)
-        if (player?.title != null && player?.error == null && !askedOutput && mac.audioOutputSupported == true && mac.audioOutputs.isEmpty()) {
+    private fun take(players: List<MacMediaPlayer>?, error: MacControlRemoteError? = null) {
+        playback.take(players, error)
+        if (opened == null && player?.title != null && player?.error == null && !askedOutput && mac.audioOutputSupported == true && mac.audioOutputs.isEmpty()) {
             askedOutput = true
             MacControlClient.requestAudioOutputs()
         }
@@ -206,14 +197,13 @@ internal class V4PlayingRow(private val host: V4Host, private val face: () -> V4
         if (!shown.supports(operation)) return
         val revision = shown.revision ?: return
         busy = true
-        reading = false
         handler.removeCallbacks(poll)
-        val asked = token
+        val asked = playback.beginRequest()
         MacControlClient.mediaCommand(MacMediaInput(shown.id, revision, operation)) { reply ->
-            if (asked != token) return@mediaCommand
+            if (!playback.finish(asked)) return@mediaCommand
             busy = false
-            if (reply?.ok == true) take(reply.state?.mediaPlayers?.value.orEmpty())
-            else host.say(UiText.text(when {
+            if (reply?.ok == true) take(reply.state?.mediaPlayers?.value)
+            else if (front) host.say(UiText.text(when {
                 reply == null -> "Mac이 응답하지 않아요"
                 reply.error == MacControlRemoteError.STALE -> "곡이 바뀌었어요. 다시 확인해 주세요"
                 else -> "재생을 조작하지 못했어요. 다시 시도해 주세요."
@@ -226,13 +216,15 @@ internal class V4PlayingRow(private val host: V4Host, private val face: () -> V4
 
     fun refresh() {
         val owner = host.primaryMac()
-        if (owner != pairing) {
+        val changed = owner != pairing
+        if (changed) {
             pairing = owner
-            player = null
+            playback.clear()
+            busy = false
         }
         draw()
         val now = usable()
-        if (now == reachable) return
+        if (!changed && now == reachable) return
         reachable = now
         read()
     }
@@ -244,12 +236,12 @@ internal class V4PlayingRow(private val host: V4Host, private val face: () -> V4
     private fun show(chosen: String?, from: Float) {
         if (opened != null) return
         handler.removeCallbacks(poll)
-        reading = false
-        opened = V4NowPlaying(host, this).apply {
-            open(players, chosen, from)
-            observe(mac)
-            if (front) start()
-        }
+        playback.leave()
+        val screen = V4NowPlaying(host, this)
+        opened = screen
+        screen.open(playback.players, playback.takenAt, chosen, from)
+        screen.observe(mac)
+        if (front) screen.start()
     }
 
     override fun spot(row: RectF, cover: RectF): Boolean {
@@ -278,13 +270,13 @@ internal class V4PlayingRow(private val host: V4Host, private val face: () -> V4
     }
 
     private fun draw() {
-        val shown = player?.takeIf { it.error == null }
+        val shown = V4Playing.shown(player)
         val title = shown?.let(MacMediaPresentation::title) ?: UiText.text("미디어")
         if (row.title.text.toString() != title) row.title.text = title
-        row.showDetail(when {
+        row.showDetail(playback.status?.takeIf { usable() } ?: when {
+            shown?.error != null -> V4Playing.emptyText(shown)
             shown?.commands != null -> shown.name.takeUnless { it == title }.orEmpty()
             shown != null -> MacOutputPicker.chosen(mac) ?: shown.artist ?: MacMediaPresentation.app(shown)
-            usable() -> V4Playing.emptyText(player)
             else -> ""
         })
         row.contentDescription = shown?.let { listOfNotNull(title, it.artist?.takeIf(String::isNotBlank), UiText.text("재생 화면 열기")).joinToString(", ") }
@@ -307,18 +299,82 @@ internal class V4PlayingRow(private val host: V4Host, private val face: () -> V4
     }
 }
 
+internal class V4HomePlayback {
+    private var token = ""
+    private var request: Any? = null
+    var status: String? = UiText.text("미디어 상태 확인 중")
+        private set
+    val players get() = V4Playing.kept(token)
+    val player get() = V4Playing.of(players)
+    val takenAt get() = V4Playing.takenAt
+    private var lostWhilePlaying = false
+    val playing get() = player?.playing == true || lostWhilePlaying
+
+    fun route(now: String): Boolean {
+        if (now == token) return false
+        clear()
+        token = now
+        return true
+    }
+
+    fun clear() {
+        cancel()
+        lostWhilePlaying = false
+        V4Playing.clear(token)
+        status = UiText.text("미디어 상태 확인 중")
+    }
+
+    fun take(players: List<MacMediaPlayer>?, error: MacControlRemoteError? = null, at: Long = SystemClock.elapsedRealtime()) {
+        val failed = UiText.text("미디어 상태 확인 실패")
+        val denied = error == MacControlRemoteError.PERMISSION_DENIED
+        val active = players?.let(V4Playing::of)
+        lostWhilePlaying = players == null && !denied && playing
+        if (players != null || denied || status == failed) V4Playing.keep(token, players.orEmpty(), at)
+        status = when {
+            denied -> UiText.text("Mac에서 자동화 권한을 허용해 주세요")
+            players == null || active == null && V4Songs.choices(players).any { it.error != null } -> failed
+            else -> MacMediaPresentation.status(null, true, true, true, active)
+        }
+    }
+
+    private class Read
+
+    fun read(): Any? = if (request == null) Read().also { request = it } else null
+
+    fun beginRequest(): Any = Any().also { request = it }
+
+    fun cancel() { request = null }
+
+    fun leave() { if (request is Read) cancel() }
+
+    fun finish(asked: Any): Boolean {
+        if (asked !== request) return false
+        cancel()
+        return true
+    }
+}
+
 internal object V4Playing {
     private var token = ""
     private var last: List<MacMediaPlayer> = emptyList()
+    var takenAt = 0L
+        private set
 
-    fun keep(token: String, players: List<MacMediaPlayer>) {
+    fun keep(token: String, players: List<MacMediaPlayer>, at: Long) {
         this.token = token
+        takenAt = at
         last = players
     }
 
     fun kept(token: String) = if (token.isNotEmpty() && token == this.token) last else emptyList()
 
+    fun clear(token: String) {
+        if (token == this.token) last = emptyList()
+    }
+
     fun of(players: List<MacMediaPlayer>) = MacMediaPresentation.activePlayer(players)
+
+    fun shown(player: MacMediaPlayer?) = player?.takeIf { it.error == null || !it.title.isNullOrBlank() }
 
     fun emptyText(player: MacMediaPlayer?): String =
         player?.let { MacMediaPresentation.status(null, true, true, true, it) } ?: UiText.text(MacMediaPresentation.NOTHING)

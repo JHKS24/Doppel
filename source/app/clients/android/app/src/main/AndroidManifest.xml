@@ -103,6 +103,7 @@
         <receiver android:name=".maccontrol.MacFindStopReceiver" android:exported="false" />
         <receiver android:name=".product.FindPhoneStopReceiver" android:exported="false" />
         <receiver android:name=".product.ConnectionActionReceiver" android:exported="false" />
+        <receiver android:name=".RestoreConnectionBar" android:exported="false" />
         <receiver android:name=".product.v4.HelperNoticeReceiver" android:exported="false" />
         <activity android:name=".relay.CompanionInstallConsentActivity"
             android:exported="false" android:noHistory="true" />

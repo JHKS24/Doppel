@@ -136,15 +136,24 @@ struct FileTransferWork: Identifiable, Sendable {
         work[id]?.recoveryFailure = nil
         reconcile(id) { [weak self] _ in
             guard let self else { throw CancellationError() }
+            var cancelling = cancel || row.phase == .cancelling
             do {
-                let result = try await restoreOperation(row, cancel)
+                let result: RestoredFileTransferResult
+                do {
+                    result = try await restoreOperation(row, cancel)
+                } catch is CancellationError
+                    where Task.isCancelled && !cancelling && !fencedDevices.contains(row.deviceID)
+                {
+                    cancelling = true
+                    result = try await Task { try await restoreOperation(row, true) }.value
+                }
                 work[id]?.result = result.url
                 work[id]?.registration = result.registration
                 if result.phase == .completed { work[id]?.confirmedBytes = row.preparedBytes ?? row.confirmedBytes }
                 return result.phase
             } catch let failure as FileTransferRecoveryFailure {
                 work[id]?.recoveryFailure = failure
-                return row.phase
+                return cancelling ? .cancelling : row.phase
             } catch ProductError.changedDevice {
                 work[id]?.recoveryFailure = .changedDevice
                 return row.phase
@@ -157,10 +166,14 @@ struct FileTransferWork: Identifiable, Sendable {
                 case BulkTransferError.remote(let code)
                 where [.expired, .not_found, .source_changed, .corrupt].contains(code): throw error
                 default:
-                    let issue = FileTransferIssue.classify(
-                        error, direction: row.checkpoint?.stagingURL == nil ? .send : .receive)
+                    let sending = row.checkpoint?.stagingURL == nil
+                    let issue = FileTransferIssue.classify(error, direction: sending ? .send : .receive)
+                    if issue == .macStorage && (sending || work[id]?.confirmedBytes == 0) {
+                        work[id]?.recoveryFailure = .refused(issue)
+                        return .failed
+                    }
                     work[id]?.recoveryFailure = issue == .other || issue == .stalled ? .unavailable : .refused(issue)
-                    return cancel ? .cancelling : row.phase
+                    return cancelling ? .cancelling : row.phase
                 }
             }
         }

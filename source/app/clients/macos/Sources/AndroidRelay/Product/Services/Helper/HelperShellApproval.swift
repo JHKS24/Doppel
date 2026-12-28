@@ -20,7 +20,11 @@ struct HelperJudgeExplanation: Codable, Equatable, Sendable {
         ])
     }
     func persisted(command: String) -> Self {
-        let pieces = ([command] + command.components(separatedBy: CharacterSet.whitespacesAndNewlines))
+        let pieces =
+            ([command]
+            + command.components(separatedBy: CharacterSet.whitespacesAndNewlines).filter {
+                $0.contains(where: { "/=@".contains($0) })
+            })
             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "'\"`")) }.filter { $0.utf8.count >= 3 }
             .sorted { $0.utf8.count > $1.utf8.count }
         func scrub(_ value: String) -> String {

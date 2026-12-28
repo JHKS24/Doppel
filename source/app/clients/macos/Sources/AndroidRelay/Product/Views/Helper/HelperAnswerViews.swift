@@ -4,6 +4,8 @@ import SwiftUI
 enum HelperLook {
     static let width: CGFloat = 400
     static let height: CGFloat = 676
+    static let attachmentRoom: CGFloat = 106
+    static let modelRoom: CGFloat = 360
     static let fill = Color.primary.opacity(0.05)
     static let fill2 = Color.primary.opacity(0.08)
     static let caption = Font.callout

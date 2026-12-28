@@ -30,12 +30,16 @@ enum PhoneGap: Equatable, Sendable {
             return evidence.patienceSpent
                 ? .notResponding(last: evidence.last) : .observed(L10n.render("USB 감지됨, 앱 응답 기다리는 중"))
         }
-        if evidence.macOnline == false { return .macOffline }
-        if evidence.internetRefusals >= InternetAuthenticationBackoff.failuresBeforeNotice { return .securityMismatch }
-        if evidence.internetRefusals > 0 { return nil }
-        if evidence.absentFromServer, evidence.patienceSpent { return .notResponding(last: evidence.last) }
+        if !evidence.nearbyOnly {
+            if evidence.macOnline == false { return .macOffline }
+            if evidence.internetRefusals >= InternetAuthenticationBackoff.failuresBeforeNotice {
+                return .securityMismatch
+            }
+            if evidence.internetRefusals > 0 { return evidence.blocked.map { .observed($0) } }
+            if evidence.absentFromServer, evidence.patienceSpent { return .notResponding(last: evidence.last) }
+        }
         if let blocked = evidence.blocked { return .observed(blocked) }
-        guard evidence.patienceSpent, evidence.macOnline == true else { return nil }
+        guard evidence.patienceSpent, evidence.macOnline != nil else { return nil }
         return evidence.nearbyOnly ? .notFoundNearby(last: evidence.last) : .notResponding(last: evidence.last)
     }
 

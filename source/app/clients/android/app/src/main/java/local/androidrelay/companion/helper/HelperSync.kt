@@ -95,7 +95,7 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
         store.acknowledge(sender, month, cursor, "received",minor); return cursor
     }
     private suspend fun receivePage(b: JSONObject, sender: String,minor:Int): JSONObject {
-        if (minor>=1 && b.has("registration")) plan?.learnPeerRegistration(b.getJSONObject("registration"))
+        if (minor>=1) plan?.learnPeerRegistration(b.optJSONObject("registration"))
         val month = b.getString("wantMonth"); store.mergeSettings(b.getJSONObject("settings"))
         val received = importPage(b.getJSONArray("ledger").values().map { it as JSONObject }, sender, month,minor)
         b.optJSONObject("receivedThrough")?.let {
@@ -110,16 +110,16 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
         }
     }
     private suspend fun contextReply(b: JSONObject, target: HelperTarget,minor:Int): JSONObject {
-        val c = collectLocal(HelperInvocation("peer", "helperContext", null, clock.utc().toString(), target), b.uint("windowStartUtcMs"), b.uint("windowEndUtcMs"))
         val start = b.uint("windowStartUtcMs"); val end = b.uint("windowEndUtcMs"); val maximum = b.getInt("maxEvents")
-        val events = c.payload.getJSONArray("events").values().map { it as JSONObject }.filter { it.isNull("firstUtcMs") || it.uint("firstUtcMs") in start..end }
+        val c = collectLocal(HelperInvocation("peer", if(maximum==0) "helperSettings" else "helperContext", null, clock.utc().toString(), target),start,end)
+        val events = c.payload.getJSONArray("events").values().map { it as JSONObject }.filter { PhoneHelperBackend.overlaps(it,start,end) }
         val groups = b.getJSONArray("groups").values().mapNotNull { c.bundles[it as String]?.let { bundle -> observation(bundle, target, c.knownLiterals) } }
         val supported = rules.actions.filter { it.getString("owner") == c.payload.getJSONObject("header").getString("source") }.map { it.getString("id") }.sorted()
-        val changes = store.changes().filter { it.uint("acceptedAtUtcMs") >= clock.utc() - 86_400_000 }.take(24).map { row -> JSONObject().apply {
+        val changes = if(maximum==0) emptyList() else store.changes().filter { it.uint("acceptedAtUtcMs") >= clock.utc() - 86_400_000 }.take(24).map { row -> JSONObject().apply {
             listOf("operationID", "actionID", "startedAtUtcMs", "state", "verification").forEach { put(it, row.get(it)) }
             if(row.has("peerRunID") && getString("state") in setOf("refusedBeforeStart","cancelledBeforeStart","cancelling","needsUser")) put("state",if(getString("state")=="cancelling") "accepted" else "failed")
         } }
-        val selected = events.take(maximum).map { row -> JSONObject().apply { listOf("id", "source", "segment", "code", "firstUtcMs", "lastUtcMs", "count", "timeQuality").forEach { put(it, row.opt(it) ?: JSONObject.NULL) } } }
+        val selected = events.takeLast(maximum).map { row -> JSONObject().apply { listOf("id", "source", "segment", "code", "firstUtcMs", "lastUtcMs", "count", "timeQuality").forEach { put(it, row.opt(it) ?: JSONObject.NULL) } } }
         return obj("ruleVersion" to 1, "installation" to store.installationID, "appVersion" to c.payload.getJSONObject("header").get("appVersion"), "observedAtUtcMs" to clock.utc().toString(), "available" to true, "ageMs" to "0",
             "state" to HelperRedactor(source = "폰").redact(HelperWire.selectedState(c.payload), c.knownLiterals), "settings" to JSONArray(groups), "events" to JSONArray(selected),
             "coverage" to c.payload.getJSONObject("coverage").copy().put("requestedStart", start.toString()).put("requestedEnd", end.toString()).put("truncated", events.size > maximum || c.payload.getJSONObject("coverage").optBoolean("truncated")),
@@ -127,9 +127,8 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
                 if(minor>=2) {val authority=store.localAuthority();put("peerAuthority",obj("fullAuthority" to authority.fullAuthority,"authorityEpoch" to authority.epochs.authorityEpoch,"stateDigest" to stateDigest(c)))}
             }
     }
-    private fun stateDigest(context:HelperContext):String=digest(HelperWire.selectedState(context.payload).apply {remove("observedAtUtcMs")})
     private suspend fun stateExpectation(target:HelperTarget):JSONObject {
-        val now=clock.utc();val context=collectLocal(HelperInvocation("peer","helperContext",null,now.toString(),target),now,now)
+        val now=clock.utc();val context=collectLocal(HelperInvocation("peer","helperSettings",null,now.toString(),target),now,now)
         return obj("groupID" to "state","sha256" to stateDigest(context),"subjectHash" to null)
     }
     private suspend fun receiveApply(b: JSONObject, sender: String, target: HelperTarget): JSONObject {
@@ -164,9 +163,16 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
             try {
                 if (proposal != null) actions.submit(proposal, b.getString("mode"), id, sender, b.longOrNull("autoSlot")?.toInt(), accepted = true)
                 else actions.revert(b.getString("undoOf"), expected!!, operationID = id)
-                store.change(id)?.let { store.recordChange(it.put("wireRequest", b)) }
-            } catch (e: Exception) { store.recordChange(accepted.put("state", if ((e as? HelperFailure)?.code == HelperError.CONFLICT) "conflict" else "failed").put("errorCode", (e as? HelperFailure)?.code?.wireCode ?: "unavailable").put("resultAtUtcMs", clock.utc().toString())) }
-            finally { gate.withLock { queued.remove(id) } }
+            } catch (e: Exception) {
+                withContext(NonCancellable) {
+                    val current=store.change(id) ?: return@withContext
+                    if(current.getString("state") in setOf("accepted","prepared")) {
+                        val code=(e as? HelperFailure)?.code ?: HelperError.UNAVAILABLE
+                        runCatching {store.recordChange(accepted.copy().put("state",if(code==HelperError.CONFLICT) "conflict" else "failed")
+                            .put("errorCode",code.wireCode).put("resultAtUtcMs",clock.utc().toString()))}
+                    }
+                }
+            } finally { withContext(NonCancellable) {gate.withLock {queued.remove(id)}} }
         }
         return wireReceipt(accepted)
     }
@@ -188,7 +194,11 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
             } catch(e:Exception) {
                 withContext(NonCancellable) {
                     val code=if(e is CancellationException) HelperError.CANCELLED else (e as? HelperFailure)?.code ?: HelperError.UNAVAILABLE
-                    store.finishPeerChangeBeforeStart(id,if(e is CancellationException) "cancelledBeforeStart" else "refusedBeforeStart",code.wireCode)
+                    runCatching {
+                        val current=store.finishPeerChangeBeforeStart(id,if(e is CancellationException) "cancelledBeforeStart" else "refusedBeforeStart",code.wireCode)
+                        if(!current.optBoolean("peerFinished")) store.recordChange(current.put("state","unknown").put("completion","unknown")
+                            .put("verification","unavailable").put("peerFinished",true).put("errorCode",code.wireCode).put("resultAtUtcMs",clock.utc().toString()))
+                    }
                 }
             } finally {withContext(NonCancellable) {gate.withLock {peerJobs.remove(id)}}}
         }.also {peerJobs[id]=it}}
@@ -250,7 +260,7 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
         if(!run.fullAuthority || run.peerBinding!=remote.target.peerBinding) throw HelperFailure(HelperError.FORBIDDEN)
         val action=rules.action(actionID);rules.validateAction(actionID,value)
         if(action.getString("owner")=="phone" || rules.authority.recovery(actionID)==null) throw HelperFailure(HelperError.UNSUPPORTED)
-        val context=peerContext()
+        val context=changeContext(action.getJSONArray("groups").getString(0))
         if(!context.optBoolean("available") || context.optString("installation")!=remote.installation) throw HelperFailure(HelperError.UNAVAILABLE)
         val authority=context.optJSONObject("peerAuthority") ?: throw HelperFailure(HelperError.UNSUPPORTED)
         if(!authority.getBoolean("fullAuthority")) throw HelperFailure(HelperError.FORBIDDEN,obj("reason" to "needsUserOnPeer"))
@@ -307,27 +317,37 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
     }
     suspend fun currentPeer()=peer()
     suspend fun request(kind: String, body: JSONObject): JSONObject {
-        val remote = peer() ?: throw HelperFailure(HelperError.UNAVAILABLE); val id = UUID.randomUUID().toString()
-        if (kind in HelperWire.inferenceKinds && remote.minor<1) throw HelperFailure(HelperError.UNSUPPORTED)
+        val inference=kind in HelperWire.inferenceKinds
+        val remote = peer() ?: throw HelperFailure(if(inference) HelperError.PEER_ROUTE_LOST else HelperError.UNAVAILABLE)
+        val id = UUID.randomUUID().toString()
+        if (inference && remote.minor<1) throw HelperFailure(HelperError.UNSUPPORTED)
         val minor=when {
-            kind in HelperWire.inferenceKinds -> remote.minor
+            inference -> remote.minor
             kind=="context" || kind=="apply" && body.optString("operation").endsWith("V3") -> minOf(remote.minor,2)
             else -> minOf(remote.minor,1)
         }
-        val result = send(HelperWireRequest(obj("protocol" to 1, "minor" to minor, "requestID" to id, "sender" to store.installationID, "recipient" to remote.installation, "kind" to kind, "body" to body))).value
+        val request=HelperWireRequest(obj("protocol" to 1, "minor" to minor, "requestID" to id, "sender" to store.installationID, "recipient" to remote.installation, "kind" to kind, "body" to body))
+        val result=try {send(request).value} catch(e:HelperFailure) {
+            if(inference && (e.code==HelperError.UNAVAILABLE || e.code==HelperError.OFFLINE)) throw HelperFailure(HelperError.PEER_ROUTE_LOST,e.detail)
+            throw e
+        }
         if (result.getString("requestID") != id || result.getString("sender") != remote.installation || result.getInt("minor")!=minor) throw HelperFailure(HelperError.WRONG_PEER)
         if (!result.getBoolean("ok")) throw HelperFailure(helperPeerErrorFromWire(result.getString("error")),result.optJSONObject("body"))
         return result.getJSONObject("body")
     }
     suspend fun exchange(): Boolean {
         val work = gate.withLock { exchangeTask ?: scope.async {
-            store.noteExchangeResult(false)
             val result=performExchange()
             if(result) schedule.succeeded()
             store.noteExchangeResult(result)
             result
         }.also { exchangeTask = it } }
         return try { work.await() } finally { gate.withLock { if (exchangeTask === work) exchangeTask = null } }
+    }
+    suspend fun settleExchange() {
+        val work=gate.withLock {exchangeTask} ?: return
+        work.join()
+        gate.withLock {if(exchangeTask===work) exchangeTask=null}
     }
     private suspend fun performExchange(): Boolean {
         val remote = peer() ?: return false
@@ -348,7 +368,7 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
                     val body=obj("ruleVersion" to 1, "settings" to store.sharedSettings(remote.minor), "ledger" to JSONArray(page), "more" to more, "receivedThrough" to ack(remote.installation, month, received), "wantMonth" to month, "wantAfter" to received.toString(), "wantOperations" to JSONArray(waiting.take(16).map { it.getString("operationID") }))
                     if (remote.minor>=1) plan?.registration()?.let {body.put("registration",it)}
                     val result = request("sync", body)
-                    if (remote.minor>=1 && result.has("registration")) plan?.learnPeerRegistration(result.getJSONObject("registration"))
+                    if (remote.minor>=1) plan?.learnPeerRegistration(result.optJSONObject("registration"))
                     store.mergeSettings(result.getJSONObject("settings"))
                     for (receipt in result.getJSONArray("operations").values().map { it as JSONObject }) {
                         store.change(receipt.getString("operationID"))?.takeIf { it.getString("targetInstallationID") == remote.installation }?.let { importReceipt(receipt, it) }
@@ -376,6 +396,11 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
     private fun settledMonthKey(remote: HelperPeer, month: String) = "${remote.installation}:${remote.minor}:$month"
     @Volatile private var lastPeerContext: JSONObject? = null
     @Volatile private var lastPeerBinding: String? = null
+    private suspend fun changeContext(group:String):JSONObject {
+        val now=clock.utc().toString()
+        return request("context",obj("ruleVersion" to 1,"windowStartUtcMs" to now,"windowEndUtcMs" to now,
+            "maxEvents" to 0,"groups" to JSONArray(listOf(group))))
+    }
     suspend fun peerContext(start: Long? = null, end: Long? = null, timeoutMs:Long=2_000): JSONObject {
         val now = clock.utc()
         return try { withTimeout(timeoutMs) { request("context", obj("ruleVersion" to 1, "windowStartUtcMs" to (start ?: (now - 1_800_000)).toString(), "windowEndUtcMs" to (end ?: now).toString(), "maxEvents" to 128,
@@ -408,7 +433,9 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
             val ended = row.copy().put("state", if (refusal == null) "unknown" else if (refusal == HelperError.CONFLICT) "conflict" else "failed")
                 .put("errorCode", refusal?.wireCode ?: "unavailable").put("completion", if (refusal == null) "unknown" else "confirmed")
                 .put("resultAtUtcMs", clock.utc().toString())
-            store.recordChange(ended);actions.receipt(ended)
+            withContext(NonCancellable) {store.recordChange(ended)}
+            if(e is CancellationException) throw e
+            actions.receipt(ended)
         }
     }
     private suspend fun importReceipt(receipt: JSONObject, row: JSONObject,fromPeer:Boolean=true): JSONObject {
@@ -452,7 +479,7 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
         val target = ActionRegistry.parseTarget(row.getJSONObject("target")); val group = row.getJSONObject("before").getString("groupID")
         if (target.installation == store.installationID) return backend.snapshot(group, target)
         if (peer()?.installation != target.installation) throw HelperFailure(HelperError.WRONG_PEER)
-        val context = peerContext(); val subject = row.getJSONObject("wireRequest").optJSONObject("expectedBefore")?.opt("subjectHash") ?: JSONObject.NULL
+        val context = changeContext(group); val subject = row.getJSONObject("wireRequest").optJSONObject("expectedBefore")?.opt("subjectHash") ?: JSONObject.NULL
         val observation = context.optJSONArray("settings")?.values()?.map { it as JSONObject }?.firstOrNull { it.getString("groupID") == group && same(it.getJSONObject("expectation").get("subjectHash"), subject) }
         if (!context.optBoolean("available") || observation == null) throw HelperFailure(HelperError.UNAVAILABLE)
         if (!same(observation.get("expectation"), row.optJSONObject("receipt")?.optJSONObject("observedAfter")?.opt("expectation"))) throw HelperFailure(HelperError.CONFLICT)
@@ -468,7 +495,25 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
         val operation = UUID.randomUUID().toString(); val body = obj("operation" to "revert", "operationID" to operation, "undoOf" to id, "expectedCurrent" to expectation)
         val undo = row.copy().put("operationID", operation).put("undoOf", id).put("mode", "undo").put("autoSlot", JSONObject.NULL).put("state", "accepted").put("wireRequest", body).put("acceptedAtUtcMs", clock.utc().toString())
         listOf("peerRunID","peerTerminal","peerFinished","peerEpochs","peerObservedAfter","cancelRequested","receipt","observationIDs","verificationReason").forEach(undo::remove)
-        return submitRemote(undo)
+        val receipt=submitRemote(undo)
+        val pending=setOf("accepted","prepared","applying")
+        if(receipt.optString("state") !in pending) return receipt
+        val end=clock.monotonic()+30_000
+        try {
+            do {
+                val result=try {refreshOperation(operation)} catch(e:Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if((e as? HelperFailure)?.code==HelperError.STORE_ERROR) break
+                    null
+                }
+                if(result!=null && result.optString("state") !in pending) return result
+                clock.sleep(1000)
+            } while(clock.monotonic()<end)
+        } catch(e:CancellationException) {
+            withContext(NonCancellable) {store.unconfirmedUndo(operation)}
+            throw e
+        }
+        return store.unconfirmedUndo(operation)
     }
     suspend fun dirty(): String {
         val settings = store.sharedSettings(); val stamps = JSONObject().apply { settings.keys().forEach { put(it, settings.getJSONObject(it).get("stamp")) } }
@@ -477,6 +522,12 @@ internal class HelperSync(private val store: HelperStore, private val rules: Hel
         return "1:" + digest(obj("stamps" to stamps, "head" to head.toString(), "operations" to JSONArray(results)))
     }
     companion object {
+        fun stateDigest(context:HelperContext):String {
+            val state=HelperWire.selectedState(context.payload)
+            return digest(JSONObject().apply {
+                for(key in listOf("source","peerLive","connectionIntended","pausedUntilUtcMs","offUntilUtcMs","permissions")) put(key,state.get(key))
+            })
+        }
         fun expectation(bundle: SettingBundle, target: HelperTarget) = obj("groupID" to bundle.groupID, "sha256" to digest(bundle.values), "subjectHash" to target.subject?.let(::digest))
         fun observation(bundle: SettingBundle, target: HelperTarget, known: Map<String, String> = emptyMap()): JSONObject {
             val literals = known.toMutableMap(); target.subject?.let { literals[it] = "Wi-Fi" }

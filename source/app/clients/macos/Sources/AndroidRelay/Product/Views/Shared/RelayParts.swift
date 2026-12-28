@@ -104,12 +104,12 @@ extension View {
 struct RelaySearchField: View {
     @Binding var text: String
     let prompt: String
-    var inBar = false
 
     var body: some View {
         HStack(spacing: RelayMetrics.Spacing.xs) {
-            if !inBar { Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true) }
-            ToolbarSearchField(text: $text, prompt: prompt, inBar: inBar)
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                .frame(width: RelayMetrics.Size.iconSmall).accessibilityHidden(true)
+            ToolbarSearchField(text: $text, prompt: prompt)
         }.relaySearchCapsule()
     }
 }
@@ -141,10 +141,11 @@ struct RelayDisclosureChevron: View {
 
 struct RelayPopUpLabel: View {
     let value: String
+    var wraps = false
 
     var body: some View {
         HStack(spacing: RelayMetrics.Spacing.m) {
-            Text(value).lineLimit(1).foregroundStyle(.primary)
+            Text(value).lineLimit(wraps ? nil : 1).foregroundStyle(.primary)
             Image(systemName: "chevron.up.chevron.down")
                 .font(.caption2.weight(.bold)).foregroundStyle(.primary)
                 .frame(width: RelayMetrics.Size.iconMedium, height: RelayMetrics.Size.iconMedium)

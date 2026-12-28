@@ -35,7 +35,7 @@ internal class ProductIconCache(private val cacheRoot: File, private val now: ()
     fun clear() { prepare(); checkNotNull(directory.listFiles()) { "unavailable" }.forEach { check(safe(it)) { "unavailable" }; check(it.delete()) { "unavailable" } }; touched.clear(); lastUse.clear(); known.clear(); accountedBytes = null; reconciledPolicy = null }
     fun trim(policy: ProductCachePolicy, reserving: Long = 0) {
         prepare()
-        accountedBytes = measure(cacheRoot)
+        accountedBytes = measure(directory)
         reconciledPolicy = policy
         val current = now()
         val files = directory.listFiles()?.sortedBy { lastUse[it.path] ?: it.lastModified() } ?: throw IllegalStateException("unavailable")
@@ -48,6 +48,10 @@ internal class ProductIconCache(private val cacheRoot: File, private val now: ()
             }
         }
     }
+    private fun touch(file: File, current: Long) {
+        runCatching { file.setLastModified(current) }
+        touched[file.path] = current
+    }
     fun icon(packageName: String, revision: Long, policy: ProductCachePolicy, render: () -> ByteArray): ByteArray {
         prepare()
         val file = File(directory, "$packageName-$revision.png")
@@ -57,7 +61,7 @@ internal class ProductIconCache(private val cacheRoot: File, private val now: ()
         if (safe(file) && file.length() in 1..65_536) {
             val bytes = file.readBytes(); val current = now(); lastUse[file.path] = current
             if (current - (touched[file.path] ?: file.lastModified()) >= 60_000) {
-                check(file.setLastModified(current)) { "unavailable" }; touched[file.path] = current
+                touch(file, current)
             }
             return bytes
         }
@@ -74,7 +78,9 @@ internal class ProductIconCache(private val cacheRoot: File, private val now: ()
             check(temp.renameTo(file)) { "unavailable" }
             accountedBytes = checkNotNull(accountedBytes) + data.size - previousSize
             known[file.path] = file
-            check(file.setLastModified(now())) { "unavailable" }; lastUse[file.path] = now(); touched[file.path] = now()
+            val current = now()
+            lastUse[file.path] = current
+            touch(file, current)
             known.values.filter { it.name.startsWith("$packageName-") && it != file }.toList().forEach(::remove)
         } finally { if (temp.exists()) check(temp.delete()) { "unavailable" } }
         return data
@@ -138,7 +144,7 @@ object ProductStorage {
     private const val CACHE_DAYS = "cacheDays"
     fun receiveFolder(context: Context): String = prefs(context).getString("receiveFolder", local.androidrelay.companion.RelayIdentity.displayName)?.takeIf(ProductStorageFiles::validFolder) ?: local.androidrelay.companion.RelayIdentity.displayName
     fun snapshot(context: Context): ProductStorageSnapshot = synchronized(lock) {
-        val owned = cache(context); owned.trim(policy(context))
+        val owned = cache(context)
         val application = ProductStorageFiles.bytes(File(context.applicationInfo.sourceDir)) + (context.applicationInfo.splitSourceDirs?.sumOf { ProductStorageFiles.bytes(File(it)) } ?: 0)
         val data = ProductStorageFiles.bytes(File(context.applicationInfo.dataDir))
         ProductStorageSnapshot(application, data, owned.bytes(), Math.addExact(application,data), receiveFolder(context))
@@ -149,7 +155,10 @@ object ProductStorage {
         if (!edit(value).commit()) { edit(before).commit(); throw IllegalStateException("unavailable") }
     }
     fun clearCache(context: Context) = synchronized(lock) { cache(context).clear() }
-    fun setReceiveFolder(context: Context, value: String) = synchronized(lock) { require(ProductStorageFiles.validFolder(value)); save(context,"receiveFolder",value) }
+    fun setReceiveFolder(context: Context, value: String) {
+        require(ProductStorageFiles.validFolder(value))
+        save(context, "receiveFolder", value)
+    }
     fun maintain(context: Context) = synchronized(lock) { cache(context).trim(policy(context)) }
     fun icon(context: Context, packageName: String, revision: Long, render: () -> ByteArray): ByteArray = synchronized(lock) { cache(context).icon(packageName, revision, policy(context), render) }
 }

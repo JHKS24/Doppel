@@ -26,6 +26,7 @@ internal interface V4PhotoDesk {
     val pushable: Boolean
     fun showStage()
     fun blocked(): Boolean
+    fun mayShare(): Boolean
     fun send(uris: List<Uri>): Boolean
     fun pushed()
     fun changed()

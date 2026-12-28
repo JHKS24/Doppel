@@ -18,6 +18,32 @@ struct FileClickInput: Equatable {
     }
 }
 
+enum FileClickSide { case row, list }
+
+struct FileClickOwner: Equatable {
+    private var number: Int?
+    private var side: FileClickSide?
+
+    @MainActor mutating func takes(_ side: FileClickSide) -> Bool {
+        takes(side, click: Self.click(NSApp?.currentEvent))
+    }
+
+    mutating func takes(_ side: FileClickSide, click: Int?) -> Bool {
+        guard let click else { return true }
+        if number == click, self.side != side { return false }
+        number = click
+        self.side = side
+        return true
+    }
+
+    static func click(_ event: NSEvent?, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int? {
+        guard let event, [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp].contains(event.type),
+            now - event.timestamp < 1
+        else { return nil }
+        return event.eventNumber
+    }
+}
+
 enum FileSelectionDirection { case up, down, left, right }
 
 enum FileBrowserGridLayout {
@@ -160,6 +186,7 @@ enum FileOpenDecision: Equatable {
 
     static func decide(isDirectory: Bool, mime: String, folder: String?, plays: Bool) -> Self {
         if isDirectory { return .enterFolder(folder ?? "") }
+        let mime = mime.baseMIMEType
         let media = mime.hasPrefix("video/") || mime.hasPrefix("audio/")
         return mime.hasPrefix("image/") || plays && media ? .preview : .savedCopy
     }
@@ -220,6 +247,19 @@ enum FileBrowserSort: String, CaseIterable {
         case .name: .name
         case .modified: .modified
         case .created: nil
+        }
+    }
+
+    static func orderedPhotos(_ items: [ProductRecentItem], by sort: ProductRecentSort, descending: Bool)
+        -> [ProductRecentItem]
+    {
+        if let column = photoColumn(for: sort) { return column.ordered(items, descending: descending) }
+        return items.sorted { a, b in
+            if a.createdAtMilliseconds == b.createdAtMilliseconds { return a.id < b.id }
+            guard let left = a.createdAtMilliseconds, let right = b.createdAtMilliseconds else {
+                return a.createdAtMilliseconds != nil
+            }
+            return descending ? left > right : left < right
         }
     }
 

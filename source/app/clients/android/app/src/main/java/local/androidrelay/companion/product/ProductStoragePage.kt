@@ -1,14 +1,17 @@
 package local.androidrelay.companion.product
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.os.Handler
 import android.os.Looper
+import android.os.Parcelable
 import android.text.InputFilter
 import android.text.InputType
 import android.view.View
+import android.widget.EditText
 import android.widget.LinearLayout
 import local.androidrelay.companion.UiText
 import java.util.concurrent.Executors
@@ -106,6 +109,8 @@ internal class ProductStoragePage(private val activity: Activity, private val ui
         })
     }
     private var policy = ProductStorage.policy(activity)
+    private var editor: Pair<Dialog, EditText>? = null
+    val limitDraft get() = editor?.takeIf { it.first.isShowing }?.second?.onSaveInstanceState()
     private var wanted: ProductCachePolicy? = null
     private var writing = false
     private val cleanup = ui.switchRow(UiText.text("자동으로 지우기"), policy.automaticCleanup) { value ->
@@ -148,6 +153,8 @@ internal class ProductStoragePage(private val activity: Activity, private val ui
     }
 
     override fun onDetachedFromWindow() {
+        editor?.first?.dismiss()
+        editor = null
         ProductStorageModel.removeListener(listener)
         super.onDetachedFromWindow()
     }
@@ -204,7 +211,7 @@ internal class ProductStoragePage(private val activity: Activity, private val ui
         }
     }
 
-    private fun typeLimit() {
+    fun typeLimit(saved: Parcelable? = null) {
         val range = ProductCachePolicy.allowedLimits
         val field = ui.field(UiText.text("캐시 상한")).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
@@ -213,10 +220,12 @@ internal class ProductStoragePage(private val activity: Activity, private val ui
             selectAll()
         }
         val line = UiText.format("{0} MB에서 {1} MB까지 정할 수 있어요.", range.first, range.last)
-        ui.edit(UiText.text("캐시 상한"), field, line, validate = { if (it.trim().toIntOrNull() in range) null else line }) { value ->
+        val dialog = ui.edit(UiText.text("캐시 상한"), field, line, validate = { if (it.trim().toIntOrNull() in range) null else line }) { value ->
             change { copy(limitMiB = value.trim().toInt()) }
             true
         }
+        editor = dialog to field
+        if (saved != null) field.onRestoreInstanceState(saved)
     }
 
     private fun chooseDays() {

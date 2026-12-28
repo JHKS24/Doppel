@@ -18,6 +18,15 @@ struct DiagnosticsSummary: Equatable {
 
     let events: [V2Diagnostic]
     let topics: [DiagnosticTopic]
+    var since: Date?
+    var until: Date?
+
+    @MainActor var period: String? {
+        guard let since else { return nil }
+        let start = RelayFormat.monthDay(since)
+        guard let until else { return L10n.render("\(start)부터 모은 기록") }
+        return L10n.render("\(start)부터 \(RelayFormat.monthDay(until))까지 모은 기록")
+    }
 
     func codes(for topic: DiagnosticTopic) -> [Int64] {
         var result: [Int64] = []
@@ -32,7 +41,7 @@ struct DiagnosticsSummary: Equatable {
 
     var attachment: String {
         if topics.isEmpty { return L10n.render("최근 오류 없음") }
-        var lines = [L10n.render("최근 7일 기록입니다. 현재 상태와 다를 수 있어요.")]
+        var lines = [L10n.render("지금까지 쌓인 기록입니다. 현재 상태와 다를 수 있어요.")]
         for topic in topics.prefix(5) {
             let list = codes(for: topic).prefix(3).map(String.init).joined(separator: ", ")
             lines.append([topic.advice.title, list].filter { !$0.isEmpty }.joined(separator: "  "))
@@ -152,6 +161,18 @@ struct DiagnosticsSummary: Equatable {
     }
 }
 
+extension RelayFormat {
+    static func monthDay(_ date: Date) -> String {
+        let formatter: DateFormatter = cached("diagnostics.monthDay") { locale in
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.setLocalizedDateFormatFromTemplate("MMMd")
+            return formatter
+        }
+        return formatter.string(from: date)
+    }
+}
+
 enum DiagnosticsExportState: Equatable {
     case idle, saving, saved, failed
     var message: String? {
@@ -186,13 +207,14 @@ struct SettingsDiagnosticsSection: View {
         let technical: Bool
     }
     @State private var guide: Guide?
+    @State private var clearFailed = false
     @ObservedObject private var request = DiagnosticManualRequest.shared
 
     var body: some View {
         Section {
             if let summary {
                 if summary.topics.isEmpty {
-                    Text(L10n.render("최근 7일 동안 기록된 오류가 없어요.")).foregroundStyle(.secondary)
+                    Text(L10n.render("기록된 오류가 없어요.")).foregroundStyle(.secondary)
                         .frame(minHeight: RelayMetrics.Size.compactRow)
                 }
                 ForEach(summary.topics.prefix(4)) { topic in
@@ -221,7 +243,14 @@ struct SettingsDiagnosticsSection: View {
                 Label(L10n.render("진단 기록을 이 Mac에 저장하지 못하고 있어요."), systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(RelayStatusColor.warning)
             }
+            if clearFailed {
+                Label(L10n.render("지난 기록으로 옮기지 못했어요."), systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(RelayStatusColor.warning)
+            }
             HStack {
+                Button(L10n.render("지난 기록으로 옮기기"), action: setAside)
+                    .disabled(summary?.events.isEmpty != false)
+                    .help(L10n.render("지금까지의 기록을 지난 기록으로 옮기고 새로 기록합니다."))
                 Spacer()
                 Button(L10n.render("기술 정보")) {
                     Task { await reload() }
@@ -232,12 +261,13 @@ struct SettingsDiagnosticsSection: View {
                 Button(L10n.render("Dopp에 묻기")) { DiagnosticManual.ask(summary: summary) }
             }
         } header: {
-            SettingsSectionHeader(title: L10n.render("최근 7일 진단")) {
+            SettingsSectionHeader(title: L10n.render("진단 기록")) {
                 RelaySectionReloadButton { Task { await reload() } }
             }
         } footer: {
-            if summary?.topics.isEmpty == false {
-                Text(L10n.render("이미 해결된 문제와 재시도 기록도 포함됩니다."))
+            if let summary, !summary.topics.isEmpty {
+                let note = L10n.render("이미 해결된 문제도 포함됩니다. 같은 문제가 이어지면 1회로 계산합니다.")
+                Text(summary.period.map { $0 + ". " + note } ?? note)
             }
         }
         Section {
@@ -273,13 +303,22 @@ struct SettingsDiagnosticsSection: View {
 
     private func reload() async {
         do {
-            summary = try DiagnosticsSummary.decode(await ProductDiagnostics.shared.exportBluetoothDiagnostics())
+            var next = try DiagnosticsSummary.decode(await ProductDiagnostics.shared.exportBluetoothDiagnostics())
+            next.since = await ProductDiagnostics.shared.recordedSince()
+            summary = next
             loadFailed = false
         } catch {
             summary = nil
             loadFailed = true
         }
         storageFailed = await ProductDiagnostics.shared.storageFailed
+    }
+
+    private func setAside() {
+        Task {
+            clearFailed = !(await ProductDiagnostics.shared.setAside())
+            await reload()
+        }
     }
 
     private func export() {

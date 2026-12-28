@@ -42,7 +42,7 @@ class BulkTransferStore(
         }
         sweep()
     }
-    @Synchronized fun offer(offer: V2TransferOffer, outgoing: Boolean = false, beforeCreate: () -> Unit = {}): V2TransferStatus {
+    @Synchronized fun offer(offer: V2TransferOffer, outgoing: Boolean = false, beforeCreate: () -> Boolean = { true }): V2TransferStatus {
         offer.validate(); SafeTransferStore.validName(offer.name ?: "file")
         require(offer.windowBytes % CHUNK == 0L)
         sweep()
@@ -50,9 +50,9 @@ class BulkTransferStore(
             if (it.offer.copy(transport = offer.transport) != offer || it.outgoing != outgoing) throw TransferFailure("source_changed")
             return status(offer.transferID)
         }
-        beforeCreate()
+        val sameStorage = beforeCreate()
         return synchronized(TransferStagingBudget.lock) {
-            if (!outgoing && free(root) < offer.size * (if (offer.folderToken == null) 2 else 1) + SPARE) throw TransferFailure("space")
+            if (!outgoing && free(root) < offer.size * (if (sameStorage) 2 else 1) + SPARE) throw TransferFailure("space")
             val entry = Entry(offer, V2TransferState.OFFERED, 0, now(), outgoing)
             if (!outgoing) java.io.FileOutputStream(body(offer.transferID)).use { it.fd.sync() }
             persist(entry); entries[offer.transferID] = entry

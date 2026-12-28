@@ -33,9 +33,13 @@ public struct AndroidNotificationSnapshot: Codable, Equatable, Identifiable, Sen
     public let sourceIsCurrentProfile: Bool?
     public let sourceProfileKind: String?
     public let category: String?
+    public let hasMessages: Bool?
     public let appPart: String?
     public let hasMediaSession: Bool?
     public let hiddenByAndroid: Bool?
+    public let contentHidden: Bool?
+    public var ownReply: String?
+    public let incomingRevision: String?
     public var isContinuousStatus: Bool { isOngoing == true || usesChronometer == true || !isClearable }
     public var openAction: AndroidNotificationAction? { actions?.first { $0.kind == "open" } }
     public var replyAction: AndroidNotificationAction? { actions?.first { $0.kind == "reply" } }
@@ -64,9 +68,13 @@ public struct AndroidNotificationSnapshot: Codable, Equatable, Identifiable, Sen
         sourceIsCurrentProfile: Bool? = nil,
         sourceProfileKind: String? = nil,
         category: String? = nil,
+        hasMessages: Bool? = nil,
         appPart: String? = nil,
         hasMediaSession: Bool? = nil,
-        hiddenByAndroid: Bool? = nil
+        hiddenByAndroid: Bool? = nil,
+        contentHidden: Bool? = nil,
+        ownReply: String? = nil,
+        incomingRevision: String? = nil
     ) {
         self.id = id
         self.packageName = packageName
@@ -85,11 +93,15 @@ public struct AndroidNotificationSnapshot: Codable, Equatable, Identifiable, Sen
         self.groupAlertBehavior = groupAlertBehavior
         self.sourceProfileKind = sourceProfileKind
         self.category = category
+        self.hasMessages = hasMessages
         self.appPart = appPart
         self.hasMediaSession = hasMediaSession
         self.sourceProfileID = sourceProfileID
         self.sourceIsCurrentProfile = sourceIsCurrentProfile
         self.hiddenByAndroid = hiddenByAndroid
+        self.contentHidden = contentHidden
+        self.ownReply = ownReply
+        self.incomingRevision = incomingRevision
     }
 }
 
@@ -127,6 +139,7 @@ public struct AndroidMessageThread: Codable, Equatable, Identifiable, Sendable {
     public let displayName: String
     public let address: String
     public let lastMessage: String
+    public var lastMessageKind: String? = nil
     public let updatedAtEpochMilliseconds: Int64
     public let unreadCount: Int
     public let newestIncomingAtEpochMilliseconds: Int64?
@@ -195,6 +208,8 @@ public struct AndroidMessageThreadResponse: Codable, Equatable, Sendable {
 
 public struct AndroidTextMessage: Codable, Equatable, Identifiable, Sendable {
     public var phoneNumberIdentity: V2PhoneNumberIdentity? = nil
+    public var unavailableRCS: [String]? = nil
+    public var isUnread: Bool? = nil
     public let kind: String?
     public let subscriptionID: Int?
     public let attachments: [AndroidMessageAttachment]?
@@ -244,6 +259,9 @@ public struct AndroidTextMessage: Codable, Equatable, Identifiable, Sendable {
 }
 public struct AndroidMessageAttachment: Codable, Equatable, Identifiable, Sendable {
     public var unavailable: Bool? = nil
+    public var unavailableReason: String? = nil
+    public var fileTransfer: Bool? = nil
+    public var thumbnailOnly: Bool? = nil
     public let id: String
     public let name: String
     public let mime: String

@@ -11,6 +11,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import local.androidrelay.companion.EphemeralRelayState
 import local.androidrelay.companion.NotificationPreview
+import local.androidrelay.companion.product.ProductMedia
 import local.androidrelay.companion.product.ProductSignals
 import local.androidrelay.companion.relay.RelayStartupCoordinator
 
@@ -181,7 +182,11 @@ class RelayNotificationListenerService : NotificationListenerService() {
         if (!current() || activeInstance !== this) return accepted
         val immediate = inventory.requiresImmediatePublish(next)
         val token = if (!inventory.contains(key)) settling.hold(key, SystemClock.elapsedRealtime()) else null
-        if (!inventory.put(next)) return accepted
+        val media = if (next.preview.hasMediaSession) next.preview.appPackage else inventory.mediaPackage(key)
+        val changed = inventory.put(next)
+        if (media != null) ProductMedia.notificationArtworkChanged(this, media,
+            mayShowCover = !next.preview.hasMediaSession || value.notification.getLargeIcon() != null)
+        if (!changed) return accepted
         synchronizeSecondaryState(key)
         if (!immediate) {
             progress.changed()
@@ -204,6 +209,12 @@ class RelayNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    private fun removeEntry(key: String) {
+        val media = inventory.mediaPackage(key)
+        inventory.remove(key)
+        if (media != null) ProductMedia.notificationArtworkChanged(this, media, mayShowCover = true)
+    }
+
     private fun publishSettled(key: String, token: Long, attempt: Int = 0) {
         enqueueChange { current -> settle(key, token, attempt, current) }
     }
@@ -224,7 +235,7 @@ class RelayNotificationListenerService : NotificationListenerService() {
         }
         if (!isCurrent() || activeInstance !== this) return
         if (next == null) {
-            inventory.remove(key)
+            removeEntry(key)
             NotificationActions.forget(key)
             EphemeralRelayState.removeNotification(key)
         } else inventory.put(next)
@@ -242,7 +253,7 @@ class RelayNotificationListenerService : NotificationListenerService() {
     private fun removed(notification: StatusBarNotification?, current: () -> Boolean) {
         if (activeInstance !== this || notification?.packageName == packageName || !observationAllowed() || !observationDemand.enabled) return
         notification?.key?.let {
-            inventory.remove(it)
+            removeEntry(it)
             try { NotificationMetadata.forget(it) }
             catch (_: Exception) { NotificationListenerHealth.readFailed() }
             if (!current() || activeInstance !== this) return
@@ -282,12 +293,14 @@ class RelayNotificationListenerService : NotificationListenerService() {
         val name = NotificationPostingApp.name(value.packageName, app?.name,
             extras.getCharSequence("android.substName") ?: info?.nonLocalizedLabel)
         val title = NotificationMetadata.text(extras.getCharSequence(Notification.EXTRA_TITLE), 512)
+        val fields = NotificationMetadata.fields(value)
         return NotificationPreview(
             key = value.key,
             sourceProfileID = sourceProfile.id, sourceIsCurrentProfile = sourceProfile.isCurrent, sourceProfileKind = sourceProfile.kind,
             appPackage = value.packageName,
             appName = name,
             category = value.notification.category,
+            hasMessages = extras.containsKey(Notification.EXTRA_MESSAGES),
             appPart = app?.part,
             hasMediaSession = extras.containsKey(Notification.EXTRA_MEDIA_SESSION),
             title = NotificationPostingApp.sender(value.packageName, title, name),
@@ -300,7 +313,9 @@ class RelayNotificationListenerService : NotificationListenerService() {
             hasExpandedContent = NotificationDetails.hasExpandedContent(value.notification),
             isOngoing = value.isOngoing,
             usesChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false),
-            fieldsV2 = NotificationMetadata.fields(value),
+            fieldsV2 = fields,
+            ownReply = NotificationDetails.ownReply(value.notification),
+            incomingRevision = NotificationMetadata.incomingRevision(value.key, fields.logicalRevision),
             groupAlertBehavior = when (value.notification.groupAlertBehavior) {
                 Notification.GROUP_ALERT_SUMMARY -> "summary"; Notification.GROUP_ALERT_CHILDREN -> "children"; else -> "all"
             },
@@ -312,11 +327,12 @@ class RelayNotificationListenerService : NotificationListenerService() {
         val app = value.notification.extras.getParcelable<android.content.pm.ApplicationInfo>("android.appInfo")
             ?.takeIf { it.packageName == value.packageName }
         val notification = value.notification
-        val progress = notification.category != Notification.CATEGORY_MESSAGE && !notification.extras.containsKey(Notification.EXTRA_MESSAGES) &&
+        val preview = preview(value, app)
+        val progress = notification.category != Notification.CATEGORY_MESSAGE && !preview.hasMessages &&
             (notification.category == Notification.CATEGORY_PROGRESS || notification.extras.getInt(Notification.EXTRA_PROGRESS_MAX) > 0 ||
                 notification.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE))
         val targets = if (progress) mutableListOf<NotificationActions.Target>() else null
-        return NotificationInventory.Entry(preview(value, app), dismissalItem(value), NotificationActions.describe(value, targets).toString(), progress, targets).apply {
+        return NotificationInventory.Entry(preview, dismissalItem(value), NotificationActions.describe(value, targets).toString(), progress, targets).apply {
             iconOrigin = NotificationInventory.IconOrigin(value.user, app)
         }
     }
@@ -582,8 +598,7 @@ class RelayNotificationListenerService : NotificationListenerService() {
 
         fun mediaArtwork(packageName: String, token: MediaSession.Token): Icon? {
             val service = activeInstance ?: return null
-            val keys = service.inventory.snapshot().filter { it.preview.appPackage == packageName }
-                .map { it.preview.key }.toTypedArray()
+            val keys = service.inventory.mediaKeys(packageName)
             if (keys.isEmpty()) return null
             return service.getActiveNotifications(keys).orEmpty().asSequence()
                 .sortedByDescending { it.postTime }
@@ -612,13 +627,13 @@ class RelayNotificationListenerService : NotificationListenerService() {
                     }
                 }).also { ProductSignals.changed() }
         }
-        fun detail(id: String, fieldsV2: Boolean = false, allowSensitiveContent: Boolean = false, revision: String = ""): org.json.JSONObject {
+        fun detail(id: String, fieldsV2: Boolean = false, allowSensitiveContent: Boolean = false, revision: String = "", me: String = ""): org.json.JSONObject {
             val service = activeInstance ?: error("permission")
             NotificationSensitiveAccess.prepareRead(service)
             val value = service.findNotification(id) ?: error("stale_action")
             check(revision.isEmpty() || NotificationMetadata.fields(value).logicalRevision == revision) { "stale_action" }
             val generation = NotificationPrivacySettings.generation
-            val result = NotificationDetails.read(service, value, fieldsV2, allowSensitiveContent)
+            val result = NotificationDetails.read(service, value, fieldsV2, allowSensitiveContent, me)
             check(generation == NotificationPrivacySettings.generation) { "source_changed" }
             check(activeInstance === service) { "permission" }
             return result

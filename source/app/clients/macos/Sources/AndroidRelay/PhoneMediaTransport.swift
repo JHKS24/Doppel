@@ -69,7 +69,10 @@ import Foundation
                         ], feature: .files, target: target)
                     guard service.phoneMediaOwnerKey == owner else { throw PhoneMediaError.routeChanged }
                     return try chunk.bytes(offset: offset, count: count)
-                }, release: { id in release(service: service, leaseID: id, owner: owner, target: target) })
+                }, release: { id in release(service: service, leaseID: id, owner: owner, target: target) },
+                releaseBeforeReopen: { id in
+                    await closeLease(service: service, leaseID: id, owner: owner, target: target)
+                })
             let ranges = try PhoneMediaRanges(
                 size: lease.size,
                 authorized: { @MainActor in
@@ -89,11 +92,12 @@ import Foundation
     }
     private static func release(service: ProductService, leaseID: String, owner: String, target: String) {
         guard service.phoneMediaOwnerKey == owner else { return }
-        Task {
-            guard service.phoneMediaOwnerKey == owner else { return }
-            struct Closed: Decodable, Sendable { let closed: Bool }
-            _ = try? await service.request(
-                "phoneMediaClose", parameters: ["leaseID": leaseID], feature: .files, target: target, as: Closed.self)
-        }
+        Task { await closeLease(service: service, leaseID: leaseID, owner: owner, target: target) }
+    }
+    private static func closeLease(service: ProductService, leaseID: String, owner: String, target: String) async {
+        guard service.phoneMediaOwnerKey == owner else { return }
+        struct Closed: Decodable, Sendable { let closed: Bool }
+        _ = try? await service.request(
+            "phoneMediaClose", parameters: ["leaseID": leaseID], feature: .files, target: target, as: Closed.self)
     }
 }

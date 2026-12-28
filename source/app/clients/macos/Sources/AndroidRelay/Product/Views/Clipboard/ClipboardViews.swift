@@ -20,7 +20,7 @@ struct ClipboardThumbnail: View {
             if let thumbnail {
                 Image(nsImage: thumbnail).resizable().aspectRatio(contentMode: .fit)
             } else if failed {
-                Image(systemName: "photo.badge.exclamationmark")
+                Image(systemName: "exclamationmark.triangle")
                     .font(.title3).foregroundStyle(.secondary).help(L10n.render("미리보기를 불러오지 못했어요"))
             } else {
                 Image(systemName: item.kind == .image ? "photo" : "text.alignleft")
@@ -142,6 +142,10 @@ struct ClipboardHistoryRow: View {
                                 full
                                 ScrollView { full }.frame(height: 240)
                             }.frame(maxHeight: 240, alignment: .top).fixedSize(horizontal: false, vertical: true)
+                                .padding(RelayMetrics.Spacing.l)
+                                .background(
+                                    .quaternary.opacity(0.5),
+                                    in: RoundedRectangle(cornerRadius: RelayMetrics.Radius.medium))
                         } else {
                             Text(
                                 item.kind == .text

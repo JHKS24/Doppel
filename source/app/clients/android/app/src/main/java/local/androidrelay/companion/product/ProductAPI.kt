@@ -131,8 +131,7 @@ class ProductAPI internal constructor(internal val context: Context, internal va
             check(primaryAuthority() && DoppReminders.CAPABILITY in channel.negotiatedCapabilities) { "permission" }
             require(request.parameters.keys == setOf("payload")) { "invalid" }
             val payload = request.parameters.getValue("payload") as? String ?: error("invalid")
-            require(payload.toByteArray(Charsets.UTF_8).size <= 262_144) { "size" }
-            val reply = DoppReminders.receive(context, pairingID, JSONObject(payload))
+            val reply = DoppReminders.receive(context, pairingID, doppReminderPayload(payload))
             check(primaryAuthority()) { "permission" }
             reply
         } else if (request.action == local.androidrelay.companion.bridge.RemoteResumeEndpoint.ACTION) {
@@ -318,7 +317,7 @@ class ProductAPI internal constructor(internal val context: Context, internal va
             "notifications_paused_cellular"
         }
         if(action!="status" && action!="watch")check(settings.connected){"paused"}
-        val feature=when(action){"phoneControl"->if (p.optString("command") in setOf("volumeDown", "volumeUp", "volumeMute")) null else "screen";"search","messageContacts","mmsLimits","threads","messages","sendSMS","smsReceipt","subscriptions","mmsAttachmentPrepare","mmsAttachmentRead","mmsAttachmentDiscard","mmsOffer","mmsPut","mmsFinish","sendMMS","mmsReceipt"->"messages";"calls","contacts","contactProfile","callSubscriptions","callState","callAnswer","callReject","callEnd","callDial","bluetoothSettings","callContactEditor"->"calls"
+        val feature=when(action){"phoneControl"->if (p.optString("command") in setOf("volumeDown", "volumeUp", "volumeMute")) null else "screen";"search","messageContacts","mmsLimits","threads","messages","messageRead","sendSMS","smsReceipt","subscriptions","mmsAttachmentPrepare","mmsAttachmentRead","mmsAttachmentDiscard","mmsOffer","mmsPut","mmsFinish","sendMMS","mmsReceipt"->"messages";"calls","contacts","contactProfile","callSubscriptions","callState","callAnswer","callReject","callEnd","callDial","bluetoothSettings","callContactEditor"->"calls"
             "notifications","notification","notificationClearAll","notificationDetail","notificationAction","media","mediaArtwork","mediaCommand"->"notifications";"clipboardGet","clipboardSet","clipboardAck","clipboardImageGet","clipboardImageRead","clipboardImageAck","clipboardImageBegin","clipboardImagePut","clipboardImageFinish","clipboardImageCancel"->"clipboard"
             "apps","adbUserEnable","latencyProbeStart"->"screen";"photos"->"photos";"phoneFilePickerRequest","files","folderAccess","createFolder","offerInFolder","offer","put","finish","get","phoneMediaOpen","phoneMediaRead","phoneMediaClose"->"files"
             "recent","prepareRecent"->if(p.optString("kind")=="photos")"photos" else "files";"recentThumbnail","recentThumbnails"->"photos";else->null}
@@ -338,7 +337,7 @@ class ProductAPI internal constructor(internal val context: Context, internal va
     }
 
     private fun failure(error:Exception):JSONObject {
-        val code=when(error){is local.androidrelay.companion.sharing.RecentFolderFailure->error.code(emptyList()).wire;is SecurityException->"permission";is TransferFailure->error.reason;else->error.message?.takeIf{it in setOf("disabled","paused","notifications_paused_cellular","identity","expired","permission","sim","unsupported","stale_action","size","space","corrupt","busy","emergency_unsupported","call_in_progress","invalid_number","group_reply_unsupported")}?:"unavailable"}
+        val code=when(error){is local.androidrelay.companion.sharing.RecentFolderFailure->error.code(emptyList()).wire;is SecurityException->"permission";is TransferFailure->error.reason;else->if(error.message=="not_ringing"||error.message=="no_active_call") V2ErrorCode.STALE_CALL.wire else error.message?.takeIf{it in setOf("disabled","paused","notifications_paused_cellular","identity","expired","permission","sim","unsupported","stale_action","size","space","corrupt","busy","emergency_unsupported","call_in_progress","invalid_number","group_reply_unsupported")}?:"unavailable"}
         return JSONObject().put("ok",false).put("error",code).put("data",JSONObject.NULL)
     }
 
@@ -354,7 +353,7 @@ class ProductAPI internal constructor(internal val context: Context, internal va
         "icon","icons","recentThumbnails","recent","prepareRecent","recentThumbnail"->dispatchCatalog(action,p)
         "apps","media","mediaArtwork","mediaCommand"->dispatchMedia(action,p)
         "contacts","contactProfile","calls","callAnswer","callReject","callEnd","callDial"->dispatchCalls(action,p)
-        "threads","messages","sendSMS","smsReceipt","subscriptions","mmsAttachmentPrepare","mmsAttachmentRead","mmsAttachmentDiscard","mmsOffer","mmsPut","mmsFinish","sendMMS","mmsReceipt"->dispatchMessages(action,p)
+        "threads","messages","messageRead","sendSMS","smsReceipt","subscriptions","mmsAttachmentPrepare","mmsAttachmentRead","mmsAttachmentDiscard","mmsOffer","mmsPut","mmsFinish","sendMMS","mmsReceipt"->dispatchMessages(action,p)
         "notifications","notificationDetail","notificationAction","notification","notificationClearAll"->dispatchNotifications(action,p)
         "files","photos","folderAccess","createFolder","offerInFolder","offer","put","finish","transferStatus","cancel","get","ackFile"->dispatchFiles(action,p)
         "clipboardGet","clipboardImageGet","clipboardImageRead","clipboardImageAck","clipboardImageBegin","clipboardImagePut","clipboardImageFinish","clipboardImageCancel","clipboardAck","clipboardSet"->dispatchClipboard(action,p)
@@ -373,11 +372,16 @@ class ProductAPI internal constructor(internal val context: Context, internal va
         }
         if (local.androidrelay.companion.messages.PhoneNumberIdentity.CAPABILITY in capabilities)
             status.put("phoneNumberIdentityCountryISO", local.androidrelay.companion.messages.PhoneNumberIdentity.country(context))
-        if ("contentSyncSettingsV1" in capabilities) status.put("contentSyncPolicy", ProductSettings(context).contentSyncPolicy.json())
+        val settings = ProductSettings(context)
+        if ("contentSyncSettingsV1" in capabilities) status.put("contentSyncPolicy", settings.contentSyncPolicy.json())
         status.put("callSubscriptionsAvailable", "callFieldsV2" in capabilities)
         ProductSubscriptions.addStatusRevision(context, status, capabilities.toList())
-        if (ProductSettings(context).allows("calls")) appendCallStatusV2(status, capabilities,
-            RelayObservations.begin(V2Domain.CONTACTS), localAdapterAddress)
+        val calls = settings.allows("calls")
+        if (calls) appendCallStatusV2(status, capabilities, localAdapterAddress)
+        if ("contactsRevisionV2" in capabilities && (calls || settings.allows("messages"))) {
+            status.put("contactsRevisionV2", JSONObject(V2ContactsRevision(observation = RelayObservations.begin(V2Domain.CONTACTS),
+                revision = ProductSignals.contactsRevision().toString()).toMap()))
+        }
         return status
     }
     internal fun augmentHelperStatusV2(status: JSONObject, pairingID: String, live: () -> Boolean): JSONObject {
@@ -425,4 +429,9 @@ class ProductAPI internal constructor(internal val context: Context, internal va
         }, capabilities)
     }
     internal fun ack(id:String,state:String)=JSONObject().put("id",id).put("offset",0).put("state",state)
+}
+
+internal fun doppReminderPayload(payload: String): JSONObject {
+    require(payload.toByteArray(Charsets.UTF_8).size <= 1_048_576) { "size" }
+    return JSONObject(payload)
 }

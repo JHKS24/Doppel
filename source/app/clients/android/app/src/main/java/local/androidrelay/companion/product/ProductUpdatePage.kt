@@ -12,9 +12,22 @@ import local.androidrelay.companion.relay.CompanionPackageInstaller
 import local.androidrelay.companion.relay.RelayConfigurationStore
 
 internal class CompanionUpdateCheckResult private constructor(val installed: Long, val pairingID: String?) {
-    var text = ""
-    var language = ""
+    private data class Answer(val text: String, val language: String, val state: String)
+    private var answer: Answer? = null
     var offered = 0L
+
+    fun beginRequest() { answer = null }
+
+    fun remember(words: String, state: String, version: Long? = null, versionCheck: Boolean = false) {
+        if (version != null) offered = version
+        answer = if (version == null || versionCheck && state in ProductUpdateStates.stopped || ProductUpdateStates.words(state, null) == null)
+            Answer(words, UiText.language, state) else null
+    }
+
+    fun visibleAnswer(state: String): String {
+        if (answer?.state != state) answer = null
+        return answer?.takeIf { it.language == UiText.language }?.text.orEmpty()
+    }
 
     companion object {
         private var saved: CompanionUpdateCheckResult? = null
@@ -33,6 +46,10 @@ internal object ProductUpdateStates {
         "pending_consent", "installing", "awaiting_reconnect")
     val moving = setOf("transferring", "verifying_transfer", "installing")
     val continues = setOf("prepared", "blocked_permission", "pending_consent", "revoked_before_install")
+    val stopped = setOf("failed", "no_space", "rejected")
+
+    fun displayed(state: String, attempted: Long, installed: Long) =
+        if (state in stopped && installed >= attempted) "idle" else state
 
     fun fetchFailure(metered: Boolean, allowed: Boolean) = if (metered && !allowed)
         UiText.text("이 연결에서 업데이트하려면 ‘모바일 데이터로 업데이트 허용’을 켜거나 데이터 제한이 없는 네트워크에 연결해 주세요.")
@@ -81,9 +98,9 @@ internal class ProductUpdatePage(private val activity: Activity, private val set
         orientation = VERTICAL
         addView(ui.panel(ui.valueRow(UiText.text("앱 버전"), ProductAppVersion.label(activity))))
         val side = ui.theme.dp(18)
+        addView(answer)
         addView(status)
         addView(progress, LayoutParams(-1, ui.theme.dp(4)).apply { setMargins(side, ui.theme.dp(14), side, 0) })
-        addView(answer)
         addView(ui.space(14))
         listOf(check, fetch, onward).forEach { addView(it, LayoutParams(-1, -2)) }
         addView(ui.space(30))
@@ -134,18 +151,18 @@ internal class ProductUpdatePage(private val activity: Activity, private val set
         super.onDetachedFromWindow()
     }
 
-    private fun draw() {
-        val state = settings.companionUpdateState(installed)
+    private fun draw(state: String = settings.companionUpdateState(installed)) {
         val part = settings.companionUpdateTransferStatus().takeIf { state == "transferring" }
-        status.say(ProductUpdateStates.words(state, part?.let {
+        val update = ProductUpdateStates.words(state, part?.let {
             UiText.format("업데이트 파일 받는 중 ({0} / {1})", ProductSize.text(it.durableOffset),
                 ProductSize.text(it.size))
-        }).orEmpty())
+        })
+        status.say(update.orEmpty())
         progress.visibility = if (part != null && part.size > 0) View.VISIBLE else View.GONE
         if (part != null && part.size > 0) progress.share = part.durableOffset.toFloat() / part.size
         val moving = state in ProductUpdateStates.moving
         val shown = result
-        answer.say(if (moving || shown.language != UiText.language) "" else shown.text)
+        answer.say(shown.visibleAnswer(state))
         val continues = state in ProductUpdateStates.continues
         val offered = shown.offered > 0
         onward.visibility = if (continues) View.VISIBLE else View.GONE
@@ -155,25 +172,30 @@ internal class ProductUpdatePage(private val activity: Activity, private val set
         try { controls.forEach { (row, read) -> row.toggle?.isChecked = read() } } finally { restoring = false }
     }
 
-    private fun CompanionUpdateCheckResult.answer(words: String, version: Long = offered) {
-        offered = version
-        text = words
-        language = UiText.language
-        draw()
+    private fun CompanionUpdateCheckResult.answer(words: String, version: Long? = null, versionCheck: Boolean = false) {
+        val state = settings.companionUpdateState(installed)
+        remember(words, state, version, versionCheck)
+        draw(state)
+    }
+
+    private fun startRequest(request: CompanionUpdateCheckResult) {
+        request.beginRequest()
+        answer.say("")
     }
 
     private fun ask(quiet: Boolean) {
         check.isEnabled = false
         check.text = UiText.text("확인하는 중")
         val request = result
+        startRequest(request)
         MacControlClient.companionUpdate(false, request.pairingID) { reply ->
             check.isEnabled = true
             check.text = UiText.text("업데이트 확인")
             val version = reply?.state?.companionUpdateVersion?.value
             when {
                 reply?.ok != true || version == null -> if (!quiet) request.answer(UiText.text("Mac 연결과 업데이트 설정을 확인해 주세요."))
-                version <= installed -> request.answer(UiText.text("최신 버전이에요."), 0)
-                else -> request.answer(UiText.text("새 버전이 있어요."), version)
+                version <= installed -> request.answer(UiText.text("최신 버전이에요."), 0, versionCheck = true)
+                else -> request.answer(UiText.text("새 버전이 있어요."), version, versionCheck = true)
             }
         }
     }
@@ -181,6 +203,7 @@ internal class ProductUpdatePage(private val activity: Activity, private val set
     private fun fetch() {
         val request = result
         if (request.offered <= installed || request.pairingID == null) { draw(); return }
+        startRequest(request)
         val version = request.offered
         val grant = runCatching { settings.allowCompanionUpdateOnce(request.pairingID, version) }.getOrElse {
             request.answer(UiText.text("설정을 저장하지 못했어요. 다시 시도해 주세요."))

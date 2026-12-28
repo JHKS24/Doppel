@@ -402,6 +402,7 @@ final class ConnectionController: ObservableObject {
         guard !answered, !Task.isCancelled else { return false }
         if localBridges[serial] != nil {
             retireUnresponsiveLocalBridge(serial)
+            requestConnectionCheck()
             return true
         }
         devices.removeAll { $0.serial == serial }
@@ -657,6 +658,24 @@ final class ConnectionController: ObservableObject {
         return ADBConnectionSnapshot(device: device, executableURL: executableURL)
     }
 
+    func clipboardADB(for deviceID: String) -> ADBConnectionSnapshot? {
+        guard deviceID == mainDeviceID, !devicesAreStale, let snapshot = adbSnapshot,
+            isMainLocalDevice(snapshot.device)
+        else { return nil }
+        let serial = snapshot.device.serial
+        switch snapshot.device.transport {
+        case .usb: return snapshot
+        case .network:
+            guard
+                isVerifiedTLSRoute(serial) || isKnownWirelessBridge(serial)
+                    || serial.hasSuffix("._adb-tls-connect._tcp")
+                    || (verifiedPairedEndpoints.contains(serial) && NetworkEndpoint.parse(serial)?.port != 5555)
+            else { return nil }
+            return snapshot
+        case .emulator, .unknown: return nil
+        }
+    }
+
     func isMainWiFiRoute(_ serial: String) -> Bool {
         if let local = localBridges[serial], local.deviceID == mainDeviceID {
             return devices.contains { $0.serial == serial && $0.isReady } && isOnAttachedWiFi(local.upstream)
@@ -788,7 +807,7 @@ final class ConnectionController: ObservableObject {
         do {
             serial = try await client.connectKnownWireless(endpoint: endpoint, deviceID: identity)
         } catch {
-            guard error.localizedDescription.contains("No route to host"),
+            guard error.localizedDescription.localizedCaseInsensitiveContains("No route to host"),
                 await connectThroughLocalBridge(
                     endpoint, client: client, generation: generation, knownWireless: true, manual: true)
             else { throw error }
@@ -1060,10 +1079,11 @@ final class ConnectionController: ObservableObject {
         await task.value
     }
 
-    private func unauthorizedMainDevice(in snapshot: [AndroidDevice]) -> String? {
+    private func unauthorizedMainDevice(in snapshot: [AndroidDevice], over transport: DeviceTransport? = nil) -> String?
+    {
         guard let id = mainDeviceID,
             snapshot.contains(where: {
-                $0.authorization == .unauthorized
+                $0.authorization == .unauthorized && (transport == nil || $0.transport == transport)
                     && ((mainSerials ?? []).contains($0.serial)
                         || verifiedUSBSerials.contains($0.serial) || verifiedBonjourRoutes[$0.serial] != nil
                         || adbRecovery.record(deviceID: id)?.routes.contains($0.serial) == true)
@@ -1214,8 +1234,29 @@ final class ConnectionController: ObservableObject {
         }
         if let tls = try await client.wirelessTLSService(serial: device.serial) {
             let discovery = await client.discoveredWirelessServices()
-            let actual = try await client.connectKnownWireless(
-                service: tls, deviceID: identity.deviceID, discovered: discovery)
+            let actual: String
+            do {
+                actual = try await client.connectKnownWireless(
+                    service: tls, deviceID: identity.deviceID, discovered: discovery)
+            } catch {
+                guard generation == mainGeneration,
+                    error.localizedDescription.localizedCaseInsensitiveContains("No route to host")
+                else { throw error }
+                for record in discovery
+                where record.name == tls && record.type == "_adb-tls-connect._tcp" && record.supportsConnection {
+                    guard
+                        await connectThroughLocalBridge(
+                            record.endpoint, client: client, generation: generation,
+                            tlsService: tls, discoveredService: record, manual: true),
+                        let bridged = localBridges.first(where: { $0.value.upstream == record.endpoint })?.key
+                    else { continue }
+                    selectedDeviceID =
+                        devices.first(where: { $0.serial == bridged && $0.isReady })?.id ?? selectedDeviceID
+                    activity.update(L10n.render("Wi-Fi 자동 연결 완료, \(record.endpoint.description)"))
+                    return
+                }
+                throw error
+            }
             guard generation == mainGeneration else { throw ProductError.changedDevice }
             try await onVerifiedWirelessRoute?(identity.deviceID, tls)
             guard generation == mainGeneration else { throw ProductError.changedDevice }
@@ -1348,7 +1389,7 @@ final class ConnectionController: ObservableObject {
             return true
         } catch {
             guard reconnectStillAllowed(generation), attempt == wirelessGeneration else { return true }
-            if error.localizedDescription.contains("No route to host"),
+            if error.localizedDescription.localizedCaseInsensitiveContains("No route to host"),
                 await connectThroughLocalBridge(endpoint, client: client, generation: generation, knownWireless: true)
             {
                 return true
@@ -1433,7 +1474,7 @@ final class ConnectionController: ObservableObject {
         if let discovery {
             verifiedBonjourEndpoints = verifiedBonjourEndpoints.filter { service, endpoint in
                 let matches = discovery.filter { $0.name == service && $0.type == "_adb-tls-connect._tcp" }
-                return matches.count == 1 && matches[0].endpoint == endpoint
+                return matches.contains { $0.endpoint == endpoint }
             }
             let fresh = matched.filter(\.supportsConnection).map(\.name)
             tlsRoutes = Array(Set(fresh)).sorted()
@@ -1449,8 +1490,7 @@ final class ConnectionController: ObservableObject {
                     return false
                 }
                 guard let announcedEndpoints else { return true }
-                guard announcedEndpoints.count == 1 else { return false }
-                return (verifiedNetworkEndpoint($0.serial)) == announcedEndpoints[0]
+                return verifiedNetworkEndpoint($0.serial).map(announcedEndpoints.contains) == true
             }) {
                 return
             }
@@ -1501,14 +1541,15 @@ final class ConnectionController: ObservableObject {
                 return
             } catch {
                 guard reconnectStillAllowed(generation), attempt == wirelessGeneration else { return }
-                if error.localizedDescription.contains("No route to host"), let record,
-                    matched.contains(record),
-                    LocalADBRoute.isPrivateAddress(record.endpoint.host), isOnAttachedLAN(record.endpoint),
-                    await connectThroughLocalBridge(
-                        record.endpoint, client: client, generation: generation, tlsService: service,
-                        discoveredService: record)
-                {
-                    return
+                if error.localizedDescription.localizedCaseInsensitiveContains("No route to host") {
+                    for candidate in matches where matched.contains(candidate) && isOnAttachedLAN(candidate.endpoint) {
+                        if await connectThroughLocalBridge(
+                            candidate.endpoint, client: client, generation: generation, tlsService: service,
+                            discoveredService: candidate)
+                        {
+                            return
+                        }
+                    }
                 }
                 guard reconnectStillAllowed(generation) else { return }
                 guard attempt == wirelessGeneration else { return }
@@ -1604,7 +1645,7 @@ final class ConnectionController: ObservableObject {
                 return
             } catch {
                 guard reconnectStillAllowed(generation), legacyListenerAllowed else { return }
-                if error.localizedDescription.contains("No route to host"),
+                if error.localizedDescription.localizedCaseInsensitiveContains("No route to host"),
                     await connectThroughLocalBridge(endpoint, client: client, generation: generation)
                 {
                     return
@@ -1624,10 +1665,12 @@ final class ConnectionController: ObservableObject {
         endpointRetryTask?.cancel()
         endpointRetryTask = nil
         guard !usesForeignADB, monitoring, !stopped, !phoneHeld, connectionPermitted,
-            unauthorizedMainDevice(in: devices) == nil,
+            unauthorizedMainDevice(in: devices, over: .network) == nil,
             autoReconnectEnabled || automaticRouting,
             !hasUsableUSBRoute(),
-            !devices.contains(where: { $0.transport == .usb && isMainLocalDevice($0) })
+            !devices.contains(where: {
+                $0.transport == .usb && $0.authorization != .unauthorized && isMainLocalDevice($0)
+            })
         else { return }
         if hasVerifiedWirelessRoute(matching: advertisedEndpoint) { return }
         let routes =
@@ -1680,7 +1723,7 @@ final class ConnectionController: ObservableObject {
             reconnectStillAllowed(generation, manual: manual) && (tlsService != nil || known || legacyListenerAllowed)
         }
         guard allowed(), let identity = mainDeviceID,
-            isOnAttachedLAN(upstream), LocalADBRoute.isPrivateAddress(upstream.host)
+            isOnAttachedLAN(upstream)
         else { return false }
         let attempt = wirelessGeneration
         let bridge = localBridgeFactory(upstream) { [weak self] id in await self?.localBridgeStopped(id) }
@@ -1786,8 +1829,7 @@ final class ConnectionController: ObservableObject {
                     else { return false }
                     ProductDiagnostics.shared.recordFailure(error, connectionStage: .usbRecovery)
                     switch ConnectionFailure.classify(error) {
-                    case .unsupported: usbProbes[candidate.serial] = (verificationNow() + 30, 0)
-                    case .authentication: rejectedUSB.insert(candidate.serial)
+                    case .unsupported, .authentication: usbProbes[candidate.serial] = (verificationNow() + 30, 0)
                     default: break
                     }
                     continue

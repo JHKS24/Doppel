@@ -83,6 +83,7 @@ public struct MacControlRequest: Codable, Equatable, Sendable {
     public let permission: PermissionRequestInput?
     public let expiresAtEpochMilliseconds: Int64
     fileprivate var phoneHold = false
+    fileprivate var requestID: String?
 
     public init(
         action: MacControlAction,
@@ -297,10 +298,12 @@ public struct MacControlRequest: Codable, Equatable, Sendable {
 public struct MacControlAudioState: Codable, Equatable, Sendable {
     public let volume: Double
     public let muted: Bool?
+    public let selectedOutputID: String?
 
-    public init(volume: Double, muted: Bool?) {
+    public init(volume: Double, muted: Bool?, selectedOutputID: String? = nil) {
         self.volume = volume
         self.muted = muted
+        self.selectedOutputID = selectedOutputID
     }
 }
 
@@ -441,7 +444,7 @@ public struct MacControlState: Codable, Equatable, Sendable {
             try mediaPlayers.forEach { try $0.validate() }
         }
         if let audioOutputs {
-            guard audioOutputs.count <= 16, Set(audioOutputs.map(\.id)).count == audioOutputs.count,
+            guard Set(audioOutputs.map(\.id)).count == audioOutputs.count,
                 audioOutputs.allSatisfy({
                     macControlHex($0.id, length: 32) && !$0.name.isEmpty && $0.name.utf8.count <= 96
                 })
@@ -505,12 +508,13 @@ public struct RelayMacControlRequestPayload: Codable, Equatable, Sendable {
         self.phoneHold = phoneHold
     }
 
-    public func normalized(nowEpochMilliseconds now: Int64, sentAtEpochMilliseconds sentAt: Int64) throws
-        -> MacControlRequest
-    {
+    public func normalized(
+        nowEpochMilliseconds now: Int64, sentAtEpochMilliseconds sentAt: Int64, requestID: String? = nil
+    ) throws -> MacControlRequest {
         var result = try request.normalized(
             nowEpochMilliseconds: now, sentAtEpochMilliseconds: macClockDeadline == true ? nil : sentAt)
         result.phoneHold = phoneHold == true
+        result.requestID = requestID
         return result
     }
 }
@@ -579,6 +583,7 @@ public protocol MacControlHardware: Sendable {
     func brightness() async throws -> Double
     func setBrightness(_ value: Double) async throws -> Double
     func audioState() async throws -> MacControlAudioState
+    func selectedOutput() async -> String?
     func setVolume(_ value: Double?, muted: Bool?) async throws -> MacControlAudioState
     func remoteCapabilities() async -> MacControlState
     func remoteCapabilities(pairedPrincipal: String) async -> MacControlState
@@ -627,6 +632,7 @@ extension MacControlHardware {
         try await stopFindMac(session: session, token: token)
     }
     public func remoteCapabilities() async -> MacControlState { MacControlState() }
+    public func selectedOutput() async -> String? { nil }
     public func audioOutputs() async throws -> MacControlState { throw MacControlHardwareError.unsupported }
     public func setAudioOutput(id: String, revision: String) async throws -> MacControlState {
         throw MacControlHardwareError.unsupported
@@ -652,6 +658,7 @@ extension MacControlHardware {
 }
 
 public protocol MacControlRequestHandling: Sendable {
+    func lockReply(requestID: String, pairedPrincipal: String) async -> MacControlReply?
     func findChanges(principal: String) async -> AsyncStream<MacControlState>
     func handle(
         _ request: MacControlRequest, nowEpochMilliseconds: Int64, pairedPrincipal: String, deviceID: String?,
@@ -673,6 +680,7 @@ public protocol MacControlRequestHandling: Sendable {
         -> MacControlReply
 }
 extension MacControlRequestHandling {
+    public func lockReply(requestID: String, pairedPrincipal: String) async -> MacControlReply? { nil }
     public func findChanges(principal: String) async -> AsyncStream<MacControlState> { AsyncStream { $0.finish() } }
     public func handle(
         _ request: MacControlRequest, nowEpochMilliseconds: Int64, pairedPrincipal: String, deviceID: String?,
@@ -755,9 +763,34 @@ public actor MacControlRequestHandler: MacControlRequestHandling {
         guard !pairedPrincipal.isEmpty, pairedPrincipal.utf8.count <= 256, deviceID == nil || !deviceID!.isEmpty,
             !route.isEmpty, sessionLive(), authorized()
         else { return .failure(.permissionDenied) }
+        if request.action == .lock, let id = request.requestID {
+            return await lockOnce(id, pairedPrincipal: pairedPrincipal) {
+                await self.execute(
+                    request, nowEpochMilliseconds: nowEpochMilliseconds, pairedPrincipal: pairedPrincipal, route: route,
+                    deviceID: deviceID, capabilities: capabilities, sessionLive: sessionLive, authorized: authorized)
+            }
+        }
         return await execute(
             request, nowEpochMilliseconds: nowEpochMilliseconds, pairedPrincipal: pairedPrincipal, route: route,
             deviceID: deviceID, capabilities: capabilities, sessionLive: sessionLive, authorized: authorized)
+    }
+    private var locks: [String: (id: String, reply: Task<MacControlReply, Never>)] = [:]
+    public func lockReply(requestID: String, pairedPrincipal: String) async -> MacControlReply? {
+        guard let last = locks[pairedPrincipal], last.id == requestID else { return nil }
+        let reply = await last.reply.value
+        return reply.ok ? reply : nil
+    }
+    private func lockOnce(
+        _ id: String, pairedPrincipal: String, _ lock: @escaping @Sendable () async -> MacControlReply
+    ) async -> MacControlReply {
+        while let last = locks[pairedPrincipal], last.id == id {
+            let reply = await last.reply.value
+            guard !reply.ok else { return reply }
+            if locks[pairedPrincipal]?.reply == last.reply { locks[pairedPrincipal] = nil }
+        }
+        let reply = Task { await lock() }
+        locks[pairedPrincipal] = (id, reply)
+        return await reply.value
     }
     public func handle(
         _ request: MacControlRequest, nowEpochMilliseconds: Int64, pairedPrincipal: String, deviceID: String?,
@@ -1030,7 +1063,8 @@ public actor MacControlRequestHandler: MacControlRequestHandling {
                 }
                 return MacControlReply(
                     ok: true,
-                    state: MacControlState(volume: bounded, muted: actual.muted))
+                    state: MacControlState(
+                        volume: bounded, muted: actual.muted, selectedOutputID: actual.selectedOutputID))
             }
         } catch let error as MacControlHardwareError {
             return .failure(error.code)
@@ -1063,7 +1097,8 @@ public actor MacControlRequestHandler: MacControlRequestHandling {
         do {
             let value = try await hardware.audioState()
             if let bounded = MacControlContract.clampedUnit(value.volume) {
-                audio = MacControlAudioState(volume: bounded, muted: value.muted)
+                audio = MacControlAudioState(
+                    volume: bounded, muted: value.muted, selectedOutputID: value.selectedOutputID)
             } else {
                 volumeError = .executionFailed
             }
@@ -1073,6 +1108,7 @@ public actor MacControlRequestHandler: MacControlRequestHandling {
             volumeError = .executionFailed
         }
 
+        let selectedOutput = if let audio { audio.selectedOutputID } else { await hardware.selectedOutput() }
         let capabilities =
             if let pairedPrincipal { await hardware.remoteCapabilities(pairedPrincipal: pairedPrincipal) } else {
                 await hardware.remoteCapabilities()
@@ -1086,6 +1122,7 @@ public actor MacControlRequestHandler: MacControlRequestHandling {
                 volume: audio?.volume,
                 muted: audio?.muted,
                 volumeError: volumeError, audioOutputSupported: capabilities.audioOutputSupported,
+                selectedOutputID: selectedOutput,
                 findMacSupported: capabilities.findMacSupported, findMacEnabled: capabilities.findMacEnabled,
                 findMacActive: capabilities.findMacActive, findMacToken: capabilities.findMacToken,
                 findReport: capabilities.findReport,

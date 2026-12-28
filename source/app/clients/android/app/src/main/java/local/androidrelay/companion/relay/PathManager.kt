@@ -37,10 +37,12 @@ internal class PathManager(private val now: () -> Long = SystemClock::elapsedRea
         var received = 0L
         var lastPing: Long? = null
         var unansweredSince: Long? = null
-        var restEndedAt: Long? = null
+        var overdue = false
+        val wakeDeadline get() = if (overdue) unansweredSince?.plus(WAKE_REPLY_MS) else null
         var missedReply = false
         var promotionPending = false
-        fun answered() { unansweredSince = null; restEndedAt = null; missedReply = false }
+        fun answered() { unansweredSince = null; overdue = false; missedReply = false }
+        fun nextProbe() = wakeDeadline?.takeUnless { missedReply }?.let { minOf(nextPing, it - WAKE_REPLY_MS / 2) } ?: nextPing
     }
     private val carriers = linkedMapOf<String, Carrier>()
     private val failedAt = mutableMapOf<Kind, Long>()
@@ -60,7 +62,7 @@ internal class PathManager(private val now: () -> Long = SystemClock::elapsedRea
     private fun V2ProductRequest.isMaintenance(): Boolean = when (action) {
         "status", "watch" -> parameters["refreshStatus"] != "true"
         "callState" -> "audioEvidenceRequestID" !in parameters
-        "relayPing", "relaySync" -> true
+        "relayPing", "relaySync", "smsReceipt", "mmsReceipt" -> true
         else -> parameters["automaticContentRead"] == "true"
     }
     private fun noteWork(kind: V2RecordKind, time: Long) {
@@ -72,15 +74,21 @@ internal class PathManager(private val now: () -> Long = SystemClock::elapsedRea
     private fun refreshActivity(time: Long): Boolean {
         val active = activity() || time < workUntil
         if (active == wasActive) return false
+        carriers[current]?.let { noteExpiredRelay(it, time) }
         wasActive = active
         if (active) activatedAt = time
         carriers[current]?.let { carrier ->
-            carrier.nextPing = if (active) minOf(carrier.nextPing, time)
+            carrier.nextPing = if (active || carrier.overdue && carrier.unansweredSince == null) minOf(carrier.nextPing, time)
                 else carrier.lastPing?.let { it + interval(carrier) } ?: time
         }
         return true
     }
     private var standbysRest = false
+    private var restEndedAt = 0L
+    private fun noteExpiredRelay(carrier: Carrier, time: Long) {
+        if (carrier.kind == Kind.RELAY_WSS && carrier.session === session && carrier.unansweredSince == null &&
+            time >= receivedDeadline(carrier)) carrier.overdue = true
+    }
     private fun rests(carrier: Carrier) = standbysRest && !carrier.kind.direct && carrier.id != current &&
         carrier.session === session && carrier.unansweredSince == null
     private fun interval(carrier: Carrier) = if (wasActive && carrier.id == current)
@@ -88,22 +96,22 @@ internal class PathManager(private val now: () -> Long = SystemClock::elapsedRea
         else if (carrier.heartbeatMs != null) 5_000 else carrier.kind.interval(false)
     private fun receivedDeadline(carrier: Carrier): Long {
         if (rests(carrier)) return Long.MAX_VALUE
+        carrier.wakeDeadline?.let { return it }
         val active = wasActive && carrier.id == current
         val interval = interval(carrier)
         val evidence = if (active) maxOf(carrier.received, selectedAt, activatedAt)
-            else maxOf(carrier.received, carrier.restEndedAt?.minus(interval) ?: 0)
-        return evidence + (if (active || carrier.heartbeatMs == null) 3 else 2) * interval
+            else carrier.received
+        val beats = if (active || carrier.heartbeatMs == null) 3 else 2
+        return maxOf(evidence + beats * interval, (carrier.unansweredSince ?: maxOf(carrier.received, restEndedAt)) + (beats - 1) * interval)
     }
     private fun updateStandbyRest(time: Long) {
         val rest = carriers[current]?.let { it.kind.direct && !it.missedReply } == true
         if (rest == standbysRest) return
         standbysRest = rest
+        if (!rest) restEndedAt = time
         carriers.values.filter { !it.kind.direct && it.session === session }.forEach {
             if (rest) it.nextPing = (it.lastPing ?: time) + interval(it)
-            else {
-                it.nextPing = time
-                if (it.unansweredSince == null) { it.unansweredSince = time; it.restEndedAt = time }
-            }
+            else it.nextPing = time
         }
     }
     private var sequence = 0L
@@ -157,7 +165,7 @@ internal class PathManager(private val now: () -> Long = SystemClock::elapsedRea
             }
             if (carrierTraffic) {
                 carrier.received = time
-                if (carrier.unansweredSince != null) {
+                if (carrier.unansweredSince != null || carrier.overdue) {
                     carrier.answered()
                     if (rests(carrier)) carrier.nextPing = (carrier.lastPing ?: time) + RESTING_STANDBY_MS
                 }
@@ -291,11 +299,13 @@ internal class PathManager(private val now: () -> Long = SystemClock::elapsedRea
             val active = session
             if (active?.ready == true) {
                 carriers.values.toList().forEach { carrier ->
-                    if (carrier.session === active && time >= receivedDeadline(carrier)) {
+                    if (carrier.session === active && carrier.unansweredSince != null && time >= receivedDeadline(carrier)) {
                         carriers.remove(carrier.id); failedAt[carrier.kind] = time; down.add(carrier)
-                    } else if (time >= carrier.nextPing) {
-                        if (rests(carrier)) carrier.restEndedAt = time
-                        if (carrier.unansweredSince == null) carrier.unansweredSince = time else carrier.missedReply = true
+                    } else if (time >= carrier.nextProbe()) {
+                        if (carrier.unansweredSince == null) {
+                            noteExpiredRelay(carrier, time)
+                            carrier.unansweredSince = time
+                        } else carrier.missedReply = true
                         carrier.lastPing = time
                         carrier.nextPing = time + interval(carrier)
                         probes.add(carrier to Packet(active, V2JSON.encode(V2Ping(sequence = (++sequence).toString())), V2RecordKind.PING))
@@ -348,8 +358,8 @@ internal class PathManager(private val now: () -> Long = SystemClock::elapsedRea
         if (session?.ready != true) return
         val time = now()
         refreshActivity(time)
-        val deadlines = carriers.values.map { it.nextPing }.toMutableList()
-        carriers.values.filter { it.session === session }.forEach { deadlines.add(receivedDeadline(it)) }
+        val deadlines = carriers.values.map { it.nextProbe() }.toMutableList()
+        carriers.values.filter { it.session === session && it.unansweredSince != null }.forEach { deadlines.add(receivedDeadline(it)) }
         carriers.values.filter { it.session === session && it.id != current && !promotionAllowed(it, time) }
             .forEach { deadlines.add(it.since + if (it.kind == Kind.USB) 1_000 else 2_000) }
         absentSince?.let { deadlines.add(it + 20_000) }
@@ -388,6 +398,7 @@ internal class PathManager(private val now: () -> Long = SystemClock::elapsedRea
     }
     companion object {
         private const val RESTING_STANDBY_MS = 60_000L
+        private const val WAKE_REPLY_MS = 5_000L
         private const val STANDBY_REPLY_MS = 500L
         private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "relay-paths").apply { isDaemon = true } }
     }

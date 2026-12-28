@@ -6,9 +6,10 @@ extension RelayMetrics.Size {
     static let messageListIdeal: CGFloat = 300
     static let messageListMaximum: CGFloat = 360
     static let messageConversationMinimum: CGFloat = 216
+    static let conversationName: CGFloat = 144
     static let messageSheetMinimum: CGFloat = 400
     static let messageSheetIdeal: CGFloat = 500
-    static let messageSheetHeight: CGFloat = 300
+    static let messageSheetHeight: CGFloat = 420
     static let messageThumbnail: CGFloat = 240
     static let messagePreviewWidth: CGFloat = 760
     static let messagePreviewHeight: CGFloat = 560
@@ -21,11 +22,11 @@ extension RelayMetrics.Size {
 enum MessagePolicy {
     static let bubbleWidthFraction: CGFloat = 0.78
     static let composerMaximumLines: CGFloat = 6
-    static let recipientSuggestionLimit = 6
     static let composeReceiptLimit = 3
     static let codeFeedbackSeconds: Double = 2
     static let attachmentMaximumBytes = 5 * 1_024 * 1_024
     static let attachmentChunkBytes = 32 * 1_024
+    static let smallestPhotoBytes = 64 * 1_024
     static let thumbnailPixels = 480
     static let thumbnailCacheBytes = 16 * 1_024 * 1_024
     static let thumbnailCacheCount = 48

@@ -107,7 +107,7 @@ private struct InCallHUD: View {
                     }
                 }
                 if model.canHide {
-                    Button(action: hide) { Image(systemName: "eye.slash") }
+                    Button(action: hide) { Image(systemName: "minus") }
                         .buttonStyle(.borderless).foregroundStyle(.secondary)
                         .help(L10n.render("이 전화 숨기기")).accessibilityLabel(L10n.render("이 전화 숨기기"))
                 }

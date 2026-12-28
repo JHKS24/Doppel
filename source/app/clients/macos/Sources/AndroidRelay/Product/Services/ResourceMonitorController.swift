@@ -73,6 +73,7 @@ struct ResourceIODelta: Sendable {
 }
 struct ResourceCPUDelta: Sendable {
     private var previous: (identity: String, cpu: UInt64, wall: TimeInterval)?
+    var identity: String? { previous?.identity }
     mutating func read(identity: String, cpuNanoseconds: UInt64, wall: TimeInterval, maximumGap: Double = 90) -> Double?
     {
         guard wall.isFinite, wall >= 0 else {
@@ -165,10 +166,46 @@ actor SystemResourceSampler {
         if !energyValid { result["cpuPower"] = "cpu_energy_unavailable" }
         return result
     }
+    private nonisolated func usage(_ pid: Int32, parent: Int32?) throws -> rusage_info_v6 {
+        var usage = rusage_info_v6()
+        func read(_ version: Int32) -> Bool {
+            withUnsafeMutablePointer(to: &usage) {
+                proc_pid_rusage(pid, version, UnsafeMutableRawPointer($0).assumingMemoryBound(to: rusage_info_t?.self))
+                    == 0
+            }
+        }
+        if !read(RUSAGE_INFO_V6) {
+            guard read(RUSAGE_INFO_V4) else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            usage.ri_energy_nj = 0
+        }
+        if let parent {
+            var info = proc_bsdinfo()
+            var path = [CChar](repeating: 0, count: 4096)
+            let infoBytes = withUnsafeMutablePointer(to: &info) {
+                proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, $0, Int32(MemoryLayout<proc_bsdinfo>.size))
+            }
+            guard infoBytes == MemoryLayout<proc_bsdinfo>.size else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            if info.pbi_status == UInt32(SZOMB) { throw POSIXError(.ESRCH) }
+            let n = path.withUnsafeMutableBytes { proc_pidpath(pid, $0.baseAddress, UInt32($0.count)) }
+            guard n > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            guard info.pbi_ppid == UInt32(parent),
+                ResourceHelperPolicy.permits(path: String(cString: path), bundle: bundlePath)
+            else { throw POSIXError(.EPERM) }
+        }
+        return usage
+    }
     func sample(maximumGap: Double = 90) -> ResourceMonitorSnapshot {
-        let parents = helpers()
+        sample(parents: helpers(), now: ResourceCPUClock.seconds, maximumGap: maximumGap) {
+            try self.usage($0, parent: $1)
+        }
+    }
+    func sample(
+        parents: [Int32: Int32], now: Double, maximumGap: Double = 90,
+        read: @Sendable (Int32, Int32?) throws -> rusage_info_v6
+    ) -> ResourceMonitorSnapshot {
         let pids = [getpid()] + parents.keys.sorted()
-        let now = ResourceCPUClock.seconds
         cpuDeltas = cpuDeltas.filter { pids.contains($0.key) }
         energyDeltas = energyDeltas.filter { pids.contains($0.key) }
         readDeltas = readDeltas.filter { pids.contains($0.key) }
@@ -184,7 +221,8 @@ actor SystemResourceSampler {
         var writeValid = true
         var readRateValid = true
         var writeRateValid = true
-        var identities: [String] = []
+        var mainIdentity = ""
+        var hasHelpers = false
         var mainCPU: Double?
         var helpersCPU = 0.0
         var helpersCPUValid = true
@@ -197,32 +235,13 @@ actor SystemResourceSampler {
         var helperUnverified = false
         var firstMeasurement = false
         for pid in pids {
-            var usage = rusage_info_v6()
-            var hasEnergy = true
-            var ok = withUnsafeMutablePointer(to: &usage) {
-                proc_pid_rusage(
-                    pid, RUSAGE_INFO_V6, UnsafeMutableRawPointer($0).assumingMemoryBound(to: rusage_info_t?.self)) == 0
-            }
-            if !ok {
-                hasEnergy = false
-                ok = withUnsafeMutablePointer(to: &usage) {
-                    proc_pid_rusage(
-                        pid, RUSAGE_INFO_V4, UnsafeMutableRawPointer($0).assumingMemoryBound(to: rusage_info_t?.self))
-                        == 0
-                }
-            }
-            if let parent = parents[pid], ok {
-                var info = proc_bsdinfo()
-                var path = [CChar](repeating: 0, count: 4096)
-                let infoBytes = withUnsafeMutablePointer(to: &info) {
-                    proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, $0, Int32(MemoryLayout<proc_bsdinfo>.size))
-                }
-                let n = path.withUnsafeMutableBytes { proc_pidpath(pid, $0.baseAddress, UInt32($0.count)) }
-                ok =
-                    infoBytes == MemoryLayout<proc_bsdinfo>.size && info.pbi_ppid == UInt32(parent) && n > 0
-                    && ResourceHelperPolicy.permits(path: String(cString: path), bundle: bundlePath)
-            }
-            guard ok else {
+            let usage: rusage_info_v6
+            do { usage = try read(pid, parents[pid]) } catch {
+                cpuDeltas[pid] = nil
+                energyDeltas[pid] = nil
+                readDeltas[pid] = nil
+                writeDeltas[pid] = nil
+                if pid != getpid(), (error as? POSIXError)?.code == .ESRCH { continue }
                 if pid != getpid() { helperUnverified = true }
                 cpuValid = false
                 memoryValid = false
@@ -233,14 +252,12 @@ actor SystemResourceSampler {
                 writeValid = false
                 readRateValid = false
                 writeRateValid = false
-                cpuDeltas[pid] = nil
-                energyDeltas[pid] = nil
-                readDeltas[pid] = nil
-                writeDeltas[pid] = nil
                 continue
             }
             let identity = "\(pid):\(usage.ri_proc_start_abstime)"
-            identities.append(identity)
+            if pid == getpid() { mainIdentity = identity } else { hasHelpers = true }
+            let firstCPU = cpuDeltas[pid]?.identity != identity
+            let newHelper = pid != getpid() && firstCPU
             let (reads, readOverflow) = readBytes.addingReportingOverflow(usage.ri_diskio_bytesread)
             let (writes, writeOverflow) = writeBytes.addingReportingOverflow(usage.ri_diskio_byteswritten)
             readBytes = reads
@@ -253,38 +270,35 @@ actor SystemResourceSampler {
                 identity: identity, bytes: usage.ri_diskio_bytesread, wall: now, maximumGap: maximumGap)
             {
                 readRate += rate
-            } else {
+            } else if !newHelper {
                 readRateValid = false
             }
             if let rate = w.read(
                 identity: identity, bytes: usage.ri_diskio_byteswritten, wall: now, maximumGap: maximumGap)
             {
                 writeRate += rate
-            } else {
+            } else if !newHelper {
                 writeRateValid = false
             }
             readDeltas[pid] = r
             writeDeltas[pid] = w
             let (total, overflow) = usage.ri_user_time.addingReportingOverflow(usage.ri_system_time)
             var c = cpuDeltas[pid] ?? ResourceCPUDelta()
-            let firstCPU = cpuDeltas[pid] == nil
             if !overflow, let used = ResourceCPUClock.nanoseconds(total),
                 let v = c.read(identity: identity, cpuNanoseconds: used, wall: now, maximumGap: maximumGap)
             {
                 cpu += v
                 if pid == getpid() { mainCPU = v } else { helpersCPU += v }
             } else {
-                cpuValid = false
+                if !newHelper { cpuValid = false }
                 if pid != getpid() { helpersCPUValid = false }
                 if firstCPU { firstMeasurement = true }
             }
             cpuDeltas[pid] = c
             var e = energyDeltas[pid] ?? ResourceEnergyDelta()
-            if hasEnergy,
-                let v = e.read(identity: identity, nanojoules: usage.ri_energy_nj, wall: now, maximumGap: maximumGap)
-            {
+            if let v = e.read(identity: identity, nanojoules: usage.ri_energy_nj, wall: now, maximumGap: maximumGap) {
                 energy += v
-            } else {
+            } else if !newHelper || usage.ri_energy_nj == 0 {
                 energyValid = false
             }
             energyDeltas[pid] = e
@@ -313,10 +327,10 @@ actor SystemResourceSampler {
         return .init(
             cpuPercent: cpuValid ? cpu : nil, memoryBytes: memoryValid ? memory : nil, gpuPercent: nil,
             sampledAt: Date(), cpuPowerWatts: energyValid ? energy : nil,
-            scope: pids.count > 1 ? "relay-main+verified-bundled-helpers" : "relay-main-process",
-            unsupportedReasons: reasons, seriesIdentity: identities.sorted().joined(separator: ","),
-            mainCPUPercent: mainCPU, helperCPUPercent: pids.count > 1 && helpersCPUValid ? helpersCPU : nil,
-            mainMemoryBytes: mainMemory, helperMemoryBytes: pids.count > 1 && helpersMemoryValid ? helpersMemory : nil,
+            scope: hasHelpers ? "relay-main+verified-bundled-helpers" : "relay-main-process",
+            unsupportedReasons: reasons, seriesIdentity: mainIdentity,
+            mainCPUPercent: mainCPU, helperCPUPercent: hasHelpers && helpersCPUValid ? helpersCPU : nil,
+            mainMemoryBytes: mainMemory, helperMemoryBytes: hasHelpers && helpersMemoryValid ? helpersMemory : nil,
             diskReadBytes: readValid ? readBytes : nil, diskWriteBytes: writeValid ? writeBytes : nil,
             diskReadBytesPerSecond: readValid && readRateValid ? readRate : nil,
             diskWriteBytesPerSecond: writeValid && writeRateValid ? writeRate : nil)

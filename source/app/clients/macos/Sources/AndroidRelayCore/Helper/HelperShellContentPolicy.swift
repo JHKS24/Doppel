@@ -26,6 +26,14 @@ public enum HelperShellContentPolicy {
         #"(?i)^(?:(?:adb|bluetoothctl) pair\b|blueutil .*--pair\b|diskutil (?:erase|partition))"#,
         #"(?i)^(?:(?:printenv|env|set) .*(?:token|secret|password|key))"#,
     ]
+    private static let secretArguments = [
+        #"(?i)(?:^|/)(?:\.ssh|keychains?|keystore|adbkey|id_(?:rsa|dsa|ed25519|ecdsa)|local-authority\.json|helper/(?:settings|ledger|conversations|correspondence)|data/misc/keystore)(?:/|$)|\.(?:key|pem|p12|pfx|jks|keystore|keychain(?:-db)?)$"#
+    ]
+    private static let companion = [#"(?i)(?:^|[/=:])local\.androidrelay\.companion(?:\.[a-z0-9_]+)*(?:/|$)"#]
+    private static let companionName = [#"(?i)^local\.androidrelay\.companion(?:\.[a-z0-9_]+)*$"#]
+    private static let companionReads = [
+        #"(?i)^(?:dumpsys|pidof|(?:pm|cmd package) (?:path|list|dump)|(?:cmd )?appops get) "#
+    ]
 
     public static func preflight(_ command: String, phone: Bool = true) -> HelperShellPreflight {
         var owner = false
@@ -54,15 +62,12 @@ public enum HelperShellContentPolicy {
             }) {
                 return "protectedContent"
             }
+            let readsCompanion = matches(([name] + args).joined(separator: " "), companionReads)
             if ["security", "keychain", "keystore"].contains(name)
                 || (remote && (["input", "sendevent"].contains(name) || (name == "cmd" && args.first == "input")))
                 || args.contains(where: {
-                    matches(
-                        $0,
-                        [
-                            #"(?i)(?:^|/)(?:\.ssh|keychains?|keystore|adbkey|id_(?:rsa|dsa|ed25519|ecdsa)|local-authority\.json|helper/(?:settings|ledger|conversations|correspondence)|data/misc/keystore)(?:/|$)|\.(?:key|pem|p12|pfx|jks|keystore|keychain(?:-db)?)$"#,
-                            #"(?i)(?:^|[/=:])local\.androidrelay\.companion(?:\.[a-z0-9_]+)*(?:/|$)"#,
-                        ])
+                    matches($0, secretArguments)
+                        || (matches($0, companion) && !(readsCompanion && matches($0, companionName)))
                 })
             {
                 return "protectedBoundary"
@@ -153,7 +158,7 @@ public enum HelperShellContentPolicy {
         }
         let joined = text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.map(String.init)
             .joined()
-        if isEncodedBulk(joined) {
+        if isEncodedBulk(joined), !readsAsNames(text, joined: joined) {
             return .init(data: Data("[bulkDataWithheld bytes=\(bytes.count)]".utf8), protected: false, bulk: true)
         }
         var protected = false
@@ -200,6 +205,36 @@ public enum HelperShellContentPolicy {
             && compact.unicodeScalars.allSatisfy {
                 CharacterSet.alphanumerics.contains($0) || "+/=_-".unicodeScalars.contains($0)
             }
+    }
+    private static let encodedRun = try! NSRegularExpression(pattern: #"[A-Za-z0-9+/_=-]{32}"#)
+    private static func readsAsNames(_ text: String, joined: String) -> Bool {
+        let words = text.split(whereSeparator: \.isWhitespace)
+        let parts = words.flatMap { $0.split { "+/=_-".contains($0) } }
+        guard words.count > 1, parts.allSatisfy({ $0.count <= 40 }), !parts.allSatisfy({ $0.allSatisfy(\.isHexDigit) })
+        else { return false }
+        guard joined.contains(where: { $0.isASCII && $0.isUppercase }) else { return true }
+        if joined.utf8.count >= 512,
+            encodedRun.firstMatch(in: joined, range: NSRange(joined.startIndex..., in: joined)) == nil
+        {
+            return true
+        }
+        var letters = 0
+        var runs = 0
+        for part in parts {
+            var previous: Int?
+            var length = 0
+            for scalar in part.unicodeScalars where scalar.isASCII {
+                let kind = scalar.properties.isUppercase ? 0 : scalar.properties.isLowercase ? 1 : 2
+                if kind != previous && !(previous == 0 && kind == 1 && length == 1) {
+                    runs += 1
+                    length = 0
+                }
+                previous = kind
+                length += 1
+                letters += 1
+            }
+        }
+        return letters * 2 >= runs * 7
     }
     private static func isProtectedLine(_ line: String) -> Bool {
         looksLikeProtectedStructuredDocument(line)

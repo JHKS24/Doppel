@@ -61,12 +61,33 @@ struct HelperDiagnosticSnapshot: Sendable {
                 "truncated": .bool((ring["overwritten"].int ?? 0) > 0),
             ]), aggregate: raw["aggregate"])
     }
+    func readEvents(_ arguments: HelperJSON) throws -> ToolResult {
+        guard let from = arguments["from_minutes"].int, let to = arguments["to_minutes"].int, 0 <= to, to <= from else {
+            throw HelperError.invalid
+        }
+        let end = coverage["requestedEnd"].uint ?? 0
+        let families = Set(arguments["families"].array?.compactMap(\.string) ?? [])
+        let rows = events(in: (end - from * 60000)...(end - to * 60000), families: families)
+        var bytes = 1
+        var count = 0
+        for row in rows.reversed().prefix(256) {
+            bytes += (try row.data()).count + 1
+            if bytes > 15000 { break }
+            count += 1
+        }
+        return .object([
+            "ok": .bool(true), "events": .array(Array(rows.suffix(count))), "coverage": coverage,
+            "truncated": .bool(count < rows.count),
+        ])
+    }
     func events(in window: ClosedRange<Int64>, families: Set<String>) -> [HelperJSON] {
         events.filter { row in
-            guard families.isEmpty || families.contains(row["family"].string ?? "") else { return false }
-            guard let first = row["firstUtcMs"].uint, let last = row["lastUtcMs"].uint else { return true }
-            return first <= window.upperBound && last >= window.lowerBound
+            (families.isEmpty || families.contains(row["family"].string ?? "")) && Self.overlaps(row, window)
         }
+    }
+    static func overlaps(_ row: HelperJSON, _ window: ClosedRange<Int64>) -> Bool {
+        guard let first = row["firstUtcMs"].uint, let last = row["lastUtcMs"].uint else { return true }
+        return first <= window.upperBound && last >= window.lowerBound
     }
 }
 @MainActor final class MacHelperBackend: HelperContextProviding, HelperActionBackend {
@@ -101,11 +122,22 @@ struct HelperDiagnosticSnapshot: Sendable {
         let root = try owner(invocation.target)
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let bounds = requestedBounds ?? HelperDiagnosticSnapshot.window(window, now: now)
-        let raw = try await root.service.helperDiagnostics()
-        let snapshot = try await Task.detached {
-            let codes = try HelperCodeTable.shared.get()
-            return HelperDiagnosticSnapshot.decode(raw, start: bounds.0, end: bounds.1, codes: codes)
-        }.value
+        let snapshot: HelperDiagnosticSnapshot
+        if invocation.trigger == "helperSettings" {
+            snapshot = .init(
+                events: [],
+                coverage: .object([
+                    "requestedStart": .string(String(bounds.0)), "requestedEnd": .string(String(bounds.1)),
+                    "oldestKnownUtcMs": .null, "overwrittenCount": .int(0), "timeQuality": .string("uncertain"),
+                    "truncated": .bool(false),
+                ]), aggregate: .array([]))
+        } else {
+            let raw = try await root.service.helperDiagnostics()
+            snapshot = try await Task.detached {
+                let codes = try HelperCodeTable.shared.get()
+                return HelperDiagnosticSnapshot.decode(raw, start: bounds.0, end: bounds.1, codes: codes)
+            }.value
+        }
         if includePeer { frozen = snapshot }
         let routes = await root.routeSnapshot()
         let live = liveness(invocation.target)
@@ -253,23 +285,8 @@ struct HelperDiagnosticSnapshot: Sendable {
             let root = try owner(target)
             switch call.name {
             case "read_events":
-                guard let frozen, let from = call.arguments["from_minutes"].int,
-                    let to = call.arguments["to_minutes"].int, 0 <= to, to <= from,
-                    from * 60000 <= (frozen.coverage["requestedEnd"].uint ?? 0)
-                        - (frozen.coverage["requestedStart"].uint ?? 0)
-                else { throw HelperError.invalid }
-                let end = frozen.coverage["requestedEnd"].uint ?? 0
-                let families = Set(call.arguments["families"].array?.compactMap(\.string) ?? [])
-                let rows = frozen.events(in: (end - from * 60000)...(end - to * 60000), families: families)
-                var bounded = [HelperJSON]()
-                for row in rows.prefix(256) {
-                    if try HelperJSON.array(bounded + [row]).data().count > 15000 { break }
-                    bounded.append(row)
-                }
-                return .object([
-                    "ok": .bool(true), "events": .array(bounded), "coverage": frozen.coverage,
-                    "truncated": .bool(bounded.count < rows.count),
-                ])
+                guard let frozen else { throw HelperError.invalid }
+                return try frozen.readEvents(call.arguments)
             case "get_settings":
                 var values = [HelperJSON]()
                 for id in call.arguments["ids"].array?.compactMap(\.string) ?? [] {

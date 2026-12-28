@@ -14,8 +14,7 @@ public enum PhoneHelperHandoff {
             ? URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "number" }
             )?.value ?? ""
             : route.number
-        guard number.isEmpty || (CallDialGrammar.normalize(number)?.filter(\.isNumber).count).map({ $0 <= 20 }) == true
-        else { return nil }
+        guard number.filter(\.isNumber).count <= 20 else { return nil }
         value.queryItems = [URLQueryItem(name: "number", value: number)]
         return value.url
     }

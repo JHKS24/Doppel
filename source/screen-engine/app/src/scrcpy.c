@@ -123,10 +123,7 @@ event_loop(struct scrcpy *s, bool has_screen, bool keyboard_uhid) {
     bool relay_recovering = false;
     SDL_Event event;
     while (SDL_WaitEvent(&event)) {
-        if (has_screen && s->screen.im.controller &&
-            ((event.type>=SDL_EVENT_KEY_DOWN && event.type<=SDL_EVENT_TEXT_INPUT)
-            || (event.type>=SDL_EVENT_MOUSE_MOTION && event.type<=SDL_EVENT_MOUSE_WHEEL)
-            || (event.type>=SDL_EVENT_FINGER_DOWN && event.type<=SDL_EVENT_FINGER_CANCELED))) {
+        if (has_screen && s->screen.im.controller && sc_relay_unlock_event_is_user(&event)) {
             sc_controller_unlock_user_input(&s->controller);
         }
 #ifdef __APPLE__

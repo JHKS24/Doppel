@@ -33,6 +33,20 @@ extension EnvironmentValues {
     @Entry var relayActionFill: Color = V4MacColors.fill(.blue)
 }
 
+struct FloatingActionButtonStyle: ButtonStyle {
+    @Environment(\.relayActionFill) private var fill
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.title3.weight(.medium)).foregroundStyle(Color.white)
+            .frame(width: RelayMetrics.Size.largeRow, height: RelayMetrics.Size.largeRow)
+            .background(fill, in: Circle())
+            .shadow(color: .black.opacity(0.25), radius: RelayMetrics.Spacing.xs, y: RelayMetrics.Spacing.xxs)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .contentShape(Circle())
+    }
+}
+
 struct RelayActionButtonStyle: ButtonStyle {
     var prominent = false
     var selected = false

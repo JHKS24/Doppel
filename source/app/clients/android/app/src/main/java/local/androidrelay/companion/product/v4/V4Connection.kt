@@ -16,6 +16,7 @@ import android.widget.Toast
 import local.androidrelay.companion.UiText
 import local.androidrelay.companion.adb.AdbSetupGuide
 import local.androidrelay.companion.adb.adbSetupState
+import local.androidrelay.companion.bridge.NativeLANNetwork
 import local.androidrelay.companion.bridge.NativeLANRuntime
 import local.androidrelay.companion.product.*
 import local.androidrelay.companion.product.send.Sending
@@ -104,7 +105,8 @@ internal class V4Connection(private val host: V4Host, private val rename: (Relay
         val battery = ProductRuntime.macBattery.takeIf { primary }
         val line = when {
             primary && host.face().screen == V4HomeFace.Screen.CONNECTING -> host.face().line
-            else -> V4MacWords.line(profile.enabled, hold, path, battery?.chip(), primary && host.face().usable)
+            else -> V4MacWords.line(profile.enabled, hold, path, battery?.chip(), primary && host.face().usable,
+                if (path == PathManager.Kind.LAN) NativeLANRuntime.networkFor(paths?.current) else NativeLANNetwork.NETWORK)
         }
         return Mac(id, profile.displayName, primary, profile.enabled, MacKind.of(battery, ProductHomeLayout.macKind(activity, id), profile.name.ifBlank { profile.displayName }), line,
             V4MacWords.detail(status, primary, unreachable))
@@ -282,7 +284,7 @@ internal class V4Connection(private val host: V4Host, private val rename: (Relay
                 val state = adbSetupState(activity)
                 val ready = AdbSetupGuide.ready(state)
                 adb.showValue(if (ready) UiText.text("끝남") else null)
-                adb.showDetail(if (ready) "" else UiText.text(AdbSetupGuide.summary(state)))
+                adb.showDetail(if (ready) "" else UiText.text(AdbSetupGuide.summary(state, V4FeatureAccess.reachedByAdb())))
                 if (adb.isEnabled != state.supported) ui.enabled(adb, state.supported)
             }
             addView(adb)
@@ -434,11 +436,12 @@ internal class V4Connection(private val host: V4Host, private val rename: (Relay
 }
 
 internal object V4MacWords {
-    fun line(enabled: Boolean, hold: String?, path: PathManager.Kind?, battery: String?, linked: Boolean): String = when {
+    fun line(enabled: Boolean, hold: String?, path: PathManager.Kind?, battery: String?, linked: Boolean,
+        network: NativeLANNetwork = NativeLANNetwork.NETWORK): String = when {
         !enabled -> UiText.text("연결 안 함")
         hold != null -> hold
         path == null && !linked -> UiText.text("연결이 끊겼어요")
-        else -> listOfNotNull(if (path == null) UiText.text("연결됨") else way(path), battery?.let { UiText.format("배터리 {0}", it) }).joinToString(", ")
+        else -> listOfNotNull(if (path == null) UiText.text("연결됨") else way(path, network), battery?.let { UiText.format("배터리 {0}", it) }).joinToString(", ")
     }
 
     fun detail(status: String, primary: Boolean, unreachable: Boolean): String {
@@ -446,9 +449,9 @@ internal object V4MacWords {
         return if (primary) UiText.format("기본 Mac, {0}", if (UiText.language == "en" && !now.startsWith("Mac")) now.replaceFirstChar { it.lowercase() } else now) else now
     }
 
-    private fun way(path: PathManager.Kind) = when (path) {
+    private fun way(path: PathManager.Kind, network: NativeLANNetwork) = when (path) {
         PathManager.Kind.USB -> UiText.text("USB로 연결")
-        PathManager.Kind.LAN -> UiText.text("같은 Wi-Fi")
+        PathManager.Kind.LAN -> UiText.text(network.label)
         PathManager.Kind.WIRELESS_ADB -> UiText.text("무선 디버깅")
         PathManager.Kind.RELAY_DIRECT, PathManager.Kind.RELAY_WSS -> UiText.text("인터넷")
     }

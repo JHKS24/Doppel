@@ -4,13 +4,16 @@ import Foundation
 @MainActor final class PreviewCleanupParticipant: V2DeviceCleanupParticipant {
     nonisolated let owner = V2CleanupOwner.previews
     private let cache: PreviewDiskCache
+    private let defaults: UserDefaults
     private let notifications: ProductNotificationPolicyCoordinator?
     private let resolve: (String) -> String?
     private let stop: (String) async throws -> Void
     init(
-        cache: PreviewDiskCache, notifications: ProductNotificationPolicyCoordinator? = nil,
+        cache: PreviewDiskCache, defaults: UserDefaults = .standard,
+        notifications: ProductNotificationPolicyCoordinator? = nil,
         resolve: @escaping (String) -> String?, stop: @escaping (String) async throws -> Void
     ) {
+        self.defaults = defaults
         self.cache = cache
         self.notifications = notifications
         self.resolve = resolve
@@ -24,6 +27,8 @@ import Foundation
     }
     func removeDerivedData(_ request: V2CleanupRequest) async throws -> V2CleanupReceipt {
         guard let device = resolve(request.deviceNamespace) else { throw V2Error.invalid }
+        try RecentAppHistory.remove(device: device, defaults: defaults)
+        NotificationViewingState.remove(device: device, defaults: defaults)
         MMSAttachmentData.remove(device: device)
         let removed = try await notifications?.removeDerivedData(device: device) ?? 0
         return try await V2CleanupReceipt(

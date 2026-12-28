@@ -77,6 +77,16 @@ import SwiftUI
                 title: ProductName.app, body: body, audible: false,
                 statusID: "notifications.codes.allowed")
         })
+    lazy var hiddenChats = HiddenChatsAccess(
+        service: service,
+        refreshed: { [weak self] in
+            await self?.service.refresh(force: true)
+            await self?.phone.refreshMessages(force: true)
+        })
+    lazy var messageReads = HiddenChatsAccess(
+        service: service, wanted: HiddenChatsAccess.readsWanted,
+        request: { try await $0.allowMessageReads() },
+        refreshed: { [weak self] in await self?.service.refresh(force: true) })
     lazy var doppRings = DoppRingKeeper(agent: doppAgent, poster: localStatusNotifications)
     var codeUnlock: AnyCancellable?
     lazy var codeCopier = VerificationCodeCopier(defaults: productDefaults)
@@ -100,6 +110,7 @@ import SwiftUI
     let audio: AudioSharingController
     let companionUpdate: CompanionUpdateController
     public let appUpdate: AppUpdateController
+    let whatsNew: WhatsNew
     let deviceSetup: DeviceSetupController
     let appWindows: AndroidAppWindowLauncher
     let collections: ProductCollections
@@ -107,7 +118,9 @@ import SwiftUI
     let recentContent: RecentContentController
     let keptPlaces = KeptPlaces()
     let phone: ProductPhoneModel
+    private let contentSyncDefaults: UserDefaults
     lazy var contentSyncSettings = ContentSyncSettingsCoordinator(
+        defaults: contentSyncDefaults,
         request: { [weak self] device, parameters in
             guard let self, pairings.main?.deviceID == device, pairings.main?.cleanupPending != true else {
                 throw ProductError.changedDevice
@@ -292,7 +305,7 @@ import SwiftUI
     }
     var nextScreenAttempt = Date.distantPast
     let applicationLaunchAttempts = ApplicationLaunchAttempts()
-    var pendingScreenApplication: (id: UUID, package: String, deviceID: String, activate: Bool)?
+    var pendingScreenApplication: (id: UUID, package: String, deviceID: String, activate: Bool, wakeRequested: Bool)?
     var mainEpoch = UUID()
     let deviceRemoval: DeviceRemovalCoordinator
     @Published var cleanupRecords: [DeviceRemovalCoordinator.Record] = []
@@ -348,7 +361,9 @@ import SwiftUI
         productDefaults =
             construction?.defaults ?? UserDefaults(
                 suiteName: RelayIdentity.current.scoped("local.androidrelay.product")) ?? .standard
+        contentSyncDefaults = construction?.defaults ?? .standard
         appUpdate = AppUpdateController(defaults: productDefaults)
+        whatsNew = WhatsNew(defaults: productDefaults)
         mirrorChromeStore = construction == nil ? .shared() : MirrorChromeStore(defaults: productDefaults)
         screenRestoration = ScreenRestorationIntentStore(defaults: productDefaults)
         offlineContentStore = construction?.makeOfflineStore() ?? OfflineContentStore.production()
@@ -474,6 +489,12 @@ import SwiftUI
         }
         let phoneModel = construction?.makePhone() ?? ProductPhoneModel(service: service)
         self.phone = phoneModel
+        phoneModel.replacedMessageDevices = { [weak pairings] device in
+            guard let saved = pairings?.value, let row = saved.devices.first(where: { $0.deviceID == device }) else {
+                return []
+            }
+            return saved.replacedIdentities(of: row.id).reversed().map(\.deviceID)
+        }
         sharing =
             phone || !startsBackgroundWork ? nil : DirectSharingController(connection: connection, preferences: prefs)
         let mobileData =
@@ -496,6 +517,13 @@ import SwiftUI
             environment: ProductCompanionUpdateEnvironment(
                 service: service, mobileData: mobileData, connection: connection), cleanupJournal: installerCleanup)
         if let handler = macControlHandler as? MacControlRequestHandler {
+            Task {
+                await MacRemoteOutputController.shared.setTakesEveryOutput { [weak service] in
+                    await MainActor.run {
+                        (service?.status?.appVersionCode ?? 0) >= MacRemoteOutputController.everyOutputPhoneVersion
+                    }
+                }
+            }
             let updates = companionUpdate
             let notifications = localStatusNotifications
             Task {
@@ -558,6 +586,7 @@ import SwiftUI
             service?.viewOnlyProjection = $0
         }.store(in: &subscriptions)
         service.onCarrierChange = { [weak self] in self?.mirror.carrierChanged() }
+        service.closeHeldScreenInput = { [weak self] in self?.mirror.closeHeldInput() }
         service.sessionReady = { [weak self] in
             guard let self else { return }
             nextScreenAttempt = .distantPast
@@ -632,7 +661,7 @@ import SwiftUI
                         throw MacControlErrorCode.permissionDenied
                     }
                     guard localStatusNotifications.phoneActionsUnlocked else { throw MacControlErrorCode.locked }
-                    return try doppConversation.answer(query, device: device)
+                    return try doppConversation.answer(query, device: device, agent: doppAgent)
                 }
             }
             Task {
@@ -687,6 +716,13 @@ import SwiftUI
         if startsBackgroundWork && !phone {
             doppAgent.phone = doppPhone
             doppAgent.country = { [weak self] in self?.phone.phoneNumberCountryISO }
+            doppAgent.messageThreads = { [weak self] in
+                guard let self, let device = self.doppAgent.book?.device, self.phone.messageContentDevice == device,
+                    !self.phone.offlineDeniedFeatures.contains(.messages),
+                    !self.phone.contentFeatureDenied(.messages, status: self.service.status)
+                else { return [] }
+                return self.phone.threads
+            }
             doppRings.start()
             doppPhone.watch(
                 service.uiPublication.changes.merge(with: mobileData.uiPublication.changes)
@@ -755,6 +791,7 @@ import SwiftUI
         }
         mirror.phoneInteractive = { [weak service] in service?.status?.isInteractive }
         mirror.protection.phoneLocked = { [weak service] in service?.status?.phoneLocked }
+        mirror.protection.phoneCallActive = { [weak phoneModel] in phoneModel?.callState.hasLiveCall == true }
         configureScreenRecovery()
         mobileData.fileTransferAuthority = { [weak service] feature in service?.allows(feature) == true }
         mobileData.onStatus = { [weak service] in service?.applyMobileStatus($0) }
@@ -909,10 +946,17 @@ import SwiftUI
         connection.$devices.sink { [weak self] _ in
             Task { self?.reconcileCompanionUpdate() }
         }.store(in: &subscriptions)
-        if startsBackgroundWork, !isPhone { _ = sensitiveCodes }
+        if startsBackgroundWork, !isPhone {
+            _ = sensitiveCodes
+            _ = hiddenChats
+            _ = messageReads
+        }
         service.onQuietStatus = { [weak self] previous, status in self?.quietStatusRead(previous, status) }
         service.uiPublication.changes.sink { [weak self] in self?.enableAll.refreshCompletion() }.store(
             in: &subscriptions)
+        localStatusNotifications.$authorization.removeDuplicates().dropFirst().sink { [weak self] _ in
+            Task { @MainActor [weak self] in self?.enableAll.refreshCompletion() }
+        }.store(in: &subscriptions)
         service.$status.map { $0?.phoneAdbReady == true }.removeDuplicates().filter { $0 }.sink { [weak self] _ in
             Task { self?.phoneScreenPrepared() }
         }.store(in: &subscriptions)
@@ -1047,6 +1091,7 @@ import SwiftUI
         }
         if startsBackgroundWork, !phone, !ProductDiagnostics.isTestExecutable(CommandLine.arguments.first ?? "") {
             appUpdate.start()
+            whatsNew.start(pairings)
             keyboardSourceObserver = MacKeyboardSourceObserver(
                 cameForward: { [weak self] language in
                     self?.keyboardLanguageSync.windowCameForward(language) ?? true
@@ -1134,7 +1179,11 @@ import SwiftUI
             guard let self else { return }
             self.phone.revealedCaller = number
             showMainSection(.calls)
-            if dial { Task { await self.phone.dial(number: number, name: self.phone.contactName(for: number)) } }
+            if dial {
+                self.phone.onSamePhone {
+                    await self.phone.dial(number: number, name: self.phone.contactName(for: number))
+                }
+            }
         }
         localStatusNotifications.setIconProvider { [weak collections] package in
             await collections?.notificationIcon(package)
@@ -1196,6 +1245,10 @@ import SwiftUI
         }
     }
 
+    static func previewKey(_ status: ProductStatus, screen: Bool, photos: Bool) -> String {
+        "\(status.deviceID)|\(screen)|\(photos)|\(status.photosReady == true)"
+    }
+
     func reconcilePreviewCache(_ status: ProductStatus?) {
         guard permitsAutomaticContentDownloads else {
             previewWarmTask?.cancel()
@@ -1210,7 +1263,7 @@ import SwiftUI
                 isMetered: false, isCharging: status.isCharging
             ).permitsWarmup
         else { return }
-        let key: String? = "\(status.deviceID)|\(service.allows(.screen))|\(service.allows(.photos))"
+        let key: String? = Self.previewKey(status, screen: service.allows(.screen), photos: service.allows(.photos))
         guard previewConnectionKey != key else { return }
         previewConnectionKey = key
         previewWarmTask?.cancel()
@@ -1252,6 +1305,19 @@ import SwiftUI
 }
 
 extension ProductRoot {
+    var unavailableSetupFeatures: Set<ProductFeature> {
+        EnableAllFlow.unavailable(
+            status: service.isConnected ? service.status : nil,
+            authorization: localStatusNotifications.authorization
+        ).subtracting(preferences.turnedOff)
+    }
+
+    func setupCount(lastKnown: Bool = false) -> (on: Int, total: Int) {
+        EnableAllFlow.count(
+            prefs: preferences, service: service, macNotificationsReady: localStatusNotifications.bannersReady,
+            unavailable: unavailableSetupFeatures, lastKnown: lastKnown)
+    }
+
     func makeEnableAllFlow() -> EnableAllFlow {
         EnableAllFlow(
             hooks: EnableAllFlow.Hooks(
@@ -1278,16 +1344,13 @@ extension ProductRoot {
                 },
                 phoneNotices: { [weak self] in self?.service.phoneShowsRequestNotice == true },
                 count: { [weak self] in
-                    guard let self else { return (0, 0) }
-                    return EnableAllFlow.count(
-                        prefs: self.preferences, service: self.service,
-                        macNotificationsReady: self.localStatusNotifications.authorization == .enabled)
+                    self?.setupCount() ?? (0, 0)
                 }, selectedDevice: { [weak self] in EnableAllFlow.selection(self?.pairings.main) },
                 remaining: { [weak self] in
                     guard let self else { return [:] }
                     return EnableAllFlow.readiness(
                         prefs: self.preferences, service: self.service,
-                        macNotificationsReady: self.localStatusNotifications.authorization == .enabled
+                        macNotificationsReady: self.localStatusNotifications.bannersReady
                     )
                     .filter { $0.value != .ready && !self.preferences.turnedOff.contains($0.key) }
                 },

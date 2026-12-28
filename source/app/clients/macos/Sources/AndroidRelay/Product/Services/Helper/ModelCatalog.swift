@@ -410,6 +410,11 @@ actor ModelCatalog {
         guard let value = rows[id], value.available else { throw HelperError.modelUnavailable }
         return value
     }
+    func validateJudge(_ id: String, effort: String?) throws {
+        if let plan = planRows.first(where: { $0.id == id }), effort.map(plan.efforts.contains) ?? true { return }
+        let key = try model(id)
+        if let effort, !key.efforts.contains(effort) { throw HelperError.modelUnavailable }
+    }
     func models(for route: HelperBilling) throws -> [HelperJSON] {
         let values: [HelperJSON]
         switch route {
@@ -447,9 +452,16 @@ actor ModelCatalog {
                 if planRows.isEmpty || status != planFor { throw error }
             }
         }
-        if let planError { throw planError }
-        guard status.state == .signedIn, let model = planRows.first(where: { $0.id == id }) else {
-            throw HelperError.modelUnavailable
+        guard status == planFor, status.state == .signedIn, let model = planRows.first(where: { $0.id == id }) else {
+            throw planError ?? HelperError.modelUnavailable
+        }
+        if let planError {
+            switch planError {
+            case .offline, .unavailable, .deadline, .serverUnavailable, .rateLimited, .retryLater,
+                .providerDataUnreadable, .protocolMismatch, .tooLarge:
+                break
+            default: throw planError
+            }
         }
         return model
     }
@@ -512,6 +524,10 @@ actor ModelCatalog {
             throw error
         }
     }
+    func refreshAfterKeyChange() async throws {
+        _ = await refreshTask?.result
+        try await refresh(force: true)
+    }
     func refresh(force: Bool = false) async throws {
         try checkCancellation()
         if let refreshTask {
@@ -521,22 +537,25 @@ actor ModelCatalog {
         }
         let work = try workers.register()
         let task = Task {
-            defer { work.finish() }
-            try await HelperInferenceWorkers.$current.withValue(work) { try await self.refreshIfNeeded(force: force) }
+            defer {
+                refreshTask = nil
+                work.finish()
+            }
+            do {
+                try await HelperInferenceWorkers.$current.withValue(work) {
+                    try await self.refreshIfNeeded(force: force)
+                }
+            } catch {
+                try checkCancellation(error)
+                refreshError = (error as? HelperError) ?? .offline
+                throw error
+            }
         }
         work.attach { task.cancel() }
         refreshTask = task
-        do {
-            try await task.value
-            refreshTask = nil
-            try work.check()
-            try checkCancellation()
-        } catch {
-            refreshTask = nil
-            try checkCancellation(error)
-            refreshError = (error as? HelperError) ?? .offline
-            throw error
-        }
+        try await task.value
+        try work.check()
+        try checkCancellation()
     }
     private func refreshIfNeeded(force: Bool) async throws {
         try checkCancellation()

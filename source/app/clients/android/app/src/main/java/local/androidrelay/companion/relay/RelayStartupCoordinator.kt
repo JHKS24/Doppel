@@ -14,9 +14,9 @@ import local.androidrelay.companion.product.ProductSettings
 object RelayStartupCoordinator {
     private val storageRecovery by lazy {
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
-        RelayStorageReadRecovery { retry ->
+        RelayStorageReadRecovery { delay, retry ->
             val task = Runnable(retry)
-            handler.postDelayed(task, 1_000)
+            handler.postDelayed(task, delay)
             val cancel: () -> Unit = { handler.removeCallbacks(task) }; cancel
         }
     }
@@ -151,17 +151,18 @@ object RelayStartupCoordinator {
     private const val TAG = "RelayStartup"
 }
 
-internal class RelayStorageReadRecovery(private val schedule: (() -> Unit) -> (() -> Unit)) {
-    private var attempted = false
+internal class RelayStorageReadRecovery(private val schedule: (Long, () -> Unit) -> (() -> Unit)) {
+    private var delay = FIRST_DELAY
     private var cancel: (() -> Unit)? = null
     @Synchronized fun observed(readable: Boolean, restore: () -> Unit) {
         if (readable) {
-            cancel?.invoke(); cancel = null; attempted = false
-        } else if (!attempted) {
-            attempted = true
-            cancel = schedule(restore)
+            cancel?.invoke(); cancel = null; delay = FIRST_DELAY
+        } else if (cancel == null) {
+            cancel = schedule(delay) { synchronized(this) { cancel = null }; restore() }
+            delay = minOf(delay * 2, 60_000)
         }
     }
+    private companion object { const val FIRST_DELAY = 1_000L }
 }
 
 internal data class RestorationResult(

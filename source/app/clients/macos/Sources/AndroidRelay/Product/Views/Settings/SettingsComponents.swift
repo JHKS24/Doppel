@@ -61,9 +61,8 @@ private struct SettingsSearchTarget: ViewModifier {
     @Environment(\.settingsHighlightedItem) private var highlighted
     func body(content: Content) -> some View {
         content
-            .id(id)
             .background {
-                if highlighted == id { FoundRowMark() }
+                if highlighted == id { FoundRowMark().id(id) }
             }
             .accessibilityIdentifier("settings." + id)
     }

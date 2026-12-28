@@ -1,3 +1,4 @@
+import AndroidRelayCore
 import Foundation
 
 enum DoppDialing {
@@ -20,7 +21,8 @@ enum DoppDialing {
             (String($0.prefix(2)), String($0.dropFirst(2)))
         })
 
-    static func sender(_ name: String, homes: [String]) -> DoppSender {
+    static func sender(_ text: String, homes: [String]) -> DoppSender {
+        let name = PhoneNumberFormatting.withoutDisplayFormatting(text)
         let digits = name.filter(\.isNumber)
         let korean = homes.contains("KR")
         let home = homes.compactMap { codes[$0] }

@@ -33,7 +33,7 @@ internal data class HelperApprovalContext(val executionInstallationID:String,val
         "authorityPolicyHash" to authorityPolicyHash,"shellPolicyHash" to shellPolicyHash,"timeoutCeilingMs" to timeoutCeilingMs,
         "outputLimits" to outputLimits.json()).apply {if(sandboxPolicyHash!=null) put("sandboxPolicyHash",sandboxPolicyHash)}
     fun stableContextDigest():String {
-        val value=json()
+        val value=json().put("timeoutCeilingMs",0L)
         if(environmentVersion=="mac-shell-v2") value.put("workingDirectory","ephemeral:mac-shell-v2")
         return digest(value)
     }

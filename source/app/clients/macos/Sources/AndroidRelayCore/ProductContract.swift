@@ -313,6 +313,9 @@ public struct ProductStatus: Codable, Equatable, Sendable {
     public var helperInstallationID: String? = nil
     public var allowMacResume: Bool? = nil
     public var photosReady: Bool? = nil
+    public var photosLimited: Bool? = nil
+    public var photoLibraryRevision: Int64? = nil
+    public var fileLibraryRevision: Int64? = nil
     public var featureAccess: [String: Bool]? = nil
     public var isPrimaryMac: Bool? = nil
     public var screenGuard: ScreenGuardReply? = nil
@@ -335,6 +338,7 @@ public struct ProductStatus: Codable, Equatable, Sendable {
     public let clipboardImageRevision: Int64?
     public var clipboardRevision: Int64? = nil
     public let eventDrivenUpdates: Bool?
+    public var messagesAnnounced: Bool? = nil
     public var callsAnnounced: Bool? = nil
     public let messageRevision: Int64?
     public let subscriptionsRevision: String?
@@ -379,11 +383,14 @@ public struct ProductStatus: Codable, Equatable, Sendable {
     public let notificationListenerHealth: NotificationListenerState?
     public let notificationUpdatesPaused: Bool?
     public var phoneFilePickerRequestsSupported: Bool? = nil
+    public var phoneSettingsRequestsSupported: Bool? = nil
     public var requestNoticesReady: Bool? = nil
     public var phoneFoldersSupported: Bool? = nil
     public var filePreparationSupported: Bool? = nil
     public var phoneFeatureEnableSupported: Bool? = nil
     public var groupMMSRepliesSupported: Bool? = nil
+    public var chats: String? = nil
+    public var messageReads: String? = nil
     public var phoneNumberIdentityCountryISO: String? = nil
     public let messagesReady: Bool
     public let sendReady: Bool
@@ -485,6 +492,23 @@ public struct ProductClipboardBackground: Codable, Equatable, Sendable {
     public let server: Bool
     public let authorized: Bool
 }
+extension String {
+    package var baseMIMEType: String {
+        guard
+            utf8.contains(where: { byte in
+                byte <= UInt8(ascii: " ") || byte == UInt8(ascii: ";")
+                    || (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
+            })
+        else { return self }
+        return prefix { $0 != ";" }.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    package var isPhotoOrVideoMIMEType: Bool {
+        let type = baseMIMEType
+        return type.hasPrefix("image/") || type.hasPrefix("video/")
+    }
+}
+
 public struct ProductFile: Codable, Equatable, Identifiable, Sendable {
     public var oneTimeSensitive: Bool? = nil
     public let id: String
@@ -505,10 +529,59 @@ public struct ProductFile: Codable, Equatable, Identifiable, Sendable {
 public struct ProductFiles: Codable, Sendable { public let files: [ProductFile] }
 public struct ProductClipboardImageOffer: Codable, Sendable { public let image: ProductFile? }
 public enum ProductRecentKind: String, Codable, Sendable { case photos, files }
-public enum ProductRecentRange: String, Codable, CaseIterable, Sendable {
-    case thirtyDays = "30d"
-    case all
-    public var title: String { self == .thirtyDays ? L10n.render("최근 30일") : L10n.render("전체") }
+public enum ProductRecentRange: RawRepresentable, Codable, Hashable, Sendable {
+    case thirtyDays, all
+    case dates(from: Int64, to: Int64)
+    public static let fixed: [Self] = [.thirtyDays, .all]
+    public static let datesPhoneVersion = 304
+
+    public init?(rawValue: String) {
+        switch rawValue {
+        case "30d": self = .thirtyDays
+        case "all": self = .all
+        default:
+            let ends = rawValue.split(separator: "-", omittingEmptySubsequences: false).map { Int64($0) }
+            guard ends.count == 2, let from = ends[0], let to = ends[1], from >= 0, from <= to else { return nil }
+            self = .dates(from: from, to: to)
+        }
+    }
+
+    public init(from first: Date, to last: Date, calendar: Calendar = .current) {
+        let start = calendar.startOfDay(for: min(first, last))
+        let end = calendar.startOfDay(for: max(first, last))
+        let next = calendar.date(byAdding: .day, value: 1, to: end) ?? end.addingTimeInterval(86_400)
+        self = .dates(
+            from: max(0, Int64(start.timeIntervalSince1970 * 1_000)),
+            to: max(0, Int64(next.timeIntervalSince1970 * 1_000) - 1))
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .thirtyDays: "30d"
+        case .all: "all"
+        case .dates(let from, let to): "\(from)-\(to)"
+        }
+    }
+
+    public var days: (first: Date, last: Date)? {
+        guard case .dates(let from, let to) = self else { return nil }
+        return (Date(timeIntervalSince1970: Double(from) / 1_000), Date(timeIntervalSince1970: Double(to) / 1_000))
+    }
+
+    public var title: String {
+        switch self {
+        case .thirtyDays: return L10n.render("최근 30일")
+        case .all: return L10n.render("전체")
+        case .dates:
+            guard let days else { return "" }
+            let formatter = DateIntervalFormatter()
+            formatter.locale = L10n.language.locale
+            let year = Calendar.current.component(.year, from: Date())
+            let thisYear = [days.first, days.last].allSatisfy { Calendar.current.component(.year, from: $0) == year }
+            formatter.dateTemplate = thisYear ? "MMMd" : "yMMMd"
+            return formatter.string(from: days.first, to: days.last)
+        }
+    }
 }
 public enum ProductRecentSort: String, CaseIterable, Codable, Sendable {
     case modified, name, created
@@ -536,7 +609,7 @@ public struct ProductRecentItem: Codable, Equatable, Identifiable, Sendable {
     public let modifiedAtMilliseconds: Int64
     public let folder: String?
     public var createdAtMilliseconds: Int64? = nil
-    public var isDirectory: Bool { mime == "vnd.android.document/directory" }
+    public var isDirectory: Bool { mime.baseMIMEType == "vnd.android.document/directory" }
 }
 public struct ProductRecentPage: Codable, Equatable, Sendable {
     public var pagingAvailable: Bool? = nil
@@ -668,6 +741,7 @@ public struct ProductMedia: Codable, Identifiable, Sendable {
     public let durationMilliseconds: Int64?
     public var playbackSpeed: Double?
     public var sampleElapsedMilliseconds: Int64? = nil
+    public let trackChangeCount: Int64?
     public let artworkRevision: String?
 
     public struct TrackKey: Hashable, Sendable {

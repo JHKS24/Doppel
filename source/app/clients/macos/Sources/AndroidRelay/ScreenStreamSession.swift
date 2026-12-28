@@ -91,6 +91,16 @@ final class ScreenStreamSession {
     private(set) var gatewayControlIngress: GatewayControlIngress?
     private var gatewayControlProgress = GatewayControlProgress()
     private var gatewayControlRecovery = GatewayControlRecovery()
+    private var gatewayControlSending: Data?
+    static let inputReleaseLimit: Duration = .milliseconds(200)
+    private(set) var inputRelease: Task<Void, Never>?
+    private var inputReleases: [Data] {
+        guard gatewayResource != nil else { return [] }
+        var recovery = gatewayControlRecovery
+        recovery.uncertain(gatewayControlSending ?? Data())
+        return recovery.releases
+    }
+    var holdsInput: Bool { !inputReleases.isEmpty }
     private var gatewayConnections: [Int: NWConnection] = [:]
     private var gatewayWaiting: [Int: CheckedContinuation<NWConnection, Error>] = [:]
     private let onVideoStatus: @MainActor (String) -> Void
@@ -215,6 +225,11 @@ final class ScreenStreamSession {
         }
     }
     var usesPredecodedVideo: Bool { googleReceiver != nil }
+    func attachVideoReceiver(_ receiver: GoogleScreenReceiver) {
+        receiver.onCaptureStateChange = { [weak self] in self?.onCaptureStateChange?(.capture) }
+        receiver.onQualityChange = { [weak self] in self?.onQualityChange?() }
+        googleReceiver = receiver
+    }
     var reportsRealFrames: Bool { googleReceiver?.firstFramePolicy.realFrames != nil }
     func retryCapture() {
         setVideoPaused(videoPaused)
@@ -312,9 +327,7 @@ final class ScreenStreamSession {
                 supportsLiveBitrate: gateway.capabilities.contains(GoogleScreenMediaSignal.bitrateCapability),
                 signalSender: { try await gateway.signal($0) }
             ) { [weak self] in self?.fail() }
-            receiver.onCaptureStateChange = { [weak self] in self?.onCaptureStateChange?(.capture) }
-            receiver.onQualityChange = { [weak self] in self?.onQualityChange?() }
-            googleReceiver = receiver
+            attachVideoReceiver(receiver)
             if gatewayRealtimeControl {
                 let control = GatewayRealtimeControl(router: gateway.router, route: gateway.route, resource: id) {
                     [weak receiver] bytes in
@@ -535,7 +548,6 @@ final class ScreenStreamSession {
         }
         let result: V2GatewayResult
         var repaired = false
-        var retryDelay = 0.5
         while true {
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
@@ -551,14 +563,11 @@ final class ScreenStreamSession {
                 guard !audioOnly, !stopped, !Task.isCancelled, !repaired,
                     ApprovedUSBScreenBootstrap.isRequired(error), let restoreHelper
                 else { throw error }
-                let restored: Bool?
-                do { restored = try await restoreHelper() } catch let failure
+                do { guard try await restoreHelper() else { throw error } } catch let failure
                     where ScreenOperationFailure.classify(failure).offersConnectionRepair
-                { restored = nil }
-                guard restored != false else { throw error }
-                repaired = restored == true
-                try await Task.sleep(for: .seconds(retryDelay))
-                retryDelay = min(5, retryDelay * 2)
+                { throw error }
+                repaired = true
+                try await Task.sleep(for: .milliseconds(500))
             }
         }
         guard let id = result.resourceID else { throw V2Error.invalid }
@@ -912,6 +921,8 @@ final class ScreenStreamSession {
                             self.gatewayControlProgress.inFlight += 1
                             self.publishGatewayControlProgress()
                             let acknowledgement: GatewayControlAcknowledgement
+                            self.gatewayControlSending = frame
+                            defer { self.gatewayControlSending = nil }
                             do { acknowledgement = try await gateway.sendControl(frame, resourceID: id) } catch {
                                 guard Self.recoverableControlFailure(error), gateway.ownsLiveResource(id) else {
                                     throw error
@@ -1099,9 +1110,7 @@ final class ScreenStreamSession {
                     GoogleScreenMediaSignal.bitrateCapability),
                 onStatus: onVideoStatus
             ) { [weak self] in self?.fail() }
-            receiver.onCaptureStateChange = { [weak self] in self?.onCaptureStateChange?(.capture) }
-            receiver.onQualityChange = { [weak self] in self?.onQualityChange?() }
-            googleReceiver = receiver
+            attachVideoReceiver(receiver)
             googleGeometry = try await receiver.start(token: token, options: googleOptions, phoneVersion: phoneVersion)
             guard !stopped else { throw CancellationError() }
         }
@@ -1145,10 +1154,36 @@ final class ScreenStreamSession {
     @discardableResult
     private func stopGatewayResource() -> Task<Void, Never>? {
         guard let gateway, let id = gatewayResource else { return nil }
+        let releases = inputReleases
         gatewayResource = nil
         try? gateway.retireConsumer(id)
+        let observePath = gatewayRealtimeControl ? nil : gateway.observePhysicalPath
+        let release =
+            releases.isEmpty
+            ? nil
+            : Task {
+                _ = try? await withOperationDeadline(timeout: Self.inputReleaseLimit) {
+                    if let observePath, await gateway.physicalPath() == nil {
+                        guard await gateway.logicalSessionAlive?() != false else { return }
+                        let (paths, events) = AsyncStream<GatewayPhysicalPath?>.makeStream(
+                            bufferingPolicy: .bufferingNewest(1))
+                        let remove = observePath { events.yield($0) }
+                        defer { remove() }
+                        guard await paths.contains(where: { $0 != nil }) else { return }
+                    }
+                    var receipts: [GatewayControlAcknowledgement] = []
+                    for frame in releases {
+                        if let receipt = try? await gateway.sendControl(frame, resourceID: id) {
+                            receipts.append(receipt)
+                        }
+                    }
+                    for receipt in receipts { _ = try? await receipt.acknowledged() }
+                }
+            }
+        inputRelease = release
         let operation: V2HelperOperation = gatewayAudioOnly ? .audioStop : .screenStop
         return Task {
+            await release?.value
             do { _ = try await gateway.request(operation, resourceID: id) } catch {
                 ProductDiagnostics.shared.recordFailure(error)
             }
@@ -1202,8 +1237,10 @@ final class ScreenStreamSession {
         if process?.isRunning == true { process?.terminate() }
         process = nil
         let closing = bridges
+        let release = inputRelease
         bridges = []
         Task {
+            await release?.value
             for bridge in closing { await bridge.stop() }
             receiver?.stop()
         }

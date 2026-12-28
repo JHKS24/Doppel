@@ -60,8 +60,13 @@ data class MacControlUiState(
     internal fun answered(action: MacControlAction, text: String) =
         copy(message = text, lockMessage = if (action == MacControlAction.LOCK) text else lockMessage)
 
-    internal fun volumeCommand(value: Double, previous: Double?) = MacControlCommand(MacControlAction.SET_VOLUME,
-        value = value, muted = if (muted == true && value > (previous ?: 0.0)) false else null)
+    internal fun volumeCommand(value: Double, previous: Double?, finished: Boolean = true): MacControlCommand? {
+        val level = (value * 100).roundToInt()
+        val before = previous?.let { (it * 100).roundToInt() }
+        if (!finished && level == before && MacControlAction.SET_VOLUME !in busy) return null
+        return MacControlCommand(MacControlAction.SET_VOLUME,
+            value = value, muted = if (muted == true && level > (before ?: 0)) false else null)
+    }
 }
 
 object MacControlClient {
@@ -127,15 +132,32 @@ object MacControlClient {
     private var inputDelivery: MacTrackpadDelivery? = null
     private val retiringInputs = mutableListOf<Pair<String, MacTrackpadDelivery>>()
 
+    private val lockWait = MacLockWait(
+        now = SystemClock::elapsedRealtime,
+        schedule = { delay, body ->
+            val task = Runnable(body)
+            handler.postDelayed(task, delay)
+            val cancel: () -> Unit = { handler.removeCallbacks(task) }
+            cancel
+        },
+        send = { request, lifetime -> send(MacControlCommand(MacControlAction.LOCK), lifetime, request) },
+        offer = ::offerLock,
+        ended = { text ->
+            state = confirmedState().answered(MacControlAction.LOCK, text)
+            updateBusy()
+            publish()
+        },
+    )
+
     private val sendBrightness = Runnable {
         coalescer.drain(MacControlAction.SET_BRIGHTNESS)?.let {
             send(MacControlCommand(MacControlAction.SET_BRIGHTNESS, value = it))
         }
     }
-    private val sendVolume = Runnable {
-        coalescer.drain(MacControlAction.SET_VOLUME)?.let {
-            send(state.volumeCommand(it, confirmedVolume))
-        }
+    private val sendVolume = Runnable { drainVolume(finished = false) }
+    private fun drainVolume(finished: Boolean) {
+        val value = coalescer.drainVolume(finished) ?: return
+        state.volumeCommand(value, confirmedVolume, finished)?.let { send(it) }
     }
 
     internal fun helperStatus(): Boolean = state.connected && state.supported
@@ -149,7 +171,7 @@ object MacControlClient {
         peerSession = ""
         gate.beginSession(token)
         sender = null
-        state = MacControlUiState(message = UiText.text("Mac 연결 중"))
+        state = MacControlUiState(message = UiText.text("Mac 연결 중"), busy = busyActions())
         publish()
         local.androidrelay.companion.helper.HelperRuntime.existing()?.connectionChanged()
     }
@@ -216,7 +238,9 @@ object MacControlClient {
             connected = true,
             supported = supported,
             message = if (supported) UiText.text("Mac 상태 확인 중") else UiText.text("Mac 앱 업데이트 필요"),
+            busy = busyActions(),
         )
+        if (pairingID != null) lockWait.connected(pairingID)
         if (supported && pairingID != null && authority != null) {
             finder.connect(pairingID, local.androidrelay.companion.protocolv2.V2Capabilities.MAC_FIND in capabilities, reachable())
         }
@@ -235,9 +259,14 @@ object MacControlClient {
                 if (helperSupported) it.peerConnected() else it.connectionChanged()
             }
             requestState()
+            offerLock()
         }
         if (supported && permissionRequestsSupported) calibrateDeliveryClock(token,peer,::ready)
         else if(supported) ready()
+    }
+
+    fun primaryChanged() = onMain {
+        local.androidrelay.companion.relay.RelayPhoneSessions.primaryPairingID?.let(lockWait::connected)
     }
 
     fun disconnected(token: String, authority: Any? = null) = onMain {
@@ -248,7 +277,7 @@ object MacControlClient {
         owner.authority = null
         peerSession = ""
         gate.beginSession("")
-        state = MacControlUiState(message = UiText.text("Mac 다시 연결 중"))
+        state = MacControlUiState(message = UiText.text("Mac 다시 연결 중"), busy = busyActions())
         publish()
         local.androidrelay.companion.helper.HelperRuntime.existing()?.connectionChanged()
     }
@@ -276,7 +305,7 @@ object MacControlClient {
         if (state.audioOutputSupported != true) return@onMain
         if (pending.values.none { it.ticket.action in setOf(MacControlAction.GET_AUDIO_OUTPUTS, MacControlAction.SET_AUDIO_OUTPUT) }) {
             confirmedAudioOutputs = emptyList(); confirmedOutputRevision = null; confirmedSelectedOutputID = null
-            state = confirmedState().withoutOutputInventory(); publish()
+            state = confirmedState().withoutOutputInventory()
             send(MacControlCommand(MacControlAction.GET_AUDIO_OUTPUTS))
         }
     }
@@ -343,7 +372,17 @@ object MacControlClient {
         })
     }
 
-    fun lock() = onMain { send(MacControlCommand(MacControlAction.LOCK)) }
+    fun lock(pairing: String?) = onMain {
+        lockWait.begin(pairing ?: state.pairingID.orEmpty())
+        state = state.copy(lockMessage = null)
+        updateBusy()
+        publish()
+        offerLock()
+    }
+
+    private fun offerLock() {
+        if (state.connected && state.supported && !deliveryClockCalibration && sender != null) lockWait.ready(state.pairingID)
+    }
 
     fun beginSliderInteraction(action: MacControlAction) = onMain {
         observation.beginInteraction(action)
@@ -366,7 +405,7 @@ object MacControlClient {
         state = state.copy(volume = bounded, message = UiText.text("Mac 소리 조절 중"))
         publish()
         handler.removeCallbacks(sendVolume)
-        if (finished) sendVolume.run()
+        if (finished) drainVolume(finished = true)
         else handler.postDelayed(sendVolume, COALESCE_MILLISECONDS)
     }
 
@@ -380,7 +419,7 @@ object MacControlClient {
         handler.removeCallbacks(sendBrightness)
         handler.removeCallbacks(sendVolume)
         sendBrightness.run()
-        sendVolume.run()
+        drainVolume(finished = true)
     }
 
     fun receive(token: String, replyTo: String?, payload: JSONObject?) {
@@ -409,6 +448,13 @@ object MacControlClient {
                 updateBusy()
                 return@onMain
             }
+            if (request.ticket.action == MacControlAction.LOCK) {
+                if (decoded?.error == MacControlRemoteError.STALE && lockWait.waiting) {
+                    if (lockWait.stale() && deliveryClock != null) calibrateDeliveryClock(token, peerSession) { offerLock() }
+                    updateBusy(); publish(); return@onMain
+                }
+                lockWait.settled()
+            }
             if (request.ticket.action == MacControlAction.GET_STATE && !observation.mayApplySnapshot) {
                 updateBusy(); publish(); return@onMain
             }
@@ -421,7 +467,7 @@ object MacControlClient {
             }
             if (!decoded.ok) {
                 if (deliveryClock != null && MacControlPolicy.needsClockSample(request.ticket.action, decoded.error))
-                    calibrateDeliveryClock(token, peerSession) {}
+                    calibrateDeliveryClock(token, peerSession) { offerLock() }
                 state = confirmedState().answered(request.ticket.action, errorMessage(decoded.error, request.ticket.action))
                 if (request.ticket.action == MacControlAction.GET_STATE) state = state.withoutPermissionState()
                 updateBusy()
@@ -550,23 +596,24 @@ object MacControlClient {
             pending.remove(id); handler.removeCallbacks(timeout); reply(null)
         }
     }
-    private fun send(command: MacControlCommand) {
-        val normalized = MacControlPolicy.normalize(command) ?: return
+    private fun send(command: MacControlCommand,
+        lifetime: Long = MacControlPolicy.requestLifetimeMilliseconds(command.action),
+        id: String = UUID.randomUUID().toString().lowercase()): Boolean {
+        val normalized = MacControlPolicy.normalize(command) ?: return false
         if (deliveryClockCalibration) {
             if (normalized.action != MacControlAction.GET_STATE) {
                 state = confirmedState().answered(normalized.action, UiText.text("Mac 상태 확인 중"))
                 publish(normalized.action)
             }
-            return
+            return false
         }
-        if (!MacControlPolicy.supports(normalized.action, state.audioOutputSupported, state.findMacSupported)) return
+        if (!MacControlPolicy.supports(normalized.action, state.audioOutputSupported, state.findMacSupported)) return false
         val activeSender = sender
         if (!state.connected || !state.supported || activeSender == null || session.isEmpty()) {
             state = confirmedState().answered(normalized.action, UiText.text("Mac 연결 필요"))
             publish(normalized.action)
-            return
+            return false
         }
-        val id = UUID.randomUUID().toString().lowercase()
         val ticket = gate.issue(normalized.action)
         pending.filterValues { it.ticket.action == normalized.action }.keys.toList().forEach { oldID ->
             pending.remove(oldID)?.let { handler.removeCallbacks(it.timeout) }
@@ -574,7 +621,11 @@ object MacControlClient {
         val timeout = Runnable {
             val current = pending.remove(id) ?: return@Runnable
             updateObservation()
-            if (gate.accepts(current.ticket, session)) {
+            if (current.ticket.action == MacControlAction.LOCK) {
+                lockWait.missed()
+                updateBusy()
+                publish()
+            } else if (gate.accepts(current.ticket, session)) {
                 state = confirmedState().answered(current.ticket.action, UiText.text("Mac 응답 시간 초과"))
                 if (current.ticket.action == MacControlAction.GET_STATE) state = state.withoutPermissionState()
                 updateBusy()
@@ -583,16 +634,19 @@ object MacControlClient {
         }
         pending[id] = Pending(ticket, timeout)
         handler.postDelayed(timeout, RESPONSE_TIMEOUT_MILLISECONDS)
-        state = state.copy(busy = pendingStateActions())
+        state = state.copy(busy = busyActions())
         publish()
-        if (!activeSender(id, MacControlJson.request(normalized, ticket.ordinal, session, deliveryDeadline(normalized.action)))) {
+        if (!activeSender(id, MacControlJson.request(normalized, ticket.ordinal, session, deliveryDeadline(normalized.action, lifetime)))) {
             pending.remove(id)?.let { handler.removeCallbacks(it.timeout) }
             updateObservation()
+            if (normalized.action == MacControlAction.LOCK) return false
             state = confirmedState().answered(normalized.action, UiText.text("요청을 보내지 못했어요. 다시 시도해 주세요."))
             if (normalized.action == MacControlAction.GET_STATE) state = state.withoutPermissionState()
             updateBusy()
             publish(normalized.action)
+            return false
         }
+        return true
     }
 
     private fun merge(patch: MacControlStatePatch) {
@@ -687,8 +741,10 @@ object MacControlClient {
         if (it.callback == null) it.ticket.action else null
     }
 
+    private fun busyActions(): Set<MacControlAction> = pendingStateActions().apply { if (lockWait.waiting) add(MacControlAction.LOCK) }
+
     private fun updateBusy() {
-        state = state.copy(busy = pendingStateActions())
+        state = state.copy(busy = busyActions())
     }
 
     private fun retirePending() {
@@ -719,6 +775,7 @@ object MacControlClient {
         val retired = pending.values.toList()
         pending.clear()
         retired.forEach { handler.removeCallbacks(it.timeout); it.callback?.invoke(null) }
+        lockWait.disconnected()
         confirmedLockSupported = null
         confirmedBrightness = null
         confirmedBrightnessError = null
@@ -781,6 +838,7 @@ internal object MacControlJson {
                 put("dopp", JSONObject().apply {
                     q.cursor?.let { put("cursor", it) }
                     q.question?.let { put("question", it) }
+                    q.undo?.let { put("undo", it) }
                     q.offset?.let { put("offset", it) }
                 })
             }

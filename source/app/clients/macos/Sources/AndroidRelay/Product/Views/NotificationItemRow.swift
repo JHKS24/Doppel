@@ -37,9 +37,30 @@ extension AndroidNotificationSnapshot {
     var inlineActionCount: Int {
         2 - (replyAction == nil ? 0 : 1) - (readAction == nil ? 0 : 1)
     }
+    var keepsMoreOnPhone: Bool { hasExpandedContent != false }
+    var ownReplyLine: String? { ownReply.map { L10n.render("나") + ": " + $0 } }
+    func openedText(_ detail: String?) -> String {
+        let text = detail ?? body
+        guard let line = ownReplyLine, !text.hasSuffix(line) else { return text }
+        return text.isEmpty ? line : text + "\n" + line
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var notificationScroll: ScrollViewProxy?
+}
+
+extension NotificationReplyDraft {
+    func takeForSending() -> String? {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        defer { text = "" }
+        return text
+    }
 }
 
 struct NotificationItemRow: View {
+    private struct ReplyField: Hashable { let id: String }
+    @Environment(\.notificationScroll) private var scroll
     let item: AndroidNotificationSnapshot
     let collection: ProductCollections
     @StateObject private var observation: NotificationRowObservation
@@ -74,6 +95,7 @@ struct NotificationItemRow: View {
     @State private var publishedOwner: NotificationRenderOwner?
     @State private var imageState = NotificationDetailImageState.none
     @State private var bodyTruncated = false
+    @State private var replyTruncated = false
     @State private var missingAppIcon = false
     private var busy: Bool { observation.busy }
     private var mutationsDisabled: Bool { busy || !phoneActionsAllowed }
@@ -85,7 +107,9 @@ struct NotificationItemRow: View {
         if onOpen != nil, opensOnMac { return false }
         return !phoneActionsAllowed || missingPhoneTarget
     }
-    private var canExpand: Bool { item.hasExpandedContent != false && observation.privacy.permitsDetail }
+    private var canExpand: Bool {
+        (item.keepsMoreOnPhone || item.ownReply != nil && replyTruncated) && observation.privacy.permitsDetail
+    }
     private var expansionAnimation: Animation? {
         reduceMotion ? nil : .easeInOut(duration: NotificationInteraction.expansionDuration)
     }
@@ -199,6 +223,10 @@ struct NotificationItemRow: View {
                                         of: item.body, font: showsDuration ? .title3.weight(.semibold) : .body,
                                         lineLimit: NotificationInteraction.previewLines, into: $bodyTruncated)
                             }
+                            if let line = item.ownReplyLine {
+                                Text(line).font(.body).lineLimit(1).truncationMode(.tail)
+                                    .reportsTruncation(of: line, font: .body, lineLimit: 1, into: $replyTruncated)
+                            }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.multilineTextAlignment(.leading).contentShape(Rectangle())
@@ -206,8 +234,10 @@ struct NotificationItemRow: View {
                 .help(item.appName + ", " + L10n.render("알림 열기"))
                 .accessibilityHint(item.appName)
                 .disabled(busy)
-                .notificationHoverCard(enabled: !expanded && canExpand && bodyTruncated) {
-                    NotificationHoverCard(appName: item.appName, title: item.title, bodyText: item.body) {
+                .notificationHoverCard(
+                    enabled: !expanded && canExpand && (bodyTruncated || item.ownReply != nil && replyTruncated)
+                ) {
+                    NotificationHoverCard(appName: item.appName, title: item.title, bodyText: item.openedText(nil)) {
                         NotificationAppIcon(item: item, collection: collection, edge: RelayMetrics.Size.avatar)
                     }
                 }
@@ -302,7 +332,7 @@ struct NotificationItemRow: View {
                 let earlier = earlier
                 let shown = owned || earlier || retrying
                 VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
-                    Text((shown ? detail?.body : nil) ?? item.body).font(.body).textSelection(.enabled)
+                    Text(item.openedText(shown ? detail?.body : nil)).font(.body).textSelection(.enabled)
                         .foregroundStyle(earlier ? .secondary : .primary)
                         .fixedSize(horizontal: false, vertical: true)
                     if shown, let image = detailImage {
@@ -353,7 +383,7 @@ struct NotificationItemRow: View {
                     }
                     detailError = ""
                     detailLoading = false
-                    guard phoneActionsAllowed else { return }
+                    guard phoneActionsAllowed, item.keepsMoreOnPhone else { return }
                     guard observation.privacy.permitsDetail else { return }
                     detailLoading = true
                     defer { if live() { detailLoading = false } }
@@ -399,17 +429,25 @@ struct NotificationItemRow: View {
                 }
             }
             if reply.open, let action = item.replyAction {
+                let field = ReplyField(id: item.id)
+                let focused = replying
                 HStack {
                     TextField(L10n.render("답장 입력"), text: $reply.text, axis: .vertical).lineLimit(1...4).textFieldStyle(
                         .roundedBorder
                     )
                     .focused($replying).onAppear { replying = true }.onExitCommand { reply.open = false }
                     Button(L10n.render("닫기")) { reply.open = false }
-                    Button(L10n.render("보내기")) { Task { await sendReply(actionID: action.id) } }
+                    Button(L10n.render("보내기")) { onThisPhone { await sendReply(actionID: action.id) } }
                         .keyboardShortcut(replying ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .disabled(
                             mutationsDisabled || replyTooLong
                                 || reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .id(field)
+                .onGeometryChange(for: CGFloat.self) {
+                    focused ? $0.size.height : 0
+                } action: { height in
+                    if height > 0 { scroll?.scrollTo(field) }
                 }
             }
         }
@@ -487,6 +525,10 @@ struct NotificationItemRow: View {
     }
 
     private var notice: NotificationOperationNotice? {
+        let notice = operationNotice
+        return notice == .delivered && shownOperation?.kind == .reply && item.ownReply != nil ? nil : notice
+    }
+    private var operationNotice: NotificationOperationNotice? {
         shownOperation.flatMap({ tracked in
             NotificationOperationNotice.current(
                 kind: tracked.kind,
@@ -498,7 +540,7 @@ struct NotificationItemRow: View {
     private var shownOperation: TrackedOperation? {
         tracked
             ?? NotificationOperationNotice.unresolved(observation.operations, replies: collection.notificationReplies)
-            .map { TrackedOperation(key: $0.key, kind: $0.action == "notification" ? .dismiss : .action) }
+            .map { TrackedOperation(key: $0.key, kind: $0.rowKind) }
     }
     private var replyTooLong: Bool { reply.open && NotificationReplyPresentation.tooLong(reply.text) }
     private var ownStatus: String { replyTooLong ? L10n.render("답장이 너무 길어요") : actionStatus }
@@ -531,7 +573,10 @@ struct NotificationItemRow: View {
                         .fixedSize()
                         .disabled(!phoneActionsAllowed)
                 }
-                if ownStatus.isEmpty, notice?.offersDismissRetry(shownOperation?.kind, dismissible: canDismiss) == true
+                if ownStatus.isEmpty, let shownOperation,
+                    notice?.offersDismissRetry(
+                        shownOperation.kind, dismissible: canDismiss,
+                        action: observation.operations[shownOperation.key]?.action) == true
                 {
                     Button(L10n.render("다시 시도")) { dismiss() }.buttonStyle(RelayActionButtonStyle()).fixedSize()
                         .disabled(mutationsDisabled)
@@ -632,10 +677,14 @@ struct NotificationItemRow: View {
             dragOffset = dragOffset < 0 ? -rowWidth : rowWidth
             removing = true
         }
-        Task {
+        onThisPhone {
             await dismissAndReport()
             if collection.notifications.contains(where: { $0.id == item.id }) { closeSwipe() }
         }
+    }
+
+    private func onThisPhone(_ action: @escaping @MainActor () async -> Void) {
+        onSamePhone({ [collection] in collection.notificationDeviceID }, action)
     }
 
     private func beginOperation(_ kind: NotificationRowOperation) -> String {
@@ -646,7 +695,7 @@ struct NotificationItemRow: View {
     }
 
     private func dismiss() {
-        Task { await dismissAndReport() }
+        onThisPhone { await dismissAndReport() }
     }
 
     private func dismissAndReport() async {
@@ -656,7 +705,7 @@ struct NotificationItemRow: View {
 
     private func markRead(actionID: String) {
         let requestID = beginOperation(.read)
-        Task {
+        onThisPhone {
             let acknowledged = await collection.performNotificationAction(
                 id: item.id, actionID: actionID, requestID: requestID)
             if tracked?.key.requestID == requestID { tracked?.acknowledged = acknowledged }
@@ -665,7 +714,7 @@ struct NotificationItemRow: View {
 
     private func perform(actionID: String) {
         let requestID = beginOperation(.action)
-        Task {
+        onThisPhone {
             let acknowledged = await collection.performNotificationAction(
                 id: item.id, actionID: actionID, requestID: requestID)
             if tracked?.key.requestID == requestID { tracked?.acknowledged = acknowledged }
@@ -698,9 +747,8 @@ struct NotificationItemRow: View {
     private func sendReply(actionID: String) async {
         let requestID = UUID().uuidString.lowercased()
         let reply = reply
-        let text = reply.text
+        guard let text = reply.takeForSending() else { return }
         let key = ProductCollections.NotificationOperationKey(notificationID: item.id, requestID: requestID)
-        reply.text = ""
         actionStatus = ""
         let sent = await collection.performNotificationAction(
             id: item.id, actionID: actionID, text: text, requestID: requestID)

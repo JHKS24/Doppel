@@ -1223,10 +1223,16 @@ internal actor LocalBridgeSession {
         do {
             let request = try value.normalized(
                 nowEpochMilliseconds: now,
-                sentAtEpochMilliseconds: envelope.sentAtEpochMilliseconds)
+                sentAtEpochMilliseconds: envelope.sentAtEpochMilliseconds, requestID: envelope.id)
             let capabilities = Set(context.channel.negotiatedCapabilities)
             try MacControlV2Adapter.validateCapabilities(request, capabilities: capabilities)
-            if let handler, controls.accept(request) {
+            if request.action == .lock,
+                let earlier = await handler?.lockReply(
+                    requestID: envelope.id,
+                    pairedPrincipal: context.credentials.pairingID)
+            {
+                reply = earlier
+            } else if let handler, controls.accept(request) {
                 let context = self.context
                 let permits = self.permitsControl
                 if request.findSound?.operation == .watch {

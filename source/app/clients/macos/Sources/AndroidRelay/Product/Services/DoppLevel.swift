@@ -79,7 +79,7 @@ extension DoppSortedNotice {
         if let e = entry, !e.undone, let d = e.due {
             switch kind {
             case .appointment, .deadline: if e.outcome == .added, e.reminder.map(open) == true { due = d }
-            case .changed, .cancelled: if e.outcome != .completed { due = d }
+            case .changed, .cancelled: due = d
             default: break
             }
         }

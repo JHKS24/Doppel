@@ -18,12 +18,13 @@ struct SavedPhotosWorkspace: View {
     @ObservedObject var library: SavedPhotoLibrary
     @ObservedObject var destination: ReceiveDestinationAction
     @AppStorage("gridView.photos") private var gridView = true
-    @State private var selection = FileSelectionState<UUID>()
+    @Kept var selection: FileSelectionState<UUID>
     @State private var dragSource = PhoneFileDragSource()
     @State private var previewID: UUID?
     @Binding var search: String
     @State private var projection = FileBrowserProjection<SavedPhoto>()
     @State private var folderProblem: String?
+    @State private var clicks = FileClickOwner()
     @FocusState private var focused: Bool
     @AppStorage("photos.savedSortByName") private var byName = false
     @AppStorage("photos.savedDescending") private var descending = true
@@ -56,13 +57,14 @@ struct SavedPhotosWorkspace: View {
     private var ordered: [SavedPhoto] { snapshot.items }
     private var previewItem: SavedPhoto? { previewID.flatMap { snapshot.byID[$0] } }
     private var activeID: UUID? {
-        if let id = selection.focused, selection.selected.contains(id) { return id }
+        if let id = selection.focused, selection.selected.contains(id), snapshot.byID[id] != nil { return id }
         return ordered.first { selection.selected.contains($0.id) }?.id
     }
     private var listSelection: Binding<Set<UUID>> {
         Binding(
             get: { selection.selected },
             set: { ids in
+                guard ids != selection.selected, clicks.takes(.list) else { return }
                 let click = FileClickInput.current()
                 selection.updateFromList(ids, order: snapshot.order, extending: click.shift, command: click.command)
             })
@@ -102,8 +104,8 @@ struct SavedPhotosWorkspace: View {
                     .help(descending ? L10n.render("내림차순") : L10n.render("오름차순"))
                     .accessibilityLabel(L10n.render("정렬 방향 바꾸기"))
                 }
-                Spacer()
                 Button(L10n.render("저장 폴더 열기")) { openSaveFolder() }.disabled(destination.state == .resolving)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }.padding(.horizontal, RelayMetrics.Size.fileEdge).frame(minHeight: RelayMetrics.Size.fileBar)
             Divider()
             if library.isLoading && library.items.isEmpty {
@@ -171,6 +173,7 @@ struct SavedPhotosWorkspace: View {
                                     }.padding(.horizontal, FileBrowserGridLayout.horizontalPadding).padding(
                                         .vertical, RelayMetrics.Spacing.xl)
                                 }
+                                .onAppear { if let id = activeID { proxy.scrollTo(id, anchor: .center) } }
                             } else {
                                 FileListTable(
                                     width: geometry.size.width, source: .savedPhotos,
@@ -190,31 +193,16 @@ struct SavedPhotosWorkspace: View {
                                                 .tag(item.id).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
                                         }
                                     }.listStyle(.plain).contentMargins(.horizontal, 0, for: .scrollContent)
+                                        .startsAt(self.activeID, in: proxy)
                                 }
                             }
-                        }
-                        .onChange(of: gridView) { _, _ in
-                            if let id = activeID { proxy.scrollTo(id, anchor: .center) }
                         }
                         .focusable().focused($focused)
                         .modifier(
                             FileBrowserKeyboard(
-                                selection: $selection, ordered: snapshot.order.ids, columns: gridView ? columns : 1,
-                                isGrid: gridView, proxy: proxy, order: snapshot.order)
-                        )
-                        .onKeyPress(.return) {
-                            previewID = activeID
-                            return .handled
-                        }
-                        .onKeyPress(.space) {
-                            previewID = activeID
-                            return .handled
-                        }
-                        .onKeyPress(characters: CharacterSet(charactersIn: "a")) { key in
-                            guard key.modifiers.contains(.command) else { return .ignored }
-                            selection.selectAll(snapshot.order.ids)
-                            return .handled
-                        }
+                                selection: _selection, order: snapshot.order,
+                                gridColumns: gridView ? columns : nil, proxy: proxy,
+                                open: { previewID = $0 }, preview: { previewID = $0 }))
                     }
                 }
             }
@@ -253,8 +241,9 @@ struct SavedPhotosWorkspace: View {
             }.padding(.horizontal, RelayMetrics.Size.fileEdge).padding(.vertical, RelayMetrics.Spacing.m)
                 .frame(minHeight: RelayMetrics.Size.fileFooter)
         }
-        .onChange(of: snapshot.order.ids) { _, ids in
-            selection.reconcile(ids)
+        .onChange(of: library.isLoading ? nil : snapshot.order.ids, initial: true) { _, ids in
+            guard let ids else { return }
+            selection.reconcile(snapshot.order)
             if let previewID, !ids.contains(previewID) { self.previewID = nil }
         }
         .task(id: library.items) { await library.refreshAvailability() }
@@ -328,7 +317,11 @@ struct SavedPhotosWorkspace: View {
         .contextMenu { contextMenu(item) }
         .accessibilityAction(named: Text(L10n.render("미리보기"))) { previewID = item.id }
         Group {
-            if widths == nil { tile.simultaneousGesture(TapGesture().onEnded { select(item) }) } else { tile }
+            if widths == nil {
+                tile.simultaneousGesture(TapGesture().onEnded { select(item) })
+            } else {
+                tile.simultaneousGesture(TapGesture().onEnded { if clicks.takes(.row) { select(item) } })
+            }
         }.simultaneousGesture(
             DragGesture(minimumDistance: 4).onChanged { _ in
                 guard !unavailable(item) else { return }
@@ -438,6 +431,7 @@ private struct SavedPhotoTile: View {
                 Rectangle().fill(Color.secondary.opacity(0.06))
                 if let image, !unavailable {
                     Image(nsImage: image).resizable().scaledToFit().padding(RelayMetrics.Spacing.xxs)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if unavailable {
                     VStack(spacing: RelayMetrics.Spacing.xs) {
                         Image(systemName: "questionmark.square.dashed").font(.title2).foregroundStyle(.secondary)
@@ -445,10 +439,12 @@ private struct SavedPhotoTile: View {
                             Text(note).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
                                 .lineLimit(2)
                         }
-                    }.padding(RelayMetrics.Spacing.m)
+                    }.padding(RelayMetrics.Spacing.m).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     Image(systemName: item.isVideo ? "play.rectangle" : "photo").font(.largeTitle).foregroundStyle(
-                        .secondary)
+                        .secondary
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 if hovered || selected {
                     Text(item.name).font(.caption).lineLimit(1).truncationMode(.middle)

@@ -6,27 +6,24 @@ import SwiftUI
     private let internet: MobileDataController
     private let local: DirectSharingController?
     private let pasteboard: NSPasteboard
-    private let receiveImage: @MainActor (PasteboardReplacement.Request) async -> Bool
+    private let receiveImage: @MainActor (PasteboardReplacement.Request) async throws -> Bool
     private var changes = Set<AnyCancellable>()
 
     init(
         internet: MobileDataController, local: DirectSharingController?, pasteboard: NSPasteboard = .relay,
-        receiveImage: @escaping @MainActor (PasteboardReplacement.Request) async -> Bool = { _ in false }
+        receiveImage: @escaping @MainActor (PasteboardReplacement.Request) async throws -> Bool = { _ in false }
     ) {
         self.internet = internet
         self.local = local
         self.pasteboard = pasteboard
         self.receiveImage = receiveImage
-        internet.$draft.map { _ in () }.merge(
-            with: internet.$isBusy.map { _ in () }, internet.$isReceivingClipboard.map { _ in () }
-        )
-        .dropFirst(3).receive(on: DispatchQueue.main).sink { [weak self] in self?.objectWillChange.send() }.store(
-            in: &changes)
+        internet.$draft.map { _ in () }.merge(with: internet.$isReceivingClipboard.map { _ in () })
+            .dropFirst(2).receive(on: DispatchQueue.main).sink { [weak self] in self?.objectWillChange.send() }.store(
+                in: &changes)
         local?.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &changes)
     }
 
     var isReceiving: Bool { internet.isReceivingClipboard || local?.isReceivingClipboard == true }
-    func isBusy(overInternet: Bool) -> Bool { overInternet ? internet.isBusy : local?.isBusy == true }
     func draft(overInternet: Bool) -> String { overInternet ? internet.draft : local?.draft ?? "" }
     func write(_ text: String) {
         internet.draft = text
@@ -38,7 +35,7 @@ import SwiftUI
         defer { request.finish() }
         let image: @MainActor () async throws -> Bool = { [receiveImage, pasteboard] in
             guard request.matches(changeCount: pasteboard.changeCount) else { throw SharingError.clipboardChanged }
-            return await receiveImage(request)
+            return try await receiveImage(request)
         }
         return overInternet
             ? await internet.receiveClipboardCompletion(receiveImage: image)
@@ -62,35 +59,83 @@ struct ProductNotificationDeliveryMenu: View {
         Button {
             editor = EditorSnapshot(sources: NotificationPackageRows.packageWide(collection.notificationSources))
         } label: {
-            Label(L10n.render("수신 설정"), systemImage: "slider.horizontal.3")
+            Label(L10n.render("알림 설정"), systemImage: "slider.horizontal.3")
         }
-        .help(L10n.render("앱마다 소리, 무음, 알림센터 전송 여부를 선택해요."))
+        .help(L10n.render("앱별 소리와 읽음 처리, 자동으로 지울 알림을 정해요."))
         .sheet(item: $editor) { snapshot in
-            VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xl) {
-                HStack {
-                    Text(L10n.render("앱별 알림")).font(.headline)
-                    Spacer()
-                    EscapeCloseButton { editor = nil }
-                    Button(L10n.render("완료")) { editor = nil }.relayDefaultAction()
-                }
-                if snapshot.sources.isEmpty {
-                    Text(L10n.render("활성 알림 앱이 없어요")).foregroundStyle(.secondary)
-                } else {
-                    Form {
-                        ForEach(snapshot.sources) { source in
-                            NotificationDeliveryRow(collection: collection, destinations: destinations, source: source)
-                        }
-                    }.formStyle(.grouped)
-                }
+            NotificationQuickSettings(collection: collection, destinations: destinations, sources: snapshot.sources) {
+                editor = nil
             }
-            .padding(RelayMetrics.Spacing.xxl)
-            .frame(
-                minWidth: RelayMetrics.Size.inspectorMinWidth,
-                idealWidth: RelayMetrics.Size.utilityNotificationSheetWidth,
-                idealHeight: min(
-                    RelayMetrics.Size.utilityNotificationSheetHeight,
-                    CGFloat(snapshot.sources.count) * RelayMetrics.Size.utilityNotificationRowHeight
-                        + RelayMetrics.Size.utilityNotificationHeaderHeight))
+        }
+    }
+}
+
+struct NotificationQuickSettings: View {
+    @ObservedObject var collection: ProductCollections
+    let destinations: NotificationPolicyModel
+    let sources: [NotificationSource]
+    let close: () -> Void
+    @EnvironmentObject private var prefs: ProductPreferences
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xl) {
+            HStack {
+                Text(L10n.render("알림 설정")).font(.headline)
+                Spacer()
+                Button(L10n.render("모든 알림 설정 열기")) {
+                    close()
+                    SettingsNavigator.open(.notifications)
+                }
+                .buttonStyle(RelayActionButtonStyle())
+                EscapeCloseButton { close() }
+                Button(L10n.render("완료")) { close() }.relayDefaultAction()
+            }
+            Form {
+                NotificationAutoDismissSection(collection: collection).disabled(!prefs.isAuthority)
+                Section(L10n.render("앱별 알림")) {
+                    if sources.isEmpty {
+                        Text(L10n.render("활성 알림 앱이 없어요")).foregroundStyle(.secondary)
+                    }
+                    ForEach(sources) { source in
+                        VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
+                            NotificationDeliveryRow(collection: collection, destinations: destinations, source: source)
+                            NotificationAutoReadRow(destinations: destinations, source: source)
+                        }
+                    }
+                }
+            }.formStyle(.grouped)
+        }
+        .padding(RelayMetrics.Spacing.xxl)
+        .frame(
+            minWidth: RelayMetrics.Size.inspectorMinWidth, idealWidth: RelayMetrics.Size.utilityNotificationSheetWidth,
+            idealHeight: min(
+                RelayMetrics.Size.utilityNotificationSheetHeight,
+                CGFloat(sources.count + collection.autoDismissRules.count + 2)
+                    * RelayMetrics.Size.utilityNotificationRowHeight
+                    + RelayMetrics.Size.utilityNotificationHeaderHeight)
+        )
+        .task { for source in sources { await destinations.refreshCapability(for: source.packageName) } }
+    }
+}
+
+struct NotificationAutoReadRow: View {
+    @ObservedObject var destinations: NotificationPolicyModel
+    let source: NotificationSource
+
+    var body: some View {
+        let package = source.packageName
+        let policy = destinations.policy(for: package)
+        if !NotificationDestinationSection.removesOriginal(policy.destination), policy.destination != .phoneOnly,
+            case .available(let isOn) = AutoReadPresentation(
+                capability: destinations.readCapability(for: package), policy: policy)
+        {
+            Toggle(
+                L10n.render("알림을 자동으로 읽음 처리"),
+                isOn: Binding(
+                    get: { isOn },
+                    set: { value in Task { await destinations.setAutoRead(value, for: package) } })
+            ).settingsSwitch()
+                .accessibilityLabel(source.appName + ", " + L10n.render("알림을 자동으로 읽음 처리"))
         }
     }
 }

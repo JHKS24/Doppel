@@ -5,6 +5,8 @@ import Foundation
 
 @MainActor protocol RecentContentRequesting: AnyObject {
     var status: ProductStatus? { get }
+    var isConnected: Bool { get }
+    var mainDeviceID: String? { get }
     func allows(_ feature: ProductFeature) -> Bool
     func request<T: Decodable & Sendable>(
         _ action: String, parameters: [String: String], feature: ProductFeature?, target: String?, as type: T.Type
@@ -15,6 +17,8 @@ import Foundation
 }
 
 extension RecentContentRequesting {
+    var isConnected: Bool { status?.connected == true }
+    var mainDeviceID: String? { status?.deviceID }
     func streamPreparedFile(_ file: ProductFile, to destination: URL, feature: ProductFeature, target: String)
         async throws -> Bool
     { false }
@@ -27,11 +31,58 @@ extension RecentContentRequesting {
 
 extension ProductService: RecentContentRequesting {}
 
+struct HomePhotoSelection {
+    private(set) var items: [ProductRecentItem] = []
+    private(set) var isRecent = true
+    private var knownCount = 0
+
+    mutating func update(_ page: ProductRecentPage, sort: ProductRecentSort, descending: Bool) {
+        let limit = RecentThumbnailPipeline.homeItems
+        let fewer = page.totalCount.map { $0 < knownCount } ?? false
+        knownCount = page.totalCount ?? page.items.count
+        let complete = !page.hasMore && (page.totalCount ?? 0) <= page.items.count
+        let newestFirst =
+            sort == .created && descending && (!complete || page.items.first?.createdAtMilliseconds != nil)
+        if page.items.isEmpty || newestFirst {
+            items = Array(page.items.prefix(limit))
+            isRecent = true
+        } else if complete, page.items.contains(where: { ($0.createdAtMilliseconds ?? $0.modifiedAtMilliseconds) > 0 })
+        {
+            let created = page.items.contains { $0.createdAtMilliseconds != nil }
+            func date(_ photo: ProductRecentItem) -> Int64 {
+                created ? photo.createdAtMilliseconds ?? 0 : photo.modifiedAtMilliseconds
+            }
+            items.removeAll(keepingCapacity: true)
+            for photo in page.items {
+                let index =
+                    items.firstIndex {
+                        date(photo) == date($0) ? photo.id < $0.id : date(photo) > date($0)
+                    } ?? items.count
+                if index < limit {
+                    items.insert(photo, at: index)
+                    if items.count > limit { items.removeLast() }
+                }
+            }
+            isRecent = true
+        } else if complete || fewer || !isRecent || items.count != limit {
+            items = Array(page.items.prefix(limit))
+            isRecent = false
+        }
+    }
+}
+
 @MainActor final class RecentContentController: ObservableObject {
     private(set) var receiveQueue: FileReceiveQueue
     let receiptHydration: FileReceiptHydration?
     let destinationAction = ReceiveDestinationAction()
-    private var verifiedPreview: (device: String, item: String, revision: String, file: ProductFile, url: URL)?
+    struct VerifiedPreview {
+        let device: String
+        let kind: ProductRecentKind
+        let item: String
+        let revision: String
+        let file: ProductFile
+        let url: URL
+    }
     private var receiveJobs: [String: UUID] = [:]
     private var contentDeviceID: String?
     var permitsAutomaticContentDownloads: () -> Bool = { true }
@@ -45,12 +96,21 @@ extension ProductService: RecentContentRequesting {}
     let fileSender = PhoneFileSender()
     @Published private(set) var pages: [ProductRecentKind: ProductRecentPage] = [:] { didSet { contentRevision &+= 1 } }
     private(set) var contentRevision: UInt64 = 0
+    private(set) var homePhotos = HomePhotoSelection()
     private(set) var fileRootFolders: [ProductRecentItem] = []
     @Published private(set) var loadErrors: [ProductRecentKind: String] = [:]
     @Published private(set) var thumbnails: [String: Data] = [:]
     @Published private(set) var thumbnailImages: [String: NSImage] = [:]
     @Published var range: ProductRecentRange = .all {
-        didSet { if oldValue != range { restoreOfflinePagesForSelectedRange() } }
+        didSet {
+            if oldValue != range {
+                if range.days == nil { homePhotos = HomePhotoSelection() }
+                restoreOfflinePagesForSelectedRange()
+            }
+        }
+    }
+    @Published var fileRange: ProductRecentRange = .all {
+        didSet { if oldValue != fileRange { restoreOfflinePagesForSelectedRange() } }
     }
     @Published var fileFolder = ""
     @Published var photoSort =
@@ -65,6 +125,7 @@ extension ProductService: RecentContentRequesting {}
     @Published private(set) var catalogStates: [ProductRecentKind: CatalogState] = [:]
     @Published private(set) var catalogFailures: [ProductRecentKind: CatalogFailure] = [:]
     @Published private(set) var thumbnailStates: [String: RecentThumbnailState] = [:]
+    private let catalogView = UUID().uuidString
     private var pageSequences: [ProductRecentKind: CatalogPageSequence] = [:]
     private var pagingKinds = Set<ProductRecentKind>()
     private var pageAccess: [ProductRecentKind: String] = [:]
@@ -86,6 +147,7 @@ extension ProductService: RecentContentRequesting {}
     private var scrollDown = true
     private var scrollReach = 0
     private var checkedAtTheTop = Set<ProductRecentKind>()
+    private var loadedRevisions: [ProductRecentKind: Int64] = [:]
     private enum Limits {
         static let pageItems = 100
         static let pageBytes: Int64 = 131_072
@@ -101,9 +163,23 @@ extension ProductService: RecentContentRequesting {}
     @Published private(set) var isBusy = false
     @Published private(set) var message = ""
     @Published private(set) var previewItem: ProductRecentItem?
-    @Published private(set) var previewURL: URL?
+    @Published private(set) var verifiedPreview: VerifiedPreview?
+    var previewURL: URL? { previewItem.flatMap { original(for: $0, kind: previewKind)?.url } }
     @Published private(set) var previewProgress: Double = 0
-    @Published private(set) var previewError: String?
+    enum PreviewError: Equatable {
+        case tooLarge
+        case transfer(FileTransferIssue)
+
+        var canRetry: Bool { self != .tooLarge }
+        var message: String {
+            switch self {
+            case .tooLarge: L10n.render("사진이 너무 커서 다운로드한 뒤 미리볼 수 있어요.")
+            case .transfer(.other): L10n.render("원본을 열 수 없어요. 폰 연결과 파일 접근 권한을 확인하세요.")
+            case .transfer(let issue): issue.message(.receive)
+            }
+        }
+    }
+    @Published private(set) var previewError: PreviewError?
     @Published private(set) var previewBusy = false
     @Published private(set) var previewNote = ""
     private var previewKind: ProductRecentKind = .photos
@@ -115,6 +191,7 @@ extension ProductService: RecentContentRequesting {}
     private var activeLoads: [ProductRecentKind: UUID] = [:]
     private struct LoadKey: Equatable {
         let scope: String
+        let revision: Int64?
         let offset: Int
         let appending: Bool
     }
@@ -129,7 +206,6 @@ extension ProductService: RecentContentRequesting {}
     private var previewGeneration = UUID()
     private var previewCopyTasks: [UUID: Task<Void, Never>] = [:]
     private var previewDirectory: URL?
-    private var previewReceiveCopy: Task<URL, Error>?
 
     init(
         service: any RecentContentRequesting, cache: PreviewDiskCache = .shared, library: SavedPhotoLibrary? = nil,
@@ -154,17 +230,26 @@ extension ProductService: RecentContentRequesting {}
         thumbnailPipeline.counters
     }
 
+    var photosLimited: Bool? {
+        if let status = service.status { return status.photosLimited }
+        return offlineContent[ProductRecentKind.photos.rawValue]?.photosLimited
+    }
+
     func offlineContentSnapshot() -> [String: OfflineRecentContent] {
         offlineContent
     }
     func restoreOfflineContent(_ content: [String: OfflineRecentContent], device: String) {
         guard !blockedDevices.contains(device), contentDeviceID == nil || contentDeviceID == device else { return }
         contentDeviceID = device
-        let initialRange =
-            pages.isEmpty && offlineContent.isEmpty
-            ? (content[ProductRecentKind.photos.rawValue] ?? content[ProductRecentKind.files.rawValue])
-                .flatMap { ProductRecentRange(rawValue: $0.range ?? $0.page.range) }
-            : nil
+        let first = pages.isEmpty && offlineContent.isEmpty
+        func saved(_ kind: ProductRecentKind) -> ProductRecentRange? {
+            guard first else { return nil }
+            return content[kind.rawValue].flatMap {
+                ProductRecentRange(rawValue: $0.folder.isEmpty ? $0.range ?? $0.page.range : $0.page.range)
+            }
+        }
+        let initialRange = saved(.photos)
+        let initialFileRange = saved(.files)
         for kind in [ProductRecentKind.photos, .files] {
             guard let incoming = content[kind.rawValue] else { continue }
             let stored = offlineContent[kind.rawValue] ?? incoming
@@ -184,6 +269,7 @@ extension ProductService: RecentContentRequesting {}
             }
         }
         if let initialRange { range = initialRange }
+        if let initialFileRange { fileRange = initialFileRange }
         restoreOfflinePagesForSelectedRange()
     }
     private func restoreOfflinePagesForSelectedRange() {
@@ -194,11 +280,15 @@ extension ProductService: RecentContentRequesting {}
                 restoredKinds.remove(kind)
                 catalogStates[kind] = nil
             }
-            guard pages[kind] == nil, let stored = offlineContent[kind.rawValue],
-                (stored.range ?? stored.page.range) == range.rawValue, stored.scope == scope(kind)
+            guard pages[kind] == nil, var stored = offlineContent[kind.rawValue],
+                stored.folder == (kind == .files ? fileFolder : ""),
+                (stored.folder.isEmpty ? stored.range ?? stored.page.range : stored.page.range)
+                    == catalogRange(kind).rawValue,
+                stored.scope == scope(kind, stored: stored)
             else { continue }
+            stored.range = catalogRange(kind).rawValue
             pages[kind] = stored.page
-            loadedScopes[kind] = stored.scope
+            loadedScopes[kind] = scope(kind, stored: stored)
             restoredKinds.insert(kind)
             continuesFromTop.remove(kind)
             catalogStates[kind] = .stale
@@ -206,7 +296,10 @@ extension ProductService: RecentContentRequesting {}
                 fileRootFolders = stored.page.items.filter { $0.isDirectory && $0.folder != nil }
             }
             if kind == .photos {
-                let warm = Array(stored.page.items.prefix(Limits.previewBatchItems))
+                homePhotos.update(
+                    stored.page, sort: stored.sort.flatMap(ProductRecentSort.init(rawValue:)) ?? photoSort,
+                    descending: stored.descending ?? photoDescending)
+                let warm = previewBatch(stored.page.items)
                 prefetchPreviewIDs.formUnion(warm.map(\.id))
                 startThumbnailLoading(warm)
             }
@@ -219,6 +312,7 @@ extension ProductService: RecentContentRequesting {}
             if pages.removeValue(forKey: kind) != nil { changed = true }
             if offlineContent.removeValue(forKey: kind.rawValue) != nil { changed = true }
             loadedScopes[kind] = nil
+            loadedRevisions[kind] = nil
             restoredKinds.remove(kind)
             checkedAtTheTop.remove(kind)
             activeLoads[kind] = nil
@@ -257,6 +351,7 @@ extension ProductService: RecentContentRequesting {}
         waiters.forEach { $0.resume() }
         offlineWriteTask?.cancel()
         offlineWriteTask = nil
+        loadedRevisions = [:]
         loadedScopes = [:]
         offlineContent = [:]
         contentDeviceID = nil
@@ -287,6 +382,7 @@ extension ProductService: RecentContentRequesting {}
     }
 
     private func clearThumbnails() {
+        homePhotos = HomePhotoSelection()
         thumbnailTask?.cancel()
         thumbnailTask = nil
         invalidateThumbnailGeneration()
@@ -318,16 +414,16 @@ extension ProductService: RecentContentRequesting {}
         previewTask = nil
         previewItem = nil
         cancelUnneededThumbnailBatch()
-        previewURL = nil
+        let copies =
+            verifiedPreview.map { receiveIDs(device: $0.device, item: $0.item, revision: $0.revision, kind: $0.kind) }
+            ?? []
         verifiedPreview = nil
         previewBusy = false
         previewNote = ""
         if let directory = previewDirectory {
-            let copying = previewReceiveCopy
-            previewReceiveCopy = nil
-            Task.detached(priority: .utility) {
+            Task.detached(priority: .utility) { [receiveQueue] in
                 await previousTask?.value
-                _ = await copying?.result
+                for id in copies { _ = await receiveQueue.result(for: id) }
                 try? FileManager.default.removeItem(at: directory)
             }
         }
@@ -345,21 +441,51 @@ extension ProductService: RecentContentRequesting {}
         if kind == .photos { ContentDownloadExecution.$userInitiated.withValue(true) { startThumbnailLoading([item]) } }
     }
 
-    func originalURL() async -> URL? {
-        if let previewURL { return previewURL }
-        guard let item = previewItem else { return nil }
-        let generation = previewGeneration
-        if let device = service.status?.deviceID ?? contentDeviceID {
-            let key = FileReceiptKey(deviceID: device, itemID: previewKind.rawValue + ":" + item.id)
-            let saved = await receiveQueue.receipts.verify(key, revision: ProductRoot.fileRevision(item))
-            guard generation == previewGeneration, !Task.isCancelled else { return nil }
-            if case .available(let url) = saved { return url }
+    private func currentDevice(_ device: String, kind: ProductRecentKind) -> Bool {
+        !blockedDevices.contains(device) && (service.mainDeviceID ?? contentDeviceID) == device
+            && (service.status?.deviceID ?? device) == device && service.status?.policy[kind.rawValue] != false
+    }
+
+    private func original(for item: ProductRecentItem, kind: ProductRecentKind) -> VerifiedPreview? {
+        guard let source = verifiedPreview, source.kind == kind, source.item == item.id,
+            source.revision == previewRevision(item), item.mime.baseMIMEType.hasPrefix("image/"),
+            contentDeviceID == source.device, currentDevice(source.device, kind: kind),
+            service.isConnected || FileManager.default.fileExists(atPath: source.url.path)
+        else { return nil }
+        return source
+    }
+
+    func receiveDevice(for items: [ProductRecentItem], kind: ProductRecentKind) -> String? {
+        guard !items.isEmpty else { return nil }
+        if service.isConnected, let device = service.status?.deviceID {
+            guard (contentDeviceID ?? device) == device, !blockedDevices.contains(device) else { return nil }
+            return device
         }
-        if previewTask == nil, let id = receiveID(for: item),
+        guard let device = contentDeviceID, items.allSatisfy({ original(for: $0, kind: kind)?.device == device }) else {
+            return nil
+        }
+        return device
+    }
+
+    func originalURL() async -> URL? {
+        guard let item = previewItem, let device = contentDeviceID, currentDevice(device, kind: previewKind) else {
+            return nil
+        }
+        if let previewURL { return previewURL }
+        let generation = previewGeneration
+        let key = fileReceiptKey(item, kind: previewKind)
+        let saved = await receiveQueue.receipts.verify(key, revision: ProductRoot.fileRevision(item))
+        guard generation == previewGeneration, currentDevice(device, kind: previewKind), !Task.isCancelled else {
+            return nil
+        }
+        if case .available(let url) = saved { return url }
+        if previewTask == nil, let id = receiveID(for: item, kind: previewKind),
             receiveQueue.transfers.contains(where: { $0.id == id && $0.running })
         {
             let saved = await receiveQueue.result(for: id)
-            guard generation == previewGeneration, !Task.isCancelled else { return nil }
+            guard generation == previewGeneration, currentDevice(device, kind: previewKind), !Task.isCancelled else {
+                return nil
+            }
             if let saved { return saved }
         }
         if previewTask == nil { downloadOriginal(item, kind: previewKind) }
@@ -380,13 +506,12 @@ extension ProductService: RecentContentRequesting {}
         previewCopyTasks.removeAll()
     }
 
-    func copyPreview() async {
+    func copyPreview(to pasteboard: NSPasteboard = .relay) async {
         previewNote = ""
+        guard let device = contentDeviceID, currentDevice(device, kind: previewKind) else { return }
         let queue = ClipboardImageCopyQueue.shared
         let ticket = queue.begin()
         let generation = previewGeneration
-        let device = service.status?.deviceID ?? contentDeviceID
-        let pasteboard = NSPasteboard.relay
         let request = PasteboardReplacement.beginRequest(for: pasteboard.name, changeCount: pasteboard.changeCount)
         let task = Task {
             defer {
@@ -395,9 +520,7 @@ extension ProductService: RecentContentRequesting {}
                 queue.cancel(ticket)
             }
             guard let url = await originalURL(), !Task.isCancelled, queue.isCurrent(ticket),
-                generation == previewGeneration, (service.status?.deviceID ?? contentDeviceID) == device,
-                device.map({ !blockedDevices.contains($0) }) ?? true,
-                service.status?.policy[previewKind.rawValue] != false,
+                generation == previewGeneration, currentDevice(device, kind: previewKind),
                 request.matches(changeCount: pasteboard.changeCount)
             else { return }
             let bytes: Data?
@@ -405,9 +528,7 @@ extension ProductService: RecentContentRequesting {}
                 bytes = try await queue.decode(ticket) { try ClipboardImageFile.png(at: url) }
             } catch is CancellationError { return } catch { bytes = nil }
             guard !Task.isCancelled, queue.isCurrent(ticket), generation == previewGeneration,
-                (service.status?.deviceID ?? contentDeviceID) == device,
-                device.map({ !blockedDevices.contains($0) }) ?? true,
-                service.status?.policy[previewKind.rawValue] != false,
+                currentDevice(device, kind: previewKind),
                 request.matches(changeCount: pasteboard.changeCount)
             else { return }
             guard let bytes else {
@@ -418,9 +539,7 @@ extension ProductService: RecentContentRequesting {}
                 to: pasteboard, request: request,
                 stillCurrent: {
                     queue.isCurrent(ticket) && generation == self.previewGeneration
-                        && (self.service.status?.deviceID ?? self.contentDeviceID) == device
-                        && (device.map({ !self.blockedDevices.contains($0) }) ?? true)
-                        && self.service.status?.policy[self.previewKind.rawValue] != false
+                        && self.currentDevice(device, kind: self.previewKind)
                 }, prepare: { [.png: bytes] })
             {
                 previewNote = L10n.render("복사됨")
@@ -439,7 +558,8 @@ extension ProductService: RecentContentRequesting {}
         _ item: ProductRecentItem, kind: ProductRecentKind, into directory: URL,
         ordinary job: FileTransferJob, exactName: Bool = false
     ) -> UUID? {
-        enqueueReceive(
+        guard job.deviceID == (service.status?.deviceID ?? contentDeviceID) else { return nil }
+        return enqueueReceive(
             item, kind: kind, into: directory, name: job.name, exactName: exactName, receipt: job.receipt,
             receiptRevision: job.revision,
             reconcile: job.reconcile, again: job.again
@@ -449,13 +569,17 @@ extension ProductService: RecentContentRequesting {}
         }
     }
 
-    func receiveID(for item: ProductRecentItem) -> UUID? {
+    func receiveID(for item: ProductRecentItem, kind: ProductRecentKind) -> UUID? {
         guard let device = service.status?.deviceID ?? contentDeviceID else { return nil }
-        let prefix = device + "|" + item.id + "|" + previewRevision(item) + "|"
-        let ids = Set(receiveJobs.filter { $0.key.hasPrefix(prefix) }.values)
+        let ids = receiveIDs(device: device, item: item.id, revision: previewRevision(item), kind: kind)
         return receiveQueue.transfers.first {
             ids.contains($0.id) && $0.state != .failed && $0.state != .cancelled && $0.state != .finished
         }?.id
+    }
+
+    private func receiveIDs(device: String, item: String, revision: String, kind: ProductRecentKind) -> Set<UUID> {
+        let prefix = device + "|" + kind.rawValue + "|" + item + "|" + revision + "|"
+        return Set(receiveJobs.filter { $0.key.hasPrefix(prefix) }.values)
     }
 
     func enqueueReceive(
@@ -465,40 +589,26 @@ extension ProductService: RecentContentRequesting {}
         again: (@MainActor (_ folder: URL?) -> FileTransferJob?)? = nil,
         download: @escaping @MainActor (ProductRecentItem, FileTransferAttempt) async throws -> URL
     ) -> UUID? {
-        guard let device = service.status?.deviceID, !blockedDevices.contains(device) else { return nil }
+        guard let device = receiveDevice(for: [item], kind: kind) else { return nil }
+        let ready = original(for: item, kind: kind)
         let revision = previewRevision(item)
         let localName = name ?? item.name
-        let key =
-            device + "|" + item.id + "|" + revision + "|" + (exactName ? "promise:" : "")
-            + directory.appendingPathComponent(localName).standardizedFileURL.path
-        let live = Set(receiveQueue.transfers.map(\.id))
-        receiveJobs = receiveJobs.filter { live.contains($0.value) }
-        if let id = receiveJobs[key], let row = receiveQueue.transfers.first(where: { $0.id == id }),
-            ![.failed, .cancelled, .finished].contains(row.state)
-        {
-            if row.state == .paused { receiveQueue.resume(id) }
-            return id
-        }
         let job = FileTransferJob(
             direction: .receive, name: localName, deviceID: device,
             receipt: receipt ?? FileReceiptKey(deviceID: device, itemID: item.id),
             revision: receiptRevision ?? revision,
             destination: directory, reconcile: reconcile, again: again
         ) { [weak self] attempt in
-            guard let self, service.status?.deviceID == device, !blockedDevices.contains(device) else {
-                throw ProductError.changedDevice
-            }
-            if !attempt.journaled, previewKind == kind, previewItem?.id == item.id,
+            guard let self, currentDevice(device, kind: kind) else { throw ProductError.changedDevice }
+            if ready == nil, !attempt.journaled, previewKind == kind, previewItem?.id == item.id,
                 previewItem.map({ previewRevision($0) }) == revision
             {
                 await previewTask?.value
             }
-            guard !Task.isCancelled, service.status?.deviceID == device, !blockedDevices.contains(device) else {
-                throw ProductError.changedDevice
-            }
-            guard !attempt.journaled, previewKind == kind, let source = verifiedPreview, source.device == device,
-                source.item == item.id, source.revision == revision
-            else {
+            try Task.checkCancellation()
+            guard currentDevice(device, kind: kind) else { throw ProductError.changedDevice }
+            guard !attempt.journaled, let source = ready ?? original(for: item, kind: kind) else {
+                guard service.isConnected else { throw ProductError.notConnected }
                 return try await ReceivedFileCommit.$requiresExactName.withValue(exactName) {
                     try await download(item, attempt)
                 }
@@ -519,7 +629,6 @@ extension ProductService: RecentContentRequesting {}
                 return try ReceivedFileCommit.publish(
                     staged: staging, directory: directory, name: localName, exactName: exactName)
             }
-            previewReceiveCopy = copyTask
             let saved = try await withTaskCancellationHandler {
                 try await copyTask.value
             } onCancel: {
@@ -531,6 +640,35 @@ extension ProductService: RecentContentRequesting {}
             attempt.registration = savedRegistration
             return saved
         }
+        return enqueue(job, for: item, kind: kind, exactName: exactName)
+    }
+
+    private func enqueue(
+        _ request: FileTransferJob, for item: ProductRecentItem, kind: ProductRecentKind, exactName: Bool
+    ) -> UUID? {
+        let device = request.deviceID
+        guard let directory = request.destination, currentDevice(device, kind: kind) else { return nil }
+        let key =
+            device + "|" + kind.rawValue + "|" + item.id + "|" + previewRevision(item) + "|"
+            + (exactName ? "promise:" : "")
+            + directory.appendingPathComponent(request.name).standardizedFileURL.path
+        let live = Set(receiveQueue.transfers.map(\.id))
+        receiveJobs = receiveJobs.filter { live.contains($0.value) }
+        if let id = receiveJobs[key], let row = receiveQueue.transfers.first(where: { $0.id == id }),
+            ![.failed, .cancelled, .finished].contains(row.state)
+        {
+            if row.state == .paused {
+                guard service.isConnected else { return nil }
+                receiveQueue.resume(id)
+            }
+            return id
+        }
+        var job = request
+        job.enqueueRetry = { [weak self] next in
+            guard let self, service.isConnected else { return nil }
+            let latest = pages[kind]?.items.first { $0.id == item.id } ?? item
+            return enqueue(next, for: latest, kind: kind, exactName: false)
+        }
         let id = receiveQueue.enqueue(job)
         receiveJobs[key] = id
         return id
@@ -540,7 +678,7 @@ extension ProductService: RecentContentRequesting {}
         previewBusy = true
         previewError = nil
         let generation = previewGeneration
-        let deviceID = service.status?.deviceID
+        let deviceID = service.isConnected ? service.status?.deviceID : nil
         previewTask = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -551,16 +689,17 @@ extension ProductService: RecentContentRequesting {}
             }
             do {
                 let feature: ProductFeature = kind == .photos ? .photos : .files
-                guard let deviceID, item.mime.hasPrefix("image/") else { throw ProductError.invalidFile }
+                guard let deviceID else { throw ProductError.notConnected }
+                guard item.mime.baseMIMEType.hasPrefix("image/") else { throw ProductError.invalidFile }
                 guard item.size <= Limits.originalBytes else {
-                    previewError = L10n.render("사진이 너무 커서 다운로드한 뒤 미리볼 수 있어요.")
+                    previewError = .tooLarge
                     return
                 }
                 let file = try await service.prepareRecent(item.id, kind: kind, target: deviceID, preview: true)
                 try Task.checkCancellation()
                 guard generation == previewGeneration, file.size > 0 else { throw ProductError.invalidFile }
                 guard file.size <= Limits.originalBytes else {
-                    previewError = L10n.render("사진이 너무 커서 다운로드한 뒤 미리볼 수 있어요.")
+                    previewError = .tooLarge
                     return
                 }
                 _ = try SharedFileManifest(
@@ -596,16 +735,18 @@ extension ProductService: RecentContentRequesting {}
                         }
                     }
                     try Task.checkCancellation()
-                    guard generation == previewGeneration, service.status?.deviceID == deviceID else {
+                    guard generation == previewGeneration, currentDevice(deviceID, kind: kind) else {
                         throw CancellationError()
                     }
                     let saved = try await storage.finish(file)
                     try Task.checkCancellation()
-                    guard generation == previewGeneration, service.status?.deviceID == deviceID else {
+                    guard generation == previewGeneration, currentDevice(deviceID, kind: kind) else {
                         throw CancellationError()
                     }
-                    previewURL = saved
-                    verifiedPreview = (deviceID, item.id, previewRevision(item), file, saved)
+                    verifiedPreview = VerifiedPreview(
+                        device: deviceID, kind: kind, item: item.id, revision: previewRevision(item), file: file,
+                        url: saved)
+                    previewBusy = false
                 } catch {
                     await storage.discard()
                     throw error
@@ -616,9 +757,7 @@ extension ProductService: RecentContentRequesting {}
             } catch is CancellationError {
             } catch {
                 if generation == previewGeneration {
-                    let issue = FileTransferIssue.classify(error, direction: .receive)
-                    previewError =
-                        issue == .other ? L10n.render("원본을 열 수 없어요. 폰 연결과 파일 접근 권한을 확인하세요.") : issue.message(.receive)
+                    previewError = .transfer(FileTransferIssue.classify(error, direction: .receive))
                 }
             }
         }
@@ -665,10 +804,10 @@ extension ProductService: RecentContentRequesting {}
                 }
             }
             guard !Task.isCancelled, scope(kind) == expectedScope,
-                loadErrors[kind] == nil, let page = pages[kind], page.hasMore
+                let page = pages[kind], page.hasMore
             else { return }
             await loadMore(kind)
-            if pages[kind]?.nextOffset == page.nextOffset { return }
+            if loadErrors[kind] != nil || pages[kind]?.nextOffset == page.nextOffset { return }
         }
     }
 
@@ -762,17 +901,30 @@ extension ProductService: RecentContentRequesting {}
         if kind == .photos { photoDescending = value } else { fileDescending = value }
         defaults.set(value, forKey: kind.rawValue + ".descending")
     }
+    func catalogRevision(_ kind: ProductRecentKind) -> Int64? {
+        kind == .photos ? service.status?.photoLibraryRevision : service.status?.fileLibraryRevision
+    }
+    private func libraryChanged(_ kind: ProductRecentKind) -> Bool {
+        catalogRevision(kind).map { $0 != loadedRevisions[kind] } == true
+    }
+    func folderScan(_ kind: ProductRecentKind) -> String? {
+        guard loadedScopes[kind] == scope(kind), !restoredKinds.contains(kind), !libraryChanged(kind) else {
+            return nil
+        }
+        return scanIDs[kind]
+    }
     func loadIfNeeded(_ kind: ProductRecentKind, automatic: Bool = false) async {
         if restoredKinds.contains(kind), service.status?.connected != true { return }
+        let checkedOnlyAtTop = checkedAtTheTop.contains(kind)
         if restoredKinds.contains(kind) || loadedScopes[kind] != scope(kind) || pages[kind] == nil {
             if automatic {
                 await refresh(kind, automatic: true)
             } else {
                 await ContentDownloadExecution.$userInitiated.withValue(true) { await refresh(kind) }
             }
-        } else if !automatic, checkedAtTheTop.contains(kind), service.status?.connected == true {
+        } else if !automatic, checkedOnlyAtTop || libraryChanged(kind), service.status?.connected == true {
             await ContentDownloadExecution.$userInitiated.withValue(true) {
-                await refresh(kind, keepingLoaded: true, everyLoadedPage: true)
+                await refresh(kind, keepingLoaded: true, everyLoadedPage: checkedOnlyAtTop)
             }
         }
     }
@@ -780,7 +932,7 @@ extension ProductService: RecentContentRequesting {}
         guard (service.status?.deviceID ?? contentDeviceID) == device, !blockedDevices.contains(device) else { return }
         checkedAtTheTop.insert(.files)
         let mime = FileTransferMetadata.mimeType(for: url)
-        if mime.hasPrefix("image/") || mime.hasPrefix("video/") { checkedAtTheTop.insert(.photos) }
+        if mime.isPhotoOrVideoMIMEType { checkedAtTheTop.insert(.photos) }
     }
     func warmAfterConnection() async {
         let generation = UUID()
@@ -790,8 +942,18 @@ extension ProductService: RecentContentRequesting {}
         await loadIfNeeded(.photos, automatic: true)
         if !Task.isCancelled, generation == warmGeneration { await thumbnailTask?.value }
     }
-    private func scope(_ kind: ProductRecentKind) -> String {
-        "\(range.rawValue)|\(kind == .files ? fileFolder : "")|\(service.status?.deviceID ?? contentDeviceID ?? "")|\(sort(kind).rawValue)|\(descending(kind))"
+    func catalogRange(_ kind: ProductRecentKind) -> ProductRecentRange {
+        kind == .files ? fileRange : range
+    }
+    func setCatalogRange(_ value: ProductRecentRange, kind: ProductRecentKind) {
+        if kind == .files { fileRange = value } else { range = value }
+    }
+    private func scope(_ kind: ProductRecentKind, stored: OfflineRecentContent? = nil) -> String {
+        let period = stored?.range ?? stored?.page.range ?? catalogRange(kind).rawValue
+        let order = stored?.sort ?? sort(kind).rawValue
+        let reverse = stored?.descending ?? descending(kind)
+        return
+            "\(period)|\(kind == .files ? fileFolder : "")|\(service.status?.deviceID ?? contentDeviceID ?? "")|\(order)|\(reverse)"
     }
     private func previewRevision(_ item: ProductRecentItem) -> String {
         "2:\(item.modifiedAtMilliseconds):\(item.size)"
@@ -802,14 +964,14 @@ extension ProductService: RecentContentRequesting {}
         everyLoadedPage: Bool = false
     ) async {
         if let currentDevice = service.status?.deviceID, blockedDevices.contains(currentDevice) { return }
-        let requestedRange: ProductRecentRange = kind == .files && !fileFolder.isEmpty ? .all : range
-        let selectedRange = range
+        let requestedRange = catalogRange(kind)
+        let revision = catalogRevision(kind)
         let folder = kind == .files ? fileFolder : ""
         let deviceID = service.status?.deviceID
         let requestedSort = sort(kind)
         let requestedDescending = descending(kind)
         let scope = self.scope(kind)
-        let key = LoadKey(scope: scope, offset: offset, appending: appending)
+        let key = LoadKey(scope: scope, revision: revision, offset: offset, appending: appending)
         if activeLoadKeys[kind] == key, let pending = activeLoads[kind] {
             await withCheckedContinuation { loadWaiters[pending, default: []].append($0) }
             if everyLoadedPage, !Task.isCancelled, self.scope(kind) == scope {
@@ -824,21 +986,18 @@ extension ProductService: RecentContentRequesting {}
         let kept =
             (keepingLoaded || restored) && !appending && sameScope
             ? pages[kind].flatMap { $0.items.isEmpty ? nil : $0 } : nil
-        let keptState = (
-            sequence: pageSequences[kind], paging: pagingKinds.contains(kind), access: pageAccess[kind],
-            scan: scanIDs[kind]
-        )
+        let keptState = (sequence: pageSequences[kind], paging: pagingKinds.contains(kind), access: pageAccess[kind])
+        let previous = (state: catalogStates[kind], failure: catalogFailures[kind], error: loadErrors[kind])
         var anchored =
-            kept != nil && (keptState.paging || restored) && !everyLoadedPage && requestedDescending
-            && requestedSort != .name
+            kept != nil && (keptState.paging || restored) && !everyLoadedPage && !libraryChanged(kind)
+            && requestedDescending && requestedSort != .name
         var published = false
         if !appending {
-            scanIDs[kind] = UUID().uuidString
-            pageSequences[kind] = CatalogPageSequence()
+            pageSequences[kind] = CatalogPageSequence(retaining: anchored ? keptState.sequence?.snapshot : nil)
             pagingKinds.remove(kind)
             pageAccess[kind] = nil
         }
-        let scan = scanIDs[kind] ?? UUID().uuidString
+        let scan = (appending ? scanIDs[kind] : nil) ?? UUID().uuidString
         var desiredCount = anchored ? Limits.pageItems : max(Limits.pageItems, kept?.items.count ?? 0)
         let token = UUID()
         activeLoads[kind] = token
@@ -854,12 +1013,12 @@ extension ProductService: RecentContentRequesting {}
             if sameScope, !published, activeLoads[kind] == token {
                 pageSequences[kind] = keptState.sequence
                 pageAccess[kind] = keptState.access
-                scanIDs[kind] = keptState.scan
                 if keptState.paging { pagingKinds.insert(kind) } else { pagingKinds.remove(kind) }
                 if catalogStates[kind] == .loading, let page = pages[kind] {
                     catalogStates[kind] = keptState.paging ? (page.hasMore ? .partial : .complete) : .legacyRange
                 }
             }
+            if !published, activeLoads[kind] == token, catalogStates[kind] == .loading { catalogStates[kind] = nil }
             if activeLoads[kind] == token {
                 activeLoads[kind] = nil
                 activeLoadKeys[kind] = nil
@@ -875,15 +1034,16 @@ extension ProductService: RecentContentRequesting {}
             var caughtUp = false
             func readPage(after sequence: CatalogPageSequence) async throws -> CatalogRead? {
                 var sequence = sequence
+                var query: [String: V2JSONValue] = [
+                    "kind": .string(kind.rawValue), "range": .string(requestedRange.rawValue),
+                    "folder": .string(folder),
+                    "sort": .string(requestedSort.rawValue), "direction": .string(requestedDescending ? "desc" : "asc"),
+                    "catalogView": .string(catalogView),
+                ]
+                if let retained = sequence.retainedSnapshot { query["retainedSnapshot"] = .string(retained) }
                 let request = try V2PageRequest(
                     requestID: UUID().uuidString.lowercased(), domain: kind == .photos ? .photos : .files,
-                    query: [
-                        "kind": .string(kind.rawValue), "range": .string(requestedRange.rawValue),
-                        "folder": .string(folder),
-                        "sort": .string(requestedSort.rawValue),
-                        "direction": .string(requestedDescending ? "desc" : "asc"),
-                    ],
-                    cursor: sequence.cursor,
+                    query: query, cursor: sequence.cursor,
                     budgetBytes: anchored && AutomaticReadExecution.prefetch
                         ? Limits.automaticCheckBytes : Limits.pageBytes)
                 let page: V2Page = try await service.request(
@@ -953,13 +1113,12 @@ extension ProductService: RecentContentRequesting {}
                     if next.pagingAvailable == true {
                         guard activeLoads[kind] == token, self.scope(kind) == scope else { return }
                         pagingKinds.insert(kind)
-                        pageSequences[kind] = CatalogPageSequence()
                         pageAccess[kind] = next.access
                         continue
                     }
                 }
                 try Task.checkCancellation()
-                guard activeLoads[kind] == token, range == selectedRange,
+                guard activeLoads[kind] == token, catalogRange(kind) == requestedRange,
                     kind != .files || fileFolder == folder, service.status?.deviceID == deviceID,
                     sort(kind) == requestedSort, descending(kind) == requestedDescending
                 else { return }
@@ -994,6 +1153,13 @@ extension ProductService: RecentContentRequesting {}
             }
             var seen = Set<String>()
             let items = combined.filter { seen.insert($0.id).inserted }
+            if !appending {
+                if kind == .photos, requestedRange.days == nil, let revision, revision != loadedRevisions[kind] {
+                    homePhotos = HomePhotoSelection()
+                }
+                scanIDs[kind] = scan
+                loadedRevisions[kind] = revision
+            }
             if !appending, continued, AutomaticReadExecution.prefetch { checkedAtTheTop.insert(kind) }
             if let kept, continued, !restored, items == kept.items { return }
             if kind == .files && folder.isEmpty {
@@ -1006,16 +1172,19 @@ extension ProductService: RecentContentRequesting {}
                 } else {
                     pageSequences[kind] = keptState.sequence
                     pageAccess[kind] = keptState.access
-                    scanIDs[kind] = keptState.scan
                 }
                 next = ProductRecentPage(
                     items: [], range: next.range, access: restored ? next.access : kept.access, hasMore: kept.hasMore,
                     nextOffset: kept.nextOffset + items.count - kept.items.count, totalCount: next.totalCount)
             }
             published = true
-            pages[kind] = ProductRecentPage(
+            let page = ProductRecentPage(
                 items: items, range: next.range, access: next.access,
                 hasMore: next.hasMore, nextOffset: next.nextOffset, totalCount: next.totalCount)
+            if kind == .photos, requestedRange.days == nil {
+                homePhotos.update(page, sort: requestedSort, descending: requestedDescending)
+            }
+            pages[kind] = page
             loadedScopes[kind] = scope
             contentDeviceID = deviceID
             restoredKinds.remove(kind)
@@ -1026,7 +1195,8 @@ extension ProductService: RecentContentRequesting {}
                     items: offlineRows,
                     range: next.range, access: next.access, hasMore: next.hasMore || offlineRows.count < items.count,
                     nextOffset: offlineRows.count, totalCount: next.totalCount), folder: folder,
-                range: selectedRange.rawValue, sort: requestedSort.rawValue, descending: requestedDescending)
+                range: requestedRange.rawValue, sort: requestedSort.rawValue, descending: requestedDescending,
+                photosLimited: kind == .photos ? service.status?.photosLimited : nil)
             if let deviceID { writeOfflineContent(deviceID, whenPagingStops: appending) }
             if let deviceID {
                 await receiptHydration?.load(
@@ -1053,14 +1223,20 @@ extension ProductService: RecentContentRequesting {}
                     clearScrollPrefetch()
                     attemptedPreviewIDs = []
                 }
-                let warm = Array((appending ? fetched : items).prefix(Limits.previewBatchItems))
+                let warm = previewBatch(appending ? fetched : items)
                 prefetchPreviewIDs.formUnion(warm.map(\.id))
                 startThumbnailLoading(warm + items.filter { visiblePreviewIDs.contains($0.id) })
             }
-        } catch is CancellationError {
-            if activeLoads[kind] == token { message = countMessage(kind) }
+        } catch let error where error is CancellationError || Task.isCancelled {
+            guard activeLoads[kind] == token else { return }
+            if sameScope, !published {
+                catalogStates[kind] = previous.state
+                catalogFailures[kind] = previous.failure
+                loadErrors[kind] = previous.error
+            }
+            message = loadErrors[kind] ?? countMessage(kind)
         } catch {
-            guard activeLoads[kind] == token, !Task.isCancelled else { return }
+            guard activeLoads[kind] == token else { return }
             message = error.localizedDescription
             loadErrors[kind] = message
             catalogFailures[kind] = CatalogFailure(error)
@@ -1083,6 +1259,14 @@ extension ProductService: RecentContentRequesting {}
 
     private func askedThumbnail(_ item: ProductRecentItem) -> Bool {
         urgentThumbnail(item) || manualPreviewIDs.contains(item.id)
+    }
+
+    private func previewBatch(_ rows: [ProductRecentItem]) -> [ProductRecentItem] {
+        let first = rows.prefix(Limits.previewBatchItems)
+        let missing = homePhotos.items.filter { photo in
+            thumbnailRevisions[photo.id] != previewRevision(photo) && !first.contains { $0.id == photo.id }
+        }
+        return missing + first.prefix(Limits.previewBatchItems - missing.count)
     }
 
     private func startThumbnailLoading(_ items: [ProductRecentItem]) {
@@ -1190,7 +1374,7 @@ extension ProductService: RecentContentRequesting {}
                     guard let item = requested[value.id] else { continue }
                     guard thumbnailIsWanted(item.id) else {
                         if value.error == nil, let bytes = value.data, !bytes.isEmpty,
-                            bytes.count <= Limits.thumbnailBytes, value.mime == "image/jpeg"
+                            bytes.count <= Limits.thumbnailBytes, value.mime?.baseMIMEType == "image/jpeg"
                         {
                             try? await previewCache.write(
                                 bytes, device: target, namespace: "photo", id: item.id, revision: previewRevision(item))
@@ -1202,7 +1386,7 @@ extension ProductService: RecentContentRequesting {}
                         continue
                     }
                     guard let bytes = value.data, !bytes.isEmpty, bytes.count <= Limits.thumbnailBytes,
-                        value.mime == "image/jpeg"
+                        value.mime?.baseMIMEType == "image/jpeg"
                     else {
                         thumbnailStates[item.id] = .failed(.invalidImage)
                         continue
@@ -1293,7 +1477,7 @@ extension ProductService: RecentContentRequesting {}
         for id in thumbnailPipeline.insert(
             id: item.id, encodedByteCount: bytes.count,
             decodedByteCount: decoded.bytesPerRow * decoded.height,
-            keeping: Set((pages[.photos]?.items ?? []).prefix(RecentThumbnailPipeline.homeItems).map(\.id)))
+            keeping: Set(homePhotos.items.map(\.id)))
         {
             thumbnails.removeValue(forKey: id)
             thumbnailImages.removeValue(forKey: id)
@@ -1398,7 +1582,12 @@ extension ProductService: RecentContentRequesting {}
                 ? L10n.render("폰에서 사진 접근을 허용해 주세요.")
                 : L10n.render("폰에서 파일 접근을 허용해 주세요.")
         case "folder_required": L10n.render("폰에서 파일 접근을 허용해 주세요.")
-        default: range == .thirtyDays ? L10n.render("최근 30일 항목이 없어요.") : L10n.render("표시할 항목이 없어요.")
+        default:
+            switch catalogRange(kind) {
+            case .thirtyDays: L10n.render("최근 30일 항목이 없어요.")
+            case .dates: L10n.render("이 기간의 항목이 없어요.")
+            case .all: L10n.render("표시할 항목이 없어요.")
+            }
         }
     }
 }

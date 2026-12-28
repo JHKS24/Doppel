@@ -261,8 +261,13 @@ internal class HelperPhoneShellLifecycle(private val leaseMs: Long) {
         phase = HelperPhoneShellPhase.COMMITTED; return true
     }
     fun renew(next: Long, now: Long): Boolean {
-        if (phase !in setOf(HelperPhoneShellPhase.READY, HelperPhoneShellPhase.COMMITTED) || next <= sequence || now >= leaseDeadlineMs) return false
-        sequence = next; leaseDeadlineMs = now + leaseMs; return true
+        if (phase == HelperPhoneShellPhase.STARTING || next <= sequence) return false
+        if (phase != HelperPhoneShellPhase.FINISHED) {
+            if (now >= leaseDeadlineMs) return false
+            leaseDeadlineMs = now + leaseMs
+        }
+        sequence = next
+        return true
     }
     fun cancel(): HelperPhoneShellAction = when (phase) {
         HelperPhoneShellPhase.STARTING, HelperPhoneShellPhase.READY -> { phase = HelperPhoneShellPhase.FINISHED; HelperPhoneShellAction.CANCEL_BEFORE_START }

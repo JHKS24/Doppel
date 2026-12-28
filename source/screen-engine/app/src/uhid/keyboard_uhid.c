@@ -20,7 +20,8 @@
 
 static void
 sc_keyboard_uhid_send_input(struct sc_keyboard_uhid *kb,
-                            const struct sc_hid_input *hid_input) {
+                            const struct sc_hid_input *hid_input,
+                            const struct sc_key_event *event) {
     struct sc_control_msg msg;
     msg.type = SC_CONTROL_MSG_TYPE_UHID_INPUT;
     msg.uhid_input.id = hid_input->hid_id;
@@ -28,6 +29,9 @@ sc_keyboard_uhid_send_input(struct sc_keyboard_uhid *kb,
     assert(hid_input->size <= SC_HID_MAX_SIZE);
     memcpy(msg.uhid_input.data, hid_input->data, hid_input->size);
     msg.uhid_input.size = hid_input->size;
+    msg.uhid_input.key_usage = event ? event->scancode : 0;
+    msg.uhid_input.key_down = event && event->action == SC_ACTION_DOWN;
+    msg.uhid_input.key_caps = kb->device_mod & SC_MOD_CAPS;
 
     if (!sc_controller_push_msg(kb->controller, &msg)) {
         LOGE("Could not push UHID_INPUT message (key)");
@@ -49,8 +53,8 @@ sc_keyboard_uhid_switch_language(struct sc_keyboard_uhid *kb) {
     if (slot == press.size) return;
     press.data[0] = 2;
     press.data[slot] = SC_SCANCODE_SPACE;
-    sc_keyboard_uhid_send_input(kb, &press);
-    sc_keyboard_uhid_send_input(kb, &restore);
+    sc_keyboard_uhid_send_input(kb, &press, NULL);
+    sc_keyboard_uhid_send_input(kb, &restore, NULL);
 }
 
 static void
@@ -75,7 +79,7 @@ sc_keyboard_uhid_synchronize_mod(struct sc_keyboard_uhid *kb) {
 
         LOGV("HID keyboard state synchronized");
 
-        sc_keyboard_uhid_send_input(kb, &hid_input);
+        sc_keyboard_uhid_send_input(kb, &hid_input, NULL);
     }
 }
 
@@ -108,7 +112,7 @@ sc_key_processor_process_key(struct sc_key_processor *kp,
             // change the modifiers)
             sc_keyboard_uhid_synchronize_mod(kb);
         }
-        sc_keyboard_uhid_send_input(kb, &hid_input);
+        sc_keyboard_uhid_send_input(kb, &hid_input, event);
     }
 }
 

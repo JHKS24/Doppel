@@ -93,7 +93,9 @@ extension ProductRoot {
     func closeScreenSessionsForApplicationQuit() async -> ScreenGuardReleaseActionState {
         appWindows.stopAll(reason: .applicationQuit)
         mirror.stop(reason: .applicationQuit)
-        return await mirror.protection.finishPendingRelease()
+        let release = await mirror.protection.finishPendingRelease()
+        await mirror.finishInputRelease()
+        return release
     }
 
     @discardableResult func wakePhoneScreen() async -> PhoneWakeOutcome? {
@@ -125,9 +127,10 @@ extension ProductRoot {
                 self.mirror.protection.offerWakeUndo(release: released, outcome: outcome)
                 self.activity.reportPhoneWake(outcome)
             } catch {
+                guard self.mainEpoch == epoch else { return }
                 let outcome = PhoneWakeOutcome.failed(.classify(error))
                 wakeOutcome = outcome
-                if self.mainEpoch == epoch { self.activity.reportPhoneWake(outcome) }
+                self.activity.reportPhoneWake(outcome)
             }
         }
         lastWakeReleasedCover = released != nil && released == mirror.protection.confirmedWakeRelease
@@ -176,7 +179,7 @@ extension ProductRoot {
         applicationLaunchAttempts.begin(
             id: attemptID, deviceID: identity, package: packageName, recordRecent: recordRecent)
         appWindows.showPresentationState(.preparing, for: packageName)
-        pendingScreenApplication = (attemptID, packageName, identity, activateApplication)
+        pendingScreenApplication = (attemptID, packageName, identity, activateApplication, false)
         let openingScreen = !mirror.wantsScreen
         if openingScreen {
             mobileData.resetScreenTransportAttempts()
@@ -350,10 +353,8 @@ extension ProductRoot {
                         options: preferences.policy.mobileScreenOptions, internet: false)
                 }
             }
-            if !standaloneADB, directADB == nil, !mirror.blocksAutomaticPreparation,
-                service.activeTransport == .mobileData
-            {
-                if wantsMirror {
+            if !standaloneADB, directADB == nil, service.activeTransport == .mobileData {
+                if wantsMirror, !mirror.blocksAutomaticPreparation {
                     try await mirror.prepareForRecovery(deviceID: identity) { try await mobileData.prepareScreen() }
                 } else {
                     try await mobileData.prepareScreen()
@@ -373,6 +374,13 @@ extension ProductRoot {
                     applicationLaunchAttempts.finish(id: request.id, acknowledged: false)
                     pendingScreenApplication = nil
                     return
+                }
+                if case .screenOff = mirror.state, !request.wakeRequested {
+                    pendingScreenApplication?.wakeRequested = true
+                    openingApplication = request.id
+                    try await mirror.wakeForApplication { try await service.wakeDisplay() }
+                    guard generation == screenGeneration, pendingScreenApplication?.id == request.id else { return }
+                    openingApplication = nil
                 }
                 if case .awaitingFrame = mirror.state {
                     appWindows.showPresentationState(.waitingForFrame, for: request.package)

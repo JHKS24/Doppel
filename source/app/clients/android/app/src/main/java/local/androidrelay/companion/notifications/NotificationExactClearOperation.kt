@@ -61,6 +61,7 @@ internal class NotificationExactClearOperation(val request: V2ClearAllRequest, s
             val active = byID[item.id]
             if (active == null) outcomes[item.id] = V2ClearOutcome.DISMISSED
             else if (active.revision != item.logicalRevision) outcomes[item.id] = V2ClearOutcome.STALE
+            else if (!active.clearable) outcomes[item.id] = V2ClearOutcome.NOT_CLEARABLE
         }
         val selected = request.items.associate { it.id to it.logicalRevision }
         val (summaries, childrenFirst) = request.items.partition { byID[it.id]?.summary == true }

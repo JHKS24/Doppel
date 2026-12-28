@@ -27,6 +27,8 @@ internal object PermissionRequestPresentation {
         PermissionCategory.PHONE_PHOTOS -> "사진"
         PermissionCategory.PHONE_BLUETOOTH -> "주변 기기"
         PermissionCategory.PHONE_DND -> "방해 금지 접근"
+        PermissionCategory.PHONE_FILES -> "파일"
+        PermissionCategory.PHONE_ACCESSIBILITY -> "접근성(화면 가리기)"
         PermissionCategory.MAC_ACCESSIBILITY -> "손쉬운 사용"
         PermissionCategory.MAC_SCREEN_RECORDING -> "화면 기록"
     })
@@ -99,10 +101,19 @@ internal object PermissionRequestPresentation {
         PermissionCategory.PHONE_MESSAGES -> "messages"
         PermissionCategory.PHONE_NOTIFICATIONS -> "notifications"
         PermissionCategory.PHONE_PHOTOS -> "photos"
+        PermissionCategory.PHONE_FILES -> "files"
         else -> null
     }
 
     fun waiting(records: List<PermissionRequestRecord>) = records.filter { it.snapshot.status.pending }
+
+    fun listed(records: List<PermissionRequestRecord>): List<PermissionRequestRecord> {
+        val finished = records.filterNot { it.snapshot.status.pending }.takeLast(VISIBLE_RECORDS)
+        return records.filter { it.snapshot.status.pending || it in finished }.asReversed()
+    }
+
+    fun homeNotice(records: List<PermissionRequestRecord>, profiles: () -> Collection<local.androidrelay.companion.relay.RelayPairingProfile>) =
+        notice(records) { peerName(it.owner, profiles()) ?: UiText.text("확인되지 않은 Mac") }
 
     fun notice(records: List<PermissionRequestRecord>, requester: (PermissionRequestRecord) -> String): Pair<String, String>? {
         val waiting = waiting(records)
@@ -111,6 +122,31 @@ internal object PermissionRequestPresentation {
             else UiText.format("권한 요청 {0}개가 기다리고 있어요", waiting.size)
         return UiText.text("Mac의 권한 요청") to detail
     }
+}
+
+internal class PermissionRequestArrivals {
+    private var seen: Set<String>? = null
+
+    fun restart() { seen = null }
+
+    fun next(records: List<PermissionRequestRecord>): String? {
+        val waiting = records.filter { it.snapshot.status == PermissionRequestStatus.PENDING }.map { it.ticket }.toSet()
+        val known = seen
+        if (known == null) { seen = waiting; return null }
+        val arrived = waiting.firstOrNull { it !in known }
+        seen = known.intersect(waiting) + setOfNotNull(arrived)
+        return arrived
+    }
+
+    fun returned(continuing: Boolean, records: List<PermissionRequestRecord>) {
+        if (continuing) return
+        restart()
+        next(records)
+    }
+
+    fun pick(asked: String?, records: List<PermissionRequestRecord>): String? =
+        asked?.takeIf { ticket -> records.any { it.ticket == ticket && it.snapshot.status == PermissionRequestStatus.PENDING } }
+            ?: next(records)
 }
 
 internal data class PermissionRequestRowModel(
@@ -168,6 +204,21 @@ internal class IncomingPermissionDecisions(
 
     val attempt: String? get() = current?.ticket
 
+    private var opened = false
+    val opening: Boolean get() = opened && current != null
+    fun resumed() { opened = false }
+
+    var settingsTicket: String? = null
+        private set
+
+    fun settingsOpened(ticket: String) { settingsTicket = ticket }
+
+    fun settingsClosed() {
+        val ticket = settingsTicket ?: return
+        settingsTicket = null
+        perform(ticket, PermissionRequestChoice.FINISHED)
+    }
+
     fun update(rows: List<PermissionRequestRecord>) {
         records = rows
         current?.let { attempt ->
@@ -178,7 +229,7 @@ internal class IncomingPermissionDecisions(
     fun choices(record: PermissionRequestRecord, continuation: PermissionRequestContinuation? = null,
                 currentPairingID: String? = null): List<PermissionRequestChoice> {
         val base = PermissionRequestPresentation.choices(record.snapshot.status, PermissionRequestDirection.INCOMING)
-            .filter { it != PermissionRequestChoice.APPROVE || current == null }
+            .filter { it != PermissionRequestChoice.APPROVE || current?.flow == null }
         return if (continuation != null && continuation.ticket == record.ticket && canContinue(continuation, currentPairingID))
             base + PermissionRequestChoice.CONTINUE else base
     }
@@ -203,9 +254,7 @@ internal class IncomingPermissionDecisions(
     }
 
     private fun canContinue(continuation: PermissionRequestContinuation, currentPairingID: String?): Boolean {
-        if (continuation.state(records, currentPairingID) != PermissionRequestContinuation.State.CURRENT) return false
-        val attempt = current ?: return true
-        return attempt.ticket == continuation.ticket && attempt.flow == null
+        return continuation.state(records, currentPairingID) == PermissionRequestContinuation.State.CURRENT && current?.flow == null
     }
 
     private fun start(ticket: String, launch: (String) -> Unit) {
@@ -218,6 +267,7 @@ internal class IncomingPermissionDecisions(
         val ended = endedWhileStarting
         endedWhileStarting = null
         if (flow != null && flow === ended) { current = null; complete(ticket) } else current = Attempt(ticket, flow)
+        opened = current != null
     }
 
     fun localFlowFinished(flow: Any) {

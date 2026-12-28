@@ -221,7 +221,7 @@ struct MirrorV4LookSections<Drawer: View>: View {
                             name(.title, entry.item),
                             isOn: Binding(get: { entry.shown }, set: { model.setV4Shown(.title, entry.item, $0) })
                         )
-                        .labelsHidden().settingsSwitch()
+                        .settingsSwitchOnly()
                     }
                 }
             }

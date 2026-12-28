@@ -10,6 +10,7 @@ struct MessageSendDetail: Codable, Equatable, Sendable {
     enum Failure: String, Codable, Sendable {
         case permission, sim, size, space, unsupported, groupUnsupported, participantsUnknown, deviceChanged, expired,
             storage, unavailable, disabled, paused, identity, corrupt, cancelled
+        var needsEditing: Bool { self == .size || self == .corrupt }
         init(_ error: Error) {
             if error is MessageSizeFailure {
                 self = .size
@@ -44,9 +45,11 @@ struct MessageSendDetail: Codable, Equatable, Sendable {
 
 struct PersistedMessageDraft: Codable, Sendable {
     var text: String
-    var subscriptionID: String
+    var subscriptionID: String?
     var attachmentURL: URL?
     var attachmentTransferID: String?
+    var attachmentSource: MessageAttachmentsController.SourceFile?
+    var recipient: String?
 }
 struct PersistedOutgoingMessage: Codable, Sendable {
     var id: String
@@ -58,7 +61,9 @@ struct PersistedOutgoingMessage: Codable, Sendable {
     var attachmentName: String?
     var attachmentURL: URL?
     var attachmentTransferID: String?
+    var attachmentSource: MessageAttachmentsController.SourceFile?
     var providerID: String?
+    var providerPresent: Bool?
     var detail: MessageSendDetail
 }
 struct MessageJournalRecoveryNotice: Codable, Equatable, Identifiable, Sendable {
@@ -71,6 +76,7 @@ struct MessageJournalSnapshot: Codable, Sendable {
     var outgoing: [PersistedOutgoingMessage] = []
     var recipient = ""
     var pendingRecoveryNotice: MessageJournalRecoveryNotice?
+    var isEmpty: Bool { drafts.isEmpty && outgoing.isEmpty && recipient.isEmpty && pendingRecoveryNotice == nil }
 }
 
 actor MessageJournalStore {
@@ -169,12 +175,13 @@ extension ProductPhoneModel {
             pendingRecoveryNotice: messageJournalRecoveryNotice)
         for key in draftKeys {
             let draft = drafts[key]
-            guard !draft.text.isEmpty || !draft.subscriptionID.isEmpty || draft.attachment?.fileURL != nil else {
+            guard !draft.text.isEmpty || draft.subscriptionID != nil || draft.attachment?.fileURL != nil else {
                 continue
             }
             result.drafts[key] = PersistedMessageDraft(
                 text: draft.text, subscriptionID: draft.subscriptionID,
-                attachmentURL: draft.attachment?.fileURL, attachmentTransferID: draft.attachment?.verifiedTransferID)
+                attachmentURL: draft.attachment?.fileURL, attachmentTransferID: draft.attachment?.verifiedTransferID,
+                attachmentSource: draft.attachment?.uploadedSource, recipient: draftRecipient(for: key))
         }
         result.outgoing = outgoingMessages.compactMap { item in
             var detail = sendDetails[item.id] ?? MessageSendDetail()
@@ -188,7 +195,8 @@ extension ProductPhoneModel {
                 attachmentName: confirmed ? nil : item.attachmentName,
                 attachmentURL: confirmed ? nil : outgoingAttachments[item.id]?.fileURL,
                 attachmentTransferID: confirmed ? nil : outgoingAttachments[item.id]?.verifiedTransferID,
-                providerID: item.providerID, detail: detail)
+                attachmentSource: confirmed ? nil : outgoingAttachments[item.id]?.uploadedSource,
+                providerID: item.providerID, providerPresent: item.providerPresent, detail: detail)
         }
         return result
     }
@@ -241,6 +249,85 @@ extension ProductPhoneModel {
         }
     }
 
+    private func readJournal(device: String) async throws -> MessageJournalSnapshot {
+        if let store = messageJournal { return try await store.load(device: device) }
+        return memoryJournals[device] ?? MessageJournalSnapshot()
+    }
+
+    private func carry(
+        _ old: MessageJournalSnapshot, into current: MessageJournalSnapshot,
+        composeIsFree: Bool
+    ) -> (current: MessageJournalSnapshot, left: MessageJournalSnapshot) {
+        var result = current
+        var left = MessageJournalSnapshot()
+        func written(_ draft: PersistedMessageDraft?) -> Bool {
+            draft.map { !$0.text.isEmpty || $0.attachmentURL != nil } ?? false
+        }
+        func place(for key: String, _ draft: PersistedMessageDraft, in journal: MessageJournalSnapshot) -> String? {
+            if key.hasPrefix("local:") { return key }
+            return PhoneRecipient.validated((key == newMessageDraftKey ? journal.recipient : draft.recipient) ?? "")
+                .map { "local:" + recipientKey($0) }
+        }
+        func rank(_ key: String, _ draft: PersistedMessageDraft) -> Int {
+            key.hasPrefix("local:") ? 0 : key == newMessageDraftKey || place(for: key, draft, in: old) != nil ? 1 : 2
+        }
+        let takesCompose = composeIsFree && !written(current.drafts[newMessageDraftKey]) && current.recipient.isEmpty
+        if takesCompose { result.recipient = old.recipient }
+        var ranks: [String: Int] = [:]
+        for (key, draft) in old.drafts { ranks[key] = rank(key, draft) }
+        let ordered: [String] = old.drafts.keys.sorted { (first: String, second: String) -> Bool in
+            let a: Int = ranks[first] ?? 2
+            let b: Int = ranks[second] ?? 2
+            return a == b ? first < second : a < b
+        }
+        for key in ordered {
+            guard let saved = old.drafts[key] else { continue }
+            let conversation = place(for: key, saved, in: old)
+            let repeated = result.drafts.contains { other, value in
+                value.text == saved.text && value.attachmentURL == saved.attachmentURL
+                    && (conversation != nil
+                        ? place(for: other, value, in: result) == conversation
+                        : key == newMessageDraftKey && other == key && result.recipient == old.recipient)
+            }
+            if repeated { continue }
+            let target: String?
+            if key == newMessageDraftKey, takesCompose {
+                target = key
+            } else if let conversation {
+                target =
+                    result.drafts[conversation] == nil && !hasDraft(for: conversation)
+                        && drafts[conversation].subscriptionID == nil ? conversation : nil
+            } else {
+                target =
+                    takesCompose && written(saved) && !written(result.drafts[newMessageDraftKey])
+                        && result.recipient.isEmpty ? newMessageDraftKey : nil
+            }
+            guard let target else {
+                left.drafts[key] = saved
+                continue
+            }
+            var draft = saved
+            draft.attachmentTransferID = nil
+            draft.subscriptionID = result.drafts[target]?.subscriptionID ?? saved.subscriptionID
+            result.drafts[target] = draft
+        }
+        if left.drafts[newMessageDraftKey] != nil { left.recipient = old.recipient }
+        let known = Set(current.outgoing.map(\.id))
+        for saved in old.outgoing
+        where !known.contains(saved.id) && saved.detail.phase != .sent && saved.detail.phase != .delivered {
+            var item = saved
+            item.attachmentTransferID = nil
+            if let number = PhoneRecipient.validated(item.number) { item.threadID = "local:" + recipientKey(number) }
+            result.outgoing.append(item)
+        }
+        if result.pendingRecoveryNotice == nil {
+            result.pendingRecoveryNotice = old.pendingRecoveryNotice
+        } else {
+            left.pendingRecoveryNotice = old.pendingRecoveryNotice
+        }
+        return (result, left)
+    }
+
     func restoreMessagesIfNeeded() async {
         guard let device = service.status?.deviceID ?? retainedReadDevice, !removedMessageDevices.contains(device),
             journalDevice != device
@@ -250,13 +337,12 @@ extension ProductPhoneModel {
         await journalWriteTask?.value
         guard context == contextGeneration else { return }
         do {
-            let snapshot: MessageJournalSnapshot
-            if let store = messageJournal {
-                snapshot = try await store.load(device: device)
-            } else if let cached = memoryJournals[device] {
-                snapshot = cached
-            } else {
-                snapshot = MessageJournalSnapshot()
+            var snapshot = try await readJournal(device: device)
+            var replaced: [(device: String, snapshot: MessageJournalSnapshot)] = []
+            for old in replacedMessageDevices(device) where !removedMessageDevices.contains(old) {
+                if let journal = try? await readJournal(device: old), !journal.isEmpty {
+                    replaced.append((old, journal))
+                }
             }
             guard context == contextGeneration, (service.status?.deviceID ?? retainedReadDevice) == device,
                 journalDevice != device
@@ -265,18 +351,27 @@ extension ProductPhoneModel {
             journalDevice = device
             messageStateDevice = device
             messagePersistenceFailure = nil
-            messageJournalRecoveryNotice = snapshot.pendingRecoveryNotice
             let restoreCompose = newMessageRecipient.isEmpty && !hasDraft(for: newMessageDraftKey)
+            for index in replaced.indices {
+                let carried = carry(
+                    replaced[index].snapshot, into: snapshot,
+                    composeIsFree: restoreCompose
+                        && composeNumber == nil && drafts[newMessageDraftKey].subscriptionID == nil)
+                snapshot = carried.current
+                replaced[index].snapshot = carried.left
+            }
+            messageJournalRecoveryNotice = snapshot.pendingRecoveryNotice
             for (key, value) in snapshot.drafts {
-                guard !hasDraft(for: key), drafts[key].subscriptionID.isEmpty,
+                guard !hasDraft(for: key), drafts[key].subscriptionID == nil,
                     key != newMessageDraftKey || restoreCompose
                 else { continue }
                 draftKeys.insert(key)
                 drafts[key].text = value.text
                 drafts[key].subscriptionID = value.subscriptionID
+                drafts[key].recipient = value.recipient
                 if let url = value.attachmentURL {
                     let session = draftAttachments(for: key)
-                    session.restoreFile(url)
+                    session.restoreFile(url, source: value.attachmentSource)
                     session.restoreTransfer(value.attachmentTransferID, device: device)
                 }
             }
@@ -300,16 +395,18 @@ extension ProductPhoneModel {
                     body: record.body, timestamp: record.timestamp, subscriptionID: record.subscriptionID,
                     attachmentName: record.attachmentName)
                 item.providerID = record.providerID
+                item.providerPresent = record.providerPresent
                 item.state = legacyState(detail.phase)
                 outgoingMessages.append(item)
                 if let url = record.attachmentURL {
                     let session = MessageAttachmentsController(service: service)
-                    session.restoreFile(url)
+                    session.restoreFile(url, source: record.attachmentSource)
                     session.restoreTransfer(record.attachmentTransferID, device: device)
                     outgoingAttachments[item.id] = session
                 }
             }
             restoringJournal = false
+            if threadsComplete, !threadsAreStale { recoverMissingMessageDrafts(keeping: Set(threads.map(\.id))) }
             if !offlineDeniedFeatures.contains(.messages),
                 draftKeys.contains(where: { $0.hasPrefix("local:") })
                     || outgoingMessages.contains(where: { $0.threadID.hasPrefix("local:") && !$0.number.isEmpty })
@@ -321,6 +418,14 @@ extension ProductPhoneModel {
             }
             expireConfirmedMessageReceipts()
             resumeMessageReceipts()
+            guard !replaced.isEmpty else { return }
+            persistMessages()
+            await journalWriteTask?.value
+            guard context == contextGeneration, messagePersistenceFailure == nil else { return }
+            for old in replaced where context == contextGeneration && !removedMessageDevices.contains(old.device) {
+                memoryJournals[old.device] = old.snapshot
+                try? await messageJournal?.save(old.snapshot, device: old.device)
+            }
         } catch { if context == contextGeneration { messagePersistenceFailure = .storage } }
     }
     func retryMessagePersistence() async {

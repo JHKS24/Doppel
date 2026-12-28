@@ -5,7 +5,7 @@ struct StorageUsageSnapshot: Equatable, Sendable {
 }
 
 enum StorageUsageScanner {
-    enum Failure: Error { case unsafeDirectory, tooManyEntries, invalidSize }
+    enum Failure: Error { case unsafeDirectory, invalidSize }
     private static let keys: Set<URLResourceKey> = [
         .isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey, .fileSizeKey,
     ]
@@ -29,7 +29,6 @@ enum StorageUsageScanner {
         var selected: [String] = []
         var total: Int64 = 0
         var cached: Int64 = 0
-        var count = 0
         let paths: Set<String> = Set(roots.map { $0.standardizedFileURL.path })
         let unique: [String] = paths.sorted { (lhs: String, rhs: String) -> Bool in
             if lhs.count == rhs.count { return lhs < rhs }
@@ -65,8 +64,6 @@ enum StorageUsageScanner {
             else { throw Failure.unsafeDirectory }
             while let file = iterator.nextObject() as? URL {
                 try checkCancellation()
-                count += 1
-                guard count <= 200_000 else { throw Failure.tooManyEntries }
                 let values: URLResourceValues
                 do { values = try file.resourceValues(forKeys: keys) } catch  where disappeared(error) { continue }
                 if values.isSymbolicLink == true {

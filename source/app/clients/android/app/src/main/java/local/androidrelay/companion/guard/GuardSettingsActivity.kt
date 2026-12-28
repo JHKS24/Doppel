@@ -32,7 +32,7 @@ class GuardSettingsActivity : local.androidrelay.companion.LocalizedActivity() {
     private lateinit var toggle: CompoundButton
     private lateinit var permissionRows: LinearLayout
     private lateinit var releaseButton: TextView
-    private var permissionState: Triple<Boolean?, Boolean, RestrictedSettingsState?>? = null
+    private var permissionState: Triple<Boolean?, Boolean?, RestrictedSettingsState?>? = null
     private var rendering = false
     private var readPending = false
     private val refresh = object : Runnable {
@@ -122,7 +122,8 @@ class GuardSettingsActivity : local.androidrelay.companion.LocalizedActivity() {
         val steps = if (state == RestrictedSettingsState.ALLOWED) {
             listOf(UiText.format("‘접근성 열기’를 눌러 ‘{0}’ 항목을 켜 주세요.", service))
         } else RestrictedSettingsGuide.lines(UiText.text("접근성 열기"), service)
-        steps.forEach { addView(ui.line(it), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }) }
+        val place = UiText.format("갤럭시에서는 ‘{0}’ 항목이 ‘설치된 앱’ 안에 있어요.", service)
+        (steps + place).forEach { addView(ui.line(it), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }) }
         val buttons = mutableListOf<View>(ui.mainButton(UiText.text("접근성 열기")) { accessibilitySettings() })
         if (state != RestrictedSettingsState.ALLOWED) {
             buttons.add(0, ui.ghostButton(UiText.text(RestrictedSettingsGuide.APP_INFO)) { openAppInfo() })
@@ -186,12 +187,13 @@ class GuardSettingsActivity : local.androidrelay.companion.LocalizedActivity() {
         val active = value?.optString("phase") == "active"
         val preparing = value?.optString("phase") in setOf("preparing", "verifying")
         val accessibility = when {
-            value == null || !value.optBoolean("sdkReady") -> null
+            value == null -> null
             value.optBoolean("accessibilityReady") -> true
             needsAccessibilitySwitch() -> false
             else -> null
         }
-        val needsAccessibility = accessibility == false
+        val supported = value == null || value.optBoolean("sdkReady")
+        val needsAccessibility = supported && accessibility == false
         val restriction = if (needsAccessibility) RestrictedSettingsState.read(this) else null
         val phase = when {
             active -> UiText.text("보호 중")
@@ -218,11 +220,11 @@ class GuardSettingsActivity : local.androidrelay.companion.LocalizedActivity() {
         }
         status.showDetail(detail, if (needsAccessibility || detail.isNotEmpty() && value != null) theme.warning else theme.secondary)
         releaseButton.visibility = if (active || preparing) View.VISIBLE else View.GONE
-        val nextPermissions = Triple(accessibility, phonePermissionGranted, restriction)
+        val nextPermissions = Triple(accessibility, phonePermissionGranted.takeIf { supported }, restriction)
         if (permissionState != nextPermissions) {
             permissionState = nextPermissions
             permissionRows.removeAllViews()
-            permissionRows.addView(ui.stateRow(UiText.text("통화 상태"),
+            if (supported) permissionRows.addView(ui.stateRow(UiText.text("통화 상태"),
                 ProductState.permission(phonePermissionGranted), if (phonePermissionGranted) null
                 else ui.smallButton(UiText.text("허용"), ::phonePermission).apply { contentDescription = UiText.format("{0} 허용", UiText.text("통화 상태")) },
                 UiText.text("전화가 오면 화면 보호를 해제해요"), if (phonePermissionGranted) ::phonePermission else null))

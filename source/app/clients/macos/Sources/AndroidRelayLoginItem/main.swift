@@ -1,5 +1,6 @@
 import AndroidRelayCore
 import AppKit
+import Darwin
 import Foundation
 
 @main
@@ -19,31 +20,47 @@ enum AndroidRelayLoginItem {
         configuration.addsToRecentItems = false
         configuration.arguments = [AppLaunchContract.backgroundSyncArgument]
         do {
-            var parent: NSRunningApplication
-            if let index = CommandLine.arguments.firstIndex(of: AppLaunchContract.superviseArgument),
-                CommandLine.arguments.indices.contains(index + 1), let pid = Int32(CommandLine.arguments[index + 1]),
-                let running = NSRunningApplication(processIdentifier: pid),
-                running.bundleIdentifier == AppLaunchContract.applicationBundleIdentifier,
-                running.bundleURL == applicationURL
-            {
-                parent = running
-            } else if CommandLine.arguments.contains(AppLaunchContract.superviseArgument) {
-                return
+            var pid: pid_t
+            if let index = CommandLine.arguments.firstIndex(of: AppLaunchContract.superviseArgument) {
+                guard CommandLine.arguments.indices.contains(index + 1),
+                    let requested = Int32(CommandLine.arguments[index + 1]),
+                    try journal.read().pid == requested
+                else { return }
+                if let running = NSRunningApplication(processIdentifier: requested), !running.isTerminated {
+                    guard running.bundleIdentifier == AppLaunchContract.applicationBundleIdentifier,
+                        running.bundleURL == applicationURL
+                    else { return }
+                }
+                pid = requested
             } else if let existing = NSRunningApplication.runningApplications(
                 withBundleIdentifier: AppLaunchContract.applicationBundleIdentifier
             )
             .first(where: { $0.bundleURL == applicationURL && !$0.isTerminated }) {
-                parent = existing
+                pid = existing.processIdentifier
             } else {
-                parent = try await NSWorkspace.shared.openApplication(at: applicationURL, configuration: configuration)
+                pid = try await NSWorkspace.shared.openApplication(at: applicationURL, configuration: configuration)
+                    .processIdentifier
             }
             while true {
-                await ParentTermination.wait(parent)
-                guard try journal.admitRelaunch(terminatedPID: parent.processIdentifier) else { break }
-                parent = try await NSWorkspace.shared.openApplication(at: applicationURL, configuration: configuration)
+                await waitForExit(pid)
+                guard try journal.admitRelaunch(terminatedPID: pid) else { break }
+                pid = try await NSWorkspace.shared.openApplication(at: applicationURL, configuration: configuration)
+                    .processIdentifier
             }
         } catch { try? journal.record(.parentOpen) }
         withExtendedLifetime(lease) {}
+    }
+
+    @MainActor private static func waitForExit(_ pid: pid_t) async {
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            source.setCancelHandler { continuation.resume() }
+            source.setEventHandler { source.cancel() }
+            source.setRegistrationHandler {
+                if kill(pid, 0) == -1 && errno == ESRCH { source.cancel() }
+            }
+            source.activate()
+        }
     }
 
     private static func parentApplicationURL() -> URL? {
@@ -52,32 +69,5 @@ enum AndroidRelayLoginItem {
             Bundle(url: candidate)?.bundleIdentifier == AppLaunchContract.applicationBundleIdentifier
         else { return nil }
         return candidate
-    }
-}
-
-@MainActor private final class ParentTermination {
-    private var continuation: CheckedContinuation<Void, Never>?
-    private var observer: NSObjectProtocol?
-    static func wait(_ parent: NSRunningApplication) async {
-        let waiter = ParentTermination()
-        await withCheckedContinuation { continuation in
-            waiter.continuation = continuation
-            waiter.observer = NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
-            ) { note in
-                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                    app.processIdentifier == parent.processIdentifier
-                else { return }
-                Task { @MainActor in waiter.finish() }
-            }
-            if parent.isTerminated { waiter.finish() }
-        }
-    }
-    private func finish() {
-        if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
-        observer = nil
-        let value = continuation
-        continuation = nil
-        value?.resume()
     }
 }

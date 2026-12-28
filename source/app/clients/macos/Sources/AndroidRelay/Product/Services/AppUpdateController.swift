@@ -267,10 +267,20 @@ private final class AppUpdateDownloadProgress: NSObject, URLSessionDownloadDeleg
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                 guard let self else { return }
+                let previous = self.lastCheckedAt
                 self.check(.daily)
-                delay = 24 * 60 * 60
+                if let check = self.checkTask, case .checking = self.state {
+                    await check.value
+                    delay = Self.nextCheckDelay(previous: previous, checked: self.lastCheckedAt)
+                } else {
+                    delay = 24 * 60 * 60
+                }
             }
         }
+    }
+
+    static func nextCheckDelay(previous: Date?, checked: Date?) -> TimeInterval {
+        previous == checked ? 60 * 60 : 24 * 60 * 60
     }
 
     private func cancelCheck() {
@@ -378,6 +388,12 @@ private final class AppUpdateDownloadProgress: NSObject, URLSessionDownloadDeleg
         state = byItself && offered != nil ? resting : .failed(failure)
     }
 
+    func accept(always: Bool) {
+        if always, prepared != nil { automatic = true }
+        update()
+        if always { automatic = true }
+    }
+
     public func update() {
         relaunchRequested = true
         if prepared != nil { NSApp.terminate(nil) } else if checkTask == nil, let offered { download(offered) }
@@ -464,8 +480,7 @@ private final class AppUpdateDownloadProgress: NSObject, URLSessionDownloadDeleg
         if UserWindowActivation.allowed() { NSApp.activate(ignoringOtherApps: true) }
         switch alert.runModal() {
         case .alertFirstButtonReturn:
-            if alert.suppressionButton?.state == .on { automatic = true }
-            update()
+            accept(always: alert.suppressionButton?.state == .on)
         case .alertThirdButtonReturn: NSWorkspace.shared.open(Self.notesURL(release.version.name))
         default:
             relaunchRequested = false

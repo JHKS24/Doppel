@@ -67,7 +67,8 @@ struct MirrorDrawerNotificationItem: View {
         } label: {
             MirrorDrawerRow(
                 title: item.appName,
-                bodyText: [item.title, item.body].filter { !$0.isEmpty }.joined(separator: "\n"), symbol: "bell",
+                bodyText: [item.title, item.body, item.ownReplyLine ?? ""].filter { !$0.isEmpty }.joined(
+                    separator: "\n"), symbol: "bell",
                 date: Date(timeIntervalSince1970: Double(item.postedAtEpochMilliseconds) / 1000),
                 image: allowed ? image : nil, pictureExpected: allowed && hasPicture, pictureFailed: allowed && failed,
                 selectableText: onOpen == nil
@@ -139,7 +140,7 @@ struct MirrorDrawerNotificationItem: View {
 enum MirrorDrawerMessagePicture {
     static func attachment(thread: AndroidMessageThread, messages: [AndroidTextMessage]) -> AndroidMessageAttachment? {
         messages.first { $0.threadID == thread.id && $0.sentAtEpochMilliseconds == thread.updatedAtEpochMilliseconds }?
-            .attachments?.first { $0.mime.lowercased().hasPrefix("image/") }
+            .attachments?.first(where: \.isImage)
     }
 }
 

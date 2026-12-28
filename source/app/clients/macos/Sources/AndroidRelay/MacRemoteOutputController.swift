@@ -6,21 +6,29 @@ actor MacRemoteOutputController {
     static let shared = MacRemoteOutputController()
     private let hardware: any MacMediaOutputHardware
     private let volumeHardware: any MacMediaVolumeHardware
+    static let everyOutputPhoneVersion: Int64 = 305
+    private var takesEveryOutput: @Sendable () async -> Bool
     init(
         hardware: any MacMediaOutputHardware = CoreAudioMediaOutputHardware(),
-        volumeHardware: any MacMediaVolumeHardware = CoreAudioMacVolume()
+        volumeHardware: any MacMediaVolumeHardware = CoreAudioMacVolume(),
+        takesEveryOutput: @escaping @Sendable () async -> Bool = { false }
     ) {
         self.hardware = hardware
         self.volumeHardware = volumeHardware
+        self.takesEveryOutput = takesEveryOutput
     }
-    func snapshot() async throws -> MacControlState { try Self.wire(try await hardware.snapshot()) }
-    func select(id: String, revision: String, authorized: @escaping @Sendable () -> Bool = { true }) async throws
+    func setTakesEveryOutput(_ value: @escaping @Sendable () async -> Bool) { takesEveryOutput = value }
+    func selected() async -> String? { try? await hardware.snapshot().selectedID.map(Self.opaque) }
+    func snapshot() async throws -> MacControlState {
+        let current = try await hardware.snapshot()
+        return try Self.wire(current, every: await takesEveryOutput())
+    }
+    func select(id: String, revision _: String, authorized: @escaping @Sendable () -> Bool = { true }) async throws
         -> MacControlState
     {
         guard authorized() else { throw MacControlErrorCode.stale }
         let current = try await hardware.snapshot()
         guard authorized() else { throw MacControlErrorCode.stale }
-        guard try Self.revision(current) == revision else { throw MacControlErrorCode.stale }
         guard let target = current.devices.first(where: { Self.opaque($0.id) == id }) else {
             throw MacControlHardwareError.noAudioDevice
         }
@@ -38,7 +46,7 @@ actor MacRemoteOutputController {
                     error as? MacControlErrorCode
                     ?? (error as? MacControlHardwareError == .unsupported ? .unsupported : .executionFailed)
             }
-            return try Self.wire(actual, audio: audio, audioError: audioError)
+            return try Self.wire(actual, every: await takesEveryOutput(), audio: audio, audioError: audioError)
         } catch MacMediaOutputFailure.deviceGone {
             throw MacControlHardwareError.noAudioDevice
         } catch MacMediaOutputFailure.notApplied { throw MacControlHardwareError.executionFailed }
@@ -46,13 +54,7 @@ actor MacRemoteOutputController {
     private static func digest(_ bytes: Data) -> String {
         SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
-    private static func opaque(_ uid: String) -> String { String(digest(Data(uid.utf8)).prefix(32)) }
-    private static func revision(_ snapshot: MacMediaOutputSnapshot) throws -> String {
-        let entries = snapshot.devices.sorted { $0.id < $1.id }.map { [$0.id, String($0.objectID), $0.name] }
-        return digest(
-            try JSONSerialization.data(
-                withJSONObject: ["devices": entries, "selected": snapshot.selectedID ?? ""], options: [.sortedKeys]))
-    }
+    static func opaque(_ uid: String) -> String { String(digest(Data(uid.utf8)).prefix(32)) }
     private static func boundedName(_ value: String) -> String {
         var result = ""
         for scalar in value.unicodeScalars {
@@ -62,16 +64,17 @@ actor MacRemoteOutputController {
         return result.isEmpty ? "Mac" : result
     }
     private static func wire(
-        _ snapshot: MacMediaOutputSnapshot, audio: MacControlAudioState? = nil,
+        _ snapshot: MacMediaOutputSnapshot, every: Bool, audio: MacControlAudioState? = nil,
         audioError: MacControlErrorCode? = nil
     ) throws -> MacControlState {
         guard Set(snapshot.devices.map(\.id)).count == snapshot.devices.count else {
             throw MacControlHardwareError.executionFailed
         }
         let selected = snapshot.devices.first { $0.id == snapshot.selectedID }
-        var rows = Array(snapshot.devices.filter { $0.id != selected?.id }.prefix(selected == nil ? 16 : 15))
+        var rows = snapshot.devices.filter { $0.id != selected?.id }
         if let selected { rows.insert(selected, at: 0) }
-        let revision = try revision(snapshot)
+        if !every { rows = Array(rows.prefix(16)) }
+        let revision = digest(Data(UUID().uuidString.utf8))
         func state() -> MacControlState {
             MacControlState(
                 volume: audio?.volume, muted: audio?.muted, volumeError: audioError,

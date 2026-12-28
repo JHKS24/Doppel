@@ -53,11 +53,11 @@ private class SavedPublications(private val root: File) : PublicationRecords {
 interface PublicationTarget {
     fun findPending(token: String): String?
     fun createPending(token: String, manifest: FileManifest): String
-    fun isPublished(uri: String): Boolean
+    fun publishedUri(uri: String, name: String): String?
     fun writeAndVerify(uri: String, manifest: FileManifest, source: File)
     fun discardPending(uri: String)
     fun verify(uri: String, manifest: FileManifest)
-    fun publish(uri: String, manifest: FileManifest)
+    fun publish(uri: String, manifest: FileManifest, rememberName: (String) -> Unit): String
 }
 
 internal class PublicationCoordinator(private val root: File, private val target: PublicationTarget,
@@ -71,8 +71,11 @@ internal class PublicationCoordinator(private val root: File, private val target
         val existing = receipt?.let { V2JSON.parse(it) }
         if (existing != null && (existing["hash"] != manifest.sha256 || (existing["size"] as Number).toLong() != manifest.size)) throw TransferFailure("source_changed")
         if (existing != null && existing["folderToken"] != manifest.folderToken) throw TransferFailure("conflict")
+        var name = existing?.get("name") as? String ?: manifest.name
+        var written = existing?.get("written") == true
         fun save(uri: String?, completed: Boolean) = records.write(manifest.id, V2JSON.encodeObject(mapOf(
-            "hash" to manifest.sha256, "size" to manifest.size, "uri" to uri, "completed" to completed, "folderToken" to manifest.folderToken)))
+            "hash" to manifest.sha256, "size" to manifest.size, "uri" to uri, "name" to name,
+            "written" to (uri != null && written), "completed" to completed, "folderToken" to manifest.folderToken)))
         if (existing == null) save(null, false)
         val token = ".android-relay-" + manifest.id
         fun <T> beforePublication(action: () -> T): T = try {
@@ -84,29 +87,42 @@ internal class PublicationCoordinator(private val root: File, private val target
         var uri = existing?.get("uri") as? String ?: target.findPending(token)
             ?: beforePublication { target.createPending(token, manifest) }
         if (existing?.get("completed") == true) {
+            if (manifest.folderToken != null && existing["name"] == null) {
+                uri = target.publishedUri(uri, name) ?: throw TransferFailure("not_found")
+            }
             target.verify(uri, manifest)
             return@synchronized uri
         }
-        save(uri, false)
-        val published = try { target.isPublished(uri) }
+        if (existing?.get("uri") == null) save(uri, false)
+        val published = try { target.publishedUri(uri, name) }
         catch (error: TransferFailure) {
-            if (error.reason != "not_found") throw error
+            if (written || error.reason != "not_found") throw error
             save(null, false)
             uri = target.findPending(token)?.takeIf { it != uri } ?: beforePublication { target.createPending(token, manifest) }
             save(uri, false)
-            false
+            null
         }
-        if (published) target.verify(uri, manifest)
-        else {
-            var written = false
+        if (published != null) {
+            target.verify(published, manifest)
+            uri = published
+        } else {
+            if (written) target.verify(uri, manifest)
             try {
-                beforePublication { target.writeAndVerify(uri, manifest, source) }
-                written = true
-                target.publish(uri, manifest)
+                if (!written) {
+                    beforePublication { target.writeAndVerify(uri, manifest, source) }
+                    written = true
+                    save(uri, false)
+                }
+                uri = target.publish(uri, manifest) { chosen ->
+                    if (name != chosen) {
+                        name = chosen
+                        save(uri, false)
+                    }
+                }
             } catch (failure: Exception) {
                 var discarded = false
                 runCatching {
-                    if (!written || failure is UnpublishedFile || !target.isPublished(uri)) { target.discardPending(uri); save(null, false); discarded = true }
+                    if (!written || failure is UnpublishedFile || target.publishedUri(uri, name) == null) { target.discardPending(uri); save(null, false); discarded = true }
                 }
                 if (written && discarded) throw UnpublishedFile((failure as? TransferFailure)?.reason ?: "unavailable")
                 throw failure

@@ -56,12 +56,20 @@ public struct HelperShellResult: Sendable {
         guard stdout.count <= 65536, stderr.count <= 65536 - stdout.count, metadata.stageExitCodes.count <= 4 else {
             throw HelperError.invalid
         }
-        let out = mask.tokens(HelperShellMask.decodeUTF8(stdout))
-        let err = mask.tokens(HelperShellMask.decodeUTF8(stderr))
+        let filtered = HelperShellContentPolicy.filter(stdout: stdout, stderr: stderr)
+        var facts = metadata.facts
+        if filtered.protectedContentWithheld { facts.append(.protectedContentWithheld) }
+        if filtered.bulkDataWithheld { facts.append(.bulkDataWithheld) }
+        let safe = HelperShellResultMetadata(
+            state: metadata.state, exitCode: metadata.exitCode, observedSignal: metadata.observedSignal,
+            timedOut: metadata.timedOut, truncated: metadata.truncated, elapsedMs: metadata.elapsedMs,
+            stageExitCodes: metadata.stageExitCodes, facts: facts)
+        let out = mask.tokens(HelperShellMask.decodeUTF8(filtered.stdout))
+        let err = mask.tokens(HelperShellMask.decodeUTF8(filtered.stderr))
         let full = HelperShellResult(
-            metadata: metadata, stdout: out.map(\.text).joined(), stderr: err.map(\.text).joined(), shortened: false)
+            metadata: safe, stdout: out.map(\.text).joined(), stderr: err.map(\.text).joined(), shortened: false)
         if full.worstJSONBytes <= 16384 { return full }
-        let overhead = HelperShellResult(metadata: metadata, stdout: "", stderr: "", shortened: false).worstJSONBytes
+        let overhead = HelperShellResult(metadata: safe, stdout: "", stderr: "", shortened: false).worstJSONBytes
         let available = 16384 - overhead
         let outCost = out.reduce(0) { $0 + stringContentCost($1.text) }
         let errCost = err.reduce(0) { $0 + stringContentCost($1.text) }
@@ -75,7 +83,7 @@ public struct HelperShellResult: Sendable {
             outBudget = available - errCost
         }
         return try HelperShellResult(
-            metadata: metadata, stdout: middleCut(out, budget: outBudget), stderr: middleCut(err, budget: errBudget),
+            metadata: safe, stdout: middleCut(out, budget: outBudget), stderr: middleCut(err, budget: errBudget),
             shortened: true)
     }
 

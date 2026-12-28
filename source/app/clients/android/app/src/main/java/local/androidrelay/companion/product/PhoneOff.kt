@@ -55,7 +55,7 @@ internal object PhoneOff {
         val app = context.applicationContext
         tell(macSeconds(until, System.currentTimeMillis()), onlyFar = false) {
             runCatching { ProductSettings(app).turnOff(until) }
-                .onSuccess { Toast.makeText(app, noticeText(app, until), Toast.LENGTH_LONG).show() }
+                .onSuccess { Toast.makeText(app, noticeText(app, until, System.currentTimeMillis()), Toast.LENGTH_LONG).show() }
                 .onFailure { Toast.makeText(app, UiText.text("끄지 못했어요. 앱에서 다시 시도해 주세요."), Toast.LENGTH_LONG).show() }
         }
     }
@@ -86,7 +86,7 @@ internal object PhoneOff {
             timeInMillis = now
             set(Calendar.HOUR_OF_DAY, hour); set(Calendar.MINUTE, minute); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }
-        if (calendar.timeInMillis <= now + 60_000) calendar.add(Calendar.DAY_OF_YEAR, 1)
+        if (calendar.timeInMillis <= now + 5_000) calendar.add(Calendar.DAY_OF_YEAR, 1)
         return calendar.timeInMillis
     }
 
@@ -97,7 +97,7 @@ internal object PhoneOff {
         alarm.cancel(intent)
         val until = ProductSettings(app).offUntil
         if (until <= 0L || until == UNTIL_TURNED_ON) return
-        if (Build.VERSION.SDK_INT < 31 || alarm.canScheduleExactAlarms())
+        if (exactAllowed(alarm))
             alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, until, intent)
         else alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, until, intent)
     }
@@ -112,11 +112,13 @@ internal object PhoneOff {
         val started = settings.turnOn()
         val expected = local.androidrelay.companion.relay.RelayStartupCoordinator.serviceMode(app, settings.connected,
             settings.connectionEnabled, settings.mobileDataEnabled)
-        if (expected != null && !started) {
-            QuickShareNotificationActions.postStandalone(app, QuickShareNotificationActions.standaloneBuilder(app,
-                QuickShareNotificationActions.Status(UiText.format("{0} 다시 켤 시간이에요", ProductName.app)), UiText.text("켜기를 누르면 연결을 시작해요"),
-                QuickShareNotificationActions.Mode.OFF).setAutoCancel(true).build())
-        }
+        if (expected != null && !started) showTurnOnNotice(app)
+    }
+
+    internal fun showTurnOnNotice(app: Context) {
+        QuickShareNotificationActions.postStandalone(app, QuickShareNotificationActions.standaloneBuilder(app,
+            QuickShareNotificationActions.Status(UiText.format("{0} 다시 켤 시간이에요", ProductName.app)), UiText.text("켜기를 누르면 연결을 시작해요"),
+            QuickShareNotificationActions.Mode.OFF).setAutoCancel(true).build())
     }
 
     fun showNotice(context: Context) {
@@ -126,17 +128,28 @@ internal object PhoneOff {
         val title = UiText.format("{0} 꺼짐", ProductName.app)
         val text = noticeText(app, until)
         val builder = QuickShareNotificationActions.standaloneBuilder(app, QuickShareNotificationActions.Status(title, text), text, QuickShareNotificationActions.Mode.OFF)
-        if (until != UNTIL_TURNED_ON) builder.setTimeoutAfter(until - System.currentTimeMillis())
         QuickShareNotificationActions.postStandalone(app, builder.build())
     }
 
-    internal fun noticeText(context: Context, until: Long): String =
+    internal fun exactAllowed(alarm: AlarmManager?) =
+        Build.VERSION.SDK_INT < 31 || alarm?.canScheduleExactAlarms() == true
+
+    internal fun timedText(time: String, exact: Boolean, state: Boolean = false): String = when {
+        !exact -> UiText.format("{0}보다 늦게 켜질 수 있어요.", time)
+        state -> UiText.format("{0}까지 꺼 두었어요", time)
+        else -> UiText.format("{0}에 다시 켜져요", time)
+    }
+
+    internal fun noticeText(context: Context, until: Long, now: Long? = null): String =
         if (until == UNTIL_TURNED_ON) UiText.text("직접 켤 때까지 꺼져 있어요")
-        else UiText.format("{0}에 다시 켜져요", android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(until)))
+        else timedText(if (now != null) clock(context, until, now)
+            else android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(until)),
+            exactAllowed(context.getSystemService(AlarmManager::class.java)))
 
     internal fun stateText(context: Context, until: Long): String =
         if (until == UNTIL_TURNED_ON) UiText.text("꺼 두었어요")
-        else UiText.format("{0}까지 꺼 두었어요", clock(context, until, System.currentTimeMillis()))
+        else timedText(clock(context, until, System.currentTimeMillis()),
+            exactAllowed(context.getSystemService(AlarmManager::class.java)), state = true)
 
     internal fun clock(context: Context, at: Long, now: Long): String {
         val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(at))

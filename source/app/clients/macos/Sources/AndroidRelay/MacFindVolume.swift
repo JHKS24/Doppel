@@ -99,6 +99,7 @@ struct MacFindSystemVolume: MacFindVolumeDevice {
     let journal: URL
     private var backup: Backup?
     private var pending = MacFindLevels()
+    private var settling: (levels: MacFindLevels, until: Date)?
     private var restoringWithMuteKey: Bool?
     private var cancelObservation: (() -> Void)?
     private var ready: (() -> Void)?
@@ -154,7 +155,12 @@ struct MacFindSystemVolume: MacFindVolumeDevice {
 
     private func read(_ device: MacMediaOutputDevice) throws -> MacFindLevels {
         let current = try hardware.levels(device)
-        if current.volume == pending.volume { pending.volume = nil }
+        if current.volume == pending.volume {
+            pending.volume = nil
+        } else if let level = current.volume, level != 1, level != backup?.original.volume {
+            pending.volume = nil
+            rememberChanges(.init(volume: level))
+        }
         if current.muted == pending.muted { pending.muted = nil }
         return current
     }
@@ -162,24 +168,32 @@ struct MacFindSystemVolume: MacFindVolumeDevice {
     func raise(_ device: MacMediaOutputDevice, ready: @escaping () -> Void = {}, muted: @escaping () -> Void = {})
         throws
     {
-        try recover()
-        guard backup == nil else { throw MacControlHardwareError.executionFailed }
+        try? recover()
+        settling = pending == MacFindLevels() ? nil : (pending, Date().addingTimeInterval(1))
         let old = try hardware.levels(device)
         guard hardware.isSpeaker(device) else {
             if old.muted == true || old.volume == 0 { throw MacControlHardwareError.noAudioDevice }
             ready()
             return
         }
-        let entry = Backup(uid: device.id, original: old)
+        guard backup == nil || backup?.uid == device.id else { throw MacControlHardwareError.executionFailed }
+        var entry = backup ?? Backup(uid: device.id, original: old)
+        if entry.original.volume == nil { entry.original.volume = old.volume }
+        if entry.muteChanged == true {
+            entry.original.muted = old.muted
+            entry.muteChanged = nil
+        }
         try save(entry)
         backup = entry
+        restoringWithMuteKey = nil
         self.ready = ready
         onMute = muted
-        observe(device)
+        if cancelObservation == nil { observe(device) }
         do {
             try set(
-                .init(volume: old.volume.flatMap { $0 < 1 ? 1 : nil }, muted: old.muted == true ? false : nil),
-                on: device)
+                .init(
+                    volume: old.volume.flatMap { $0 < 1 || pending.volume != nil ? 1 : nil },
+                    muted: old.muted == true || pending.muted != nil ? false : nil), on: device)
             try confirmRaise(device)
         } catch {
             try? restore()
@@ -189,18 +203,24 @@ struct MacFindSystemVolume: MacFindVolumeDevice {
 
     private func confirmRaise(_ device: MacMediaOutputDevice) throws {
         let current = try read(device)
-        guard pending == MacFindLevels(), current.muted != true, current.volume == nil || current.volume == 1 else {
-            return
-        }
+        guard pending == MacFindLevels(), current.muted != true else { return }
         let play = ready
         ready = nil
         play?()
     }
 
     func volumeChanged(on device: MacMediaOutputDevice) {
-        guard var entry = backup, entry.uid == device.id, let current = try? hardware.levels(device) else { return }
-        let changedVolume = entry.original.volume != nil && current.volume != nil && current.volume != 1
-        let changedMute = entry.muteChanged != true && current.muted == true
+        guard backup?.uid == device.id, let current = try? hardware.levels(device) else { return }
+        rememberChanges(current)
+    }
+
+    private func rememberChanges(_ current: MacFindLevels) {
+        guard var entry = backup else { return }
+        let changedVolume =
+            entry.original.volume != nil && current.volume != nil && current.volume != 1
+            && current.volume != entry.original.volume
+        let restoring = settling.map { $0.until > Date() && $0.levels.muted == current.muted } == true
+        let changedMute = entry.muteChanged != true && current.muted == true && !restoring
         guard changedVolume || changedMute else { return }
         if changedVolume { entry.original.volume = nil }
         if changedMute { entry.muteChanged = true }

@@ -50,7 +50,7 @@ enum ReceivedFileCommit {
         let record = staged.deletingLastPathComponent().appendingPathComponent("publication.json")
         guard FileManager.default.fileExists(atPath: record.path) else { return nil }
         let intent = try JSONDecoder().decode(Intent.self, from: Data(contentsOf: record))
-        try SharingContract.validateName(intent.name)
+        try SharingContract.validateLocalName(intent.name)
         let target = directory.appendingPathComponent(intent.name)
         var info = stat()
         guard lstat(target.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,

@@ -17,4 +17,7 @@ object NotificationDismissalPolicy {
 
     fun shouldCancelAfterOpen(sdk: Int, flags: Int): Boolean =
         flags and AUTO_CANCEL != 0 && canDismiss(sdk, flags)
+
+    fun opens(screen: Boolean, foreground: Boolean, accessibility: () -> Boolean): Boolean =
+        !screen || foreground || accessibility()
 }

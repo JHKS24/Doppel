@@ -50,7 +50,9 @@ struct RecordedUnlockGeometry: Codable, Equatable, Sendable {
         return nearest.flatMap { abs(physical($0, frame: frame, display: display) - pixel) <= tolerance ? $0 : nil }
     }
     func packets(_ document: MirrorLabUnlockMacroDocument, token: UInt64) throws -> [RecordedUnlockPacket] {
-        try document.validate()
+        try document.packets(token: token, on: self)
+    }
+    fileprivate func admit(_ document: MirrorLabUnlockMacroDocument) throws {
         guard document.orientation == rotation else { throw RecordedUnlockFailure.geometryChanged }
         if let previous = document.captureGeometry {
             guard
@@ -62,48 +64,120 @@ struct RecordedUnlockGeometry: Codable, Equatable, Sendable {
         } else {
             guard rotation == 0 else { throw RecordedUnlockFailure.inexactRecording }
         }
-        let tolerance = document.captureGeometry == nil ? 0 : 1
+    }
+    fileprivate func pixel(_ point: MirrorLabUnlockMacroPoint, in document: MirrorLabUnlockMacroDocument) throws -> (
+        x: UInt32, y: UInt32
+    ) {
+        func tolerance(_ display: Int, _ frame: Int) -> Int {
+            document.captureGeometry == nil ? 0 : max(1, display / frame)
+        }
+        let physicalPoint = try point.pixels(width: displayWidth, height: displayHeight)
+        guard
+            let x = inverse(
+                physicalPoint.x, frame: frameWidth, display: displayWidth,
+                tolerance: tolerance(displayWidth, frameWidth)),
+            let y = inverse(
+                physicalPoint.y, frame: frameHeight, display: displayHeight,
+                tolerance: tolerance(displayHeight, frameHeight))
+        else {
+            throw RecordedUnlockFailure.inexactRecording
+        }
+        return (UInt32(x), UInt32(y))
+    }
+}
+
+extension MirrorLabUnlockMacroDocument {
+    var usesTouch: Bool { steps.contains { $0.point != nil } }
+
+    func packets(token: UInt64, on geometry: RecordedUnlockGeometry?) throws -> [RecordedUnlockPacket] {
+        try validate()
+        if usesTouch {
+            guard let geometry else { throw RecordedUnlockFailure.geometryUnavailable }
+            try geometry.admit(self)
+        }
         var result: [RecordedUnlockPacket] = []
+        var touch: (x: UInt32, y: UInt32)?
+        var keys = Set<UInt32>()
+        func append(
+            _ action: RecordedUnlockPacket.Action, at offset: Double, x: UInt32, y: UInt32 = 0,
+            frame: RecordedUnlockGeometry? = nil
+        ) {
+            result.append(
+                .init(
+                    op: .step, action: action.rawValue, token: token, sequence: UInt32(result.count + 1),
+                    width: UInt16(frame?.frameWidth ?? 0), height: UInt16(frame?.frameHeight ?? 0), x: x, y: y,
+                    elapsed: UInt32((offset * 1_000_000).rounded())))
+        }
         do {
-            for (index, step) in document.steps.enumerated() {
-                let action: UInt8
+            for step in steps {
                 switch step.phase {
-                case .down: action = 0
-                case .up: action = 1
-                case .move: action = 2
-                case .cancel: action = 3
-                default: throw RecordedUnlockFailure.inexactRecording
-                }
-                let physicalPoint = try step.point?.pixels(width: displayWidth, height: displayHeight)
-                let x: Int
-                let y: Int
-                if let physicalPoint {
-                    guard
-                        let ix = inverse(
-                            physicalPoint.x, frame: frameWidth, display: displayWidth, tolerance: tolerance),
-                        let iy = inverse(
-                            physicalPoint.y, frame: frameHeight, display: displayHeight, tolerance: tolerance)
-                    else {
+                case .down, .move, .up:
+                    guard let geometry, let point = step.point else { throw RecordedUnlockFailure.inexactRecording }
+                    let at = try geometry.pixel(point, in: self)
+                    append(
+                        step.phase == .down ? .down : step.phase == .up ? .up : .move, at: step.offset, x: at.x,
+                        y: at.y, frame: geometry)
+                    touch = step.phase == .up ? nil : at
+                case .keyDown, .keyUp:
+                    guard let usage = step.usage.map({ UInt32($0) }) else {
                         throw RecordedUnlockFailure.inexactRecording
                     }
-                    x = ix
-                    y = iy
-                } else if action == 3, let previous = result.last {
-                    x = Int(previous.x)
-                    y = Int(previous.y)
-                } else {
-                    throw RecordedUnlockFailure.inexactRecording
+                    if step.phase == .keyDown { keys.insert(usage) } else { keys.remove(usage) }
+                    append(
+                        step.phase == .keyDown ? .keyDown : .keyUp, at: step.offset, x: usage,
+                        y: UInt32(step.modifiers | min(step.repeatCount, 1000) << 8))
+                case .text:
+                    for scalar in String(decoding: step.text, as: UTF8.self).unicodeScalars {
+                        append(.text, at: step.offset, x: scalar.value)
+                    }
+                case .key:
+                    guard let code = RecordedUnlockPacket.taps[step.key ?? step.systemKey ?? ""] else {
+                        throw RecordedUnlockFailure.inexactRecording
+                    }
+                    append(.key, at: step.offset, x: code)
+                case .cancel:
+                    for usage in keys.sorted() { append(.keyUp, at: step.offset, x: usage) }
+                    if let touch { append(.cancel, at: step.offset, x: touch.x, y: touch.y, frame: geometry) }
+                    keys.removeAll()
+                    touch = nil
+                default: throw RecordedUnlockFailure.inexactRecording
                 }
-                result.append(
-                    .init(
-                        op: .step, action: action, token: token, sequence: UInt32(index + 1),
-                        width: UInt16(frameWidth), height: UInt16(frameHeight), x: UInt32(x), y: UInt32(y),
-                        elapsed: UInt32((step.offset * 1_000_000).rounded())))
             }
             return result
         } catch {
             for i in result.indices { result[i].clear() }
             throw error
+        }
+    }
+}
+
+extension RecordedUnlockPacket {
+    static let taps: [String: UInt32] = [
+        "back": 0x0c0224, "home": 0x0c0223, "recents": 0x0c01a2,
+        "volumeUp": 0x0c00e9, "volumeDown": 0x0c00ea, "volumeMute": 0x0c00e2,
+    ]
+
+    func step(on geometry: RecordedUnlockGeometry) throws -> MirrorLabUnlockMacroStep {
+        guard let action = Action(rawValue: action) else { throw RecordedUnlockFailure.invalidRecording }
+        let offset = Double(elapsed) / 1_000_000
+        switch action {
+        case .down: return .init(offset: offset, phase: .down, point: try geometry.point(self))
+        case .up: return .init(offset: offset, phase: .up, point: try geometry.point(self))
+        case .move: return .init(offset: offset, phase: .move, point: try geometry.point(self))
+        case .cancel: return .init(offset: offset, phase: .cancel)
+        case .keyDown:
+            return .init(
+                offset: offset, phase: .keyDown, usage: Int(x), repeatCount: Int(y >> 8), modifiers: Int(y & 0xff))
+        case .keyUp: return .init(offset: offset, phase: .keyUp, usage: Int(x), modifiers: Int(y & 0xff))
+        case .text:
+            guard let scalar = Unicode.Scalar(x) else { throw RecordedUnlockFailure.invalidRecording }
+            return .init(offset: offset, phase: .text, text: Data(String(scalar).utf8))
+        case .key:
+            guard let name = Self.taps.first(where: { $0.value == x })?.key else {
+                throw RecordedUnlockFailure.invalidRecording
+            }
+            let system = InputRecordKeyboard.SystemKey(rawValue: name)
+            return .init(offset: offset, phase: .key, key: system == nil ? name : nil, systemKey: system?.rawValue)
         }
     }
 }

@@ -36,7 +36,7 @@ extension ProductRoot {
         _ item: ProductRecentItem, kind: ProductRecentKind,
         into destination: URL
     ) -> UUID? {
-        guard !item.isDirectory, let target = service.status?.deviceID else { return nil }
+        guard !item.isDirectory, let target = recentContent.receiveDevice(for: [item], kind: kind) else { return nil }
         return recentContent.enqueueReceive(
             item, kind: kind, into: destination,
             ordinary: receiveJob(item, kind: kind, target: target, into: destination))
@@ -47,7 +47,7 @@ extension ProductRoot {
         let name = url.lastPathComponent
         guard url.isFileURL, FileNamePolicy.issue(name) == nil else { throw ProductError.invalidFile }
         if let issue = await FileReceiveDestinationCheck.issue(directory) { throw FileReceiveBlocked(issue: issue) }
-        guard service.status?.deviceID == device, service.isConnected else { throw ProductError.changedDevice }
+        guard recentContent.receiveDevice(for: [item], kind: kind) == device else { throw ProductError.changedDevice }
         let job = receiveJob(item, kind: kind, target: device, into: directory, promisedName: name)
         guard let id = recentContent.enqueueReceive(item, kind: kind, into: directory, ordinary: job, exactName: true)
         else { throw CocoaError(.fileWriteUnknown) }
@@ -188,7 +188,7 @@ enum SharedFileNotice {
     }
 
     static func feature(files: Bool, photos: Bool, mime: String? = nil) -> ProductFeature? {
-        if let mime, photos, mime.hasPrefix("image/") || mime.hasPrefix("video/") { return .photos }
+        if let mime, photos, mime.isPhotoOrVideoMIMEType { return .photos }
         return files ? .files : photos && mime == nil ? .photos : nil
     }
     static func savedTitle(_ count: Int) -> String { L10n.render("파일 \(count)개를 받았어요") }
@@ -205,6 +205,7 @@ extension ProductRoot {
         let issue = await FileReceiveDestinationCheck.issue(directory)
         guard epoch == service.identityEpoch else { return .failure(FileReceiveBlocked(issue: .connectionChanged)) }
         if let issue { return .failure(FileReceiveBlocked(issue: issue)) }
+        guard recentContent.receiveDevice(for: items, kind: kind) != nil else { return .success([]) }
         return .success(items.compactMap { enqueueReceive($0, kind: kind, into: directory) })
     }
 
@@ -226,14 +227,13 @@ extension ProductRoot {
             }
         ) { attempt in
             let current = try session.attempt()
-            if attempt.backendID == nil { await current.startNewUpload(url) }
             try await current.send(url, attempt: attempt)
             current.root.recentContent.fileWasSent(url, device: session.peer.deviceID)
             return nil
         }
     }
 
-    private func receiveJob(
+    func receiveJob(
         _ item: ProductRecentItem, kind: ProductRecentKind, target: String,
         into destination: URL, promisedName: String? = nil
     ) -> FileTransferJob {
@@ -249,9 +249,7 @@ extension ProductRoot {
             again: { [weak self] folder in
                 guard let self else { return nil }
                 let latest = self.recentContent.pages[kind]?.items.first { $0.id == item.id }
-                var job = self.receiveJob(latest ?? item, kind: kind, target: target, into: folder ?? destination)
-                job.revision = nil
-                return job
+                return self.receiveJob(latest ?? item, kind: kind, target: target, into: folder ?? destination)
             }
         ) { [weak self] attempt in
             guard let self else { throw CancellationError() }
@@ -384,6 +382,14 @@ enum FileReceiveDestinationCheck {
     }
 
     func receive(_ file: ProductFile, into directory: URL, attempt: FileTransferAttempt) async throws -> URL {
+        try await FileTransferOrigin.$current.withValue(attempt.origin) {
+            try await receiveBytes(file, into: directory, attempt: attempt)
+        }
+    }
+
+    private func receiveBytes(_ file: ProductFile, into directory: URL, attempt: FileTransferAttempt) async throws
+        -> URL
+    {
         if transport == .mobileData { return try await receiveInternet(file, into: directory, attempt: attempt) }
         try validate()
         try SharedFileManifest(
@@ -412,7 +418,7 @@ enum FileReceiveDestinationCheck {
                 url = saved
             }
         }
-        if file.mime.hasPrefix("image/") || file.mime.hasPrefix("video/") {
+        if file.mime.isPhotoOrVideoMIMEType {
             attempt.registration = await root.savedPhotos.recordAndWait(url, mime: file.mime, deviceID: peer.deviceID)
         }
         return url
@@ -423,11 +429,19 @@ enum FileReceiveDestinationCheck {
         try validate()
         if transport == .local, let sharing = root.sharing {
             if sharing.isBusy { try await awaitFileTransportIdle(sharing.$isBusy) }
-            try validate()
-            try await observing(attempt, on: sharing) {
-                try await sharing.sendFilesAndWait(
-                    [url], folderToken: folderToken, onFile: { _ in attempt.started() },
-                    onProgress: { sent, total in await attempt.sent(sent, of: total) })
+            try await Self.upload(
+                newSend: attempt.backendID == nil,
+                startNew: {
+                    try validate()
+                    try await sharing.startNewUpload(source: url, folderToken: folderToken)
+                }
+            ) {
+                try validate()
+                try await observing(attempt, on: sharing) {
+                    try await sharing.sendFilesAndWait(
+                        [url], folderToken: folderToken, onFile: { _ in attempt.started() },
+                        onProgress: { sent, total in await attempt.sent(sent, of: total) })
+                }
             }
         } else {
             if root.mobileData.isBusy { try await awaitFileTransportIdle(root.mobileData.$isBusy) }
@@ -474,9 +488,15 @@ enum FileReceiveDestinationCheck {
         }
     }
 
-    func startNewUpload(_ url: URL) async {
-        guard transport == .local else { return }
-        try? await root.sharing?.startNewUpload(source: url, folderToken: folderToken)
+    static func upload(newSend: Bool, startNew: () async throws -> Void, send: () async throws -> Void) async throws {
+        if newSend {
+            do { try await startNew() } catch BulkTransferError.checking {}
+        }
+        do { try await send() } catch BulkTransferError.sourceChanged where newSend {
+            try Task.checkCancellation()
+            try await startNew()
+            try await send()
+        }
     }
 
     private func receipt(_ action: String, _ id: String) async throws -> ProductReceipt {

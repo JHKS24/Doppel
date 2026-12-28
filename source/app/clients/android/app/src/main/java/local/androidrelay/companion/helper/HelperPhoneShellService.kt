@@ -1,16 +1,20 @@
 package local.androidrelay.companion.helper
 
-import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal typealias HelperPhoneShellPrepare = (String,HelperShellPlan,Long)->HelperPhoneShellPreparation
+
 internal class HelperPhoneShellService(
-    context:Context,
     private val rules:HelperRules,
     private val store:HelperStore,
     private val approvals: suspend (HelperShellApprovalPrompt)->AuthorizationUse,
@@ -18,9 +22,10 @@ internal class HelperPhoneShellService(
     private val allowance:suspend (String,String)->Unit,
     private val shell:HelperShell,
     private val bindings:()->HelperShellBindings,
+    runner:(()->Boolean)->HelperPhoneShellPrepare,
 ) {
     private val live=AtomicBoolean(false)
-    private val executor=HelperPhoneShellExecutor(context,shell,rules.shellPolicyHash,bindings,{live.get()})
+    private val prepare=runner(live::get)
     private val earlier=java.util.concurrent.ConcurrentHashMap<String,String>()
 
     suspend fun run(question:HelperQuestion,runID:String,callID:String,args:JSONObject,maskedReason:String,maskedExpected:String):JSONObject {
@@ -32,7 +37,7 @@ internal class HelperPhoneShellService(
         if(preflight.disposition==HelperShellPreflightDisposition.REFUSE) {
             val receipt=obj("operationID" to operationID,"kind" to "shell","state" to "denied","errorCode" to preflight.reason,
                 "classification" to "unverified","approvedBy" to JSONObject.NULL)
-            store.recordRunShellDenial(runID,operationID,receipt)
+            store.recordUnstartedShell(runID,operationID,receipt)
             return obj("ok" to false,"reason" to preflight.reason,"receipt" to receipt)
         }
         val authority=store.localAuthority()
@@ -42,11 +47,19 @@ internal class HelperPhoneShellService(
             return obj("ok" to false,"reason" to error.reason.wire,"hint" to error.hint)
         }
         live.set(true)
-        val preparation=try {executor.prepare(command,plan,timeout)} catch(error:Exception) {
-            live.set(false);return obj("ok" to false,"reason" to "runnerUnavailable")
-        }
+        var preparation:HelperPhoneShellPreparation?=null
         try {
-            val prepared=preparation.ready.awaitValue()
+            val prepared=try {
+                prepare(command,plan,timeout).also {preparation=it}.ready.awaitValue()
+            } catch(error:CancellationException) {
+                throw error
+            } catch(error:Exception) {
+                val receipt=obj("operationID" to operationID,"kind" to "shell","errorCode" to "runnerUnavailable",
+                    "state" to if(error is TimeoutException) "expired" else "cancelledBeforeStart",
+                    "classification" to plan.classification.wire,"approvedBy" to JSONObject.NULL)
+                store.recordUnstartedShell(runID,operationID,receipt)
+                return obj("ok" to false,"reason" to "runnerUnavailable","hint" to "continueWithoutShell","receipt" to receipt)
+            }
             val context=HelperApprovalContext(store.installationID,HelperPhoneShellProtocol.SHELL_UID.toLong(),plan.shellPath,
                 plan.executablePaths,null,"/","phone-shell-v2","phone:${store.installationID}:${question.invocation.target.peerBinding}",
                 plan.originalCommandDigest,plan.executionPlanDigest,rules.authorityPolicyHash,rules.shellPolicyHash,timeout,HelperOutputLimits())
@@ -63,37 +76,47 @@ internal class HelperPhoneShellService(
                     "classification" to plan.classification.wire,"approvedBy" to if(error.detail?.optString("approvedBy")=="judge") "judge" else JSONObject.NULL,
                     "judgeModel" to record?.judgeModel,"judgeEffort" to record?.judgeEffort,"judgeDecision" to record?.decision?.wire,
                     "explanation" to explanation?.json())
-                store.recordRunShellDenial(runID,operationID,receipt)
+                store.recordUnstartedShell(runID,operationID,receipt)
                 return obj("ok" to false,"reason" to (explanation?.why ?: error.detail?.stringOrNull("reason") ?: error.code.wireCode),"receipt" to receipt)
             }
             store.prepareAuthorizedOperation(use.authorizationID,request)
-            store.commitRunOperation(runID,operationID,prepared.identity,start={prepared.commit()})
-            val result=try {prepared.result.awaitValue()} catch(error:Exception) {
-                val record=approvalRecord(use.authorizationID) ?: HelperApprovalRecord(if(use.grantID==null) "owner" else "standingGrant")
-                val explanation=record.explanation?.persisted(command)
-                val code=(error as? HelperFailure)?.code?.wireCode ?: "runnerUnavailable"
-                val receipt=obj("operationID" to operationID,"kind" to "shell","state" to "failed",
-                    "classification" to plan.classification.wire,"route" to plan.route.wire,"label" to plan.redactedCommandLabel,
-                    "approvedBy" to record.actor,"judgeModel" to record.judgeModel,"judgeEffort" to record.judgeEffort,
-                    "judgeDecision" to record.decision?.wire,"explanation" to explanation?.json(),"errorCode" to code)
-                runCatching {store.finishRunOperation(runID,operationID,receipt)}
-                return obj("ok" to false,"reason" to code,"receipt" to receipt)
-            }
             val record=approvalRecord(use.authorizationID) ?: HelperApprovalRecord(if(use.grantID==null) "owner" else "standingGrant")
-            val storedExplanation=record.explanation?.persisted(command)
             val receipt=obj("operationID" to operationID,"kind" to "shell",
-                "state" to when(result.metadata.state) {HelperShellResultState.FINISHED->"applied";HelperShellResultState.UNKNOWN->"unknown";else->"failed"},
                 "classification" to plan.classification.wire,"route" to plan.route.wire,"label" to plan.redactedCommandLabel,
                 "approvedBy" to record.actor,"judgeModel" to record.judgeModel,"judgeEffort" to record.judgeEffort,
-                "judgeDecision" to record.decision?.wire,"explanation" to storedExplanation?.json(),"result" to result.json)
-            val unknown=result.metadata.state==HelperShellResultState.UNKNOWN
-            store.finishRunOperation(runID,operationID,receipt,unknown=unknown)
-            earlier.clear();earlier[runID]=canonical(result.json).take(16_384)
-            return obj("ok" to (result.metadata.state==HelperShellResultState.FINISHED),
-                "reason" to if(result.metadata.state==HelperShellResultState.FINISHED) null else result.metadata.state.wire,
-                "result" to result.json,"receipt" to receipt)
+                "judgeDecision" to record.decision?.wire,"explanation" to record.explanation?.persisted(command)?.json())
+            val result=try {
+                store.commitRunOperation(runID,operationID,prepared.identity,start=prepared::commit)
+                try {prepared.result.awaitValue()} catch(error:CancellationException) {
+                    throw error
+                } catch(error:Exception) {
+                    val code=(error as? HelperFailure)?.code?.wireCode ?: "runnerUnavailable"
+                    receipt.put("state","failed").put("errorCode",code)
+                    store.finishRunOperation(runID,operationID,receipt)
+                    return obj("ok" to false,"reason" to code,"receipt" to receipt)
+                }
+            } catch(error:CancellationException) {
+                withContext(NonCancellable) {
+                    runCatching {store.finishRunOperation(runID,operationID,receipt.put("state","unknown"),unknown=true)}
+                }
+                throw error
+            }
+            val metadata=result.metadata
+            val state=when(metadata.state) {
+                HelperShellResultState.FINISHED->shellExitState(metadata.exitCode,metadata.observedSignal)
+                HelperShellResultState.UNKNOWN->"unknown"
+                else->"failed"
+            }
+            val output=result.json
+            receipt.put("state",state).put("result",output)
+            withContext(NonCancellable) {
+                store.finishRunOperation(runID,operationID,receipt,unknown=state=="unknown")
+            }
+            earlier.clear();earlier[runID]=canonical(output).take(16_384)
+            val reason=if(metadata.state==HelperShellResultState.FINISHED) state else metadata.state.wire
+            return obj("ok" to (state=="applied"),"reason" to if(state=="applied") null else reason,"receipt" to receipt)
         } finally {
-            live.set(false);preparation.close()
+            live.set(false);preparation?.close()
         }
     }
 
@@ -111,7 +134,7 @@ internal class HelperPhoneShellService(
 private fun HelperJudgeExplanation.json()=obj("what" to what,"reads" to reads,"changes" to changes,"undo" to undo,
     "connects" to connects,"risk" to risk.wire,"why" to why)
 private fun HelperJudgeExplanation.persisted(command:String):HelperJudgeExplanation {
-    val pieces=(listOf(command)+command.split(Regex("\\s+"))).map {it.trim('\'', '"', '`')}.filter {it.toByteArray().size>=3}.sortedByDescending {it.length}
+    val pieces=(listOf(command)+command.split(Regex("\\s+")).filter {piece->piece.any {it in "/=@"}}).map {it.trim('\'', '"', '`')}.filter {it.toByteArray().size>=3}.sortedByDescending {it.length}
     fun scrub(value:String):String {
         var result=value
         for(piece in pieces) result=result.replace(piece,"[명령 인자]",ignoreCase=true)

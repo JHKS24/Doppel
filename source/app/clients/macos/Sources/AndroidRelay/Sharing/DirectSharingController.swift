@@ -11,7 +11,6 @@ final class DirectSharingController: ObservableObject {
     @Published private(set) var isReceivingClipboard = false
     private lazy var clipboardReceive = ClipboardReceiveOperation { [weak self] in
         self?.isReceivingClipboard = $0
-        self?.isBusy = $0
     }
     @Published private(set) var lastSavedURL: URL?
     @Published private(set) var receivedBytes: Int64 = 0
@@ -90,7 +89,7 @@ final class DirectSharingController: ObservableObject {
             message = L10n.render("폰 → Mac 공유가 꺼져 있어요")
             return
         }
-        guard !isBusy else { return }
+        guard !isReceivingClipboard else { return }
         let request = incomingClipboard.beginRequest(mode: .manual)
         clipboardReceive.start { [self] in try await performClipboardReceive(request) }
     }
@@ -102,7 +101,7 @@ final class DirectSharingController: ObservableObject {
             message = L10n.render("폰 → Mac 공유가 꺼져 있어요")
             return .directionOff
         }
-        guard !isBusy else { return .busy }
+        guard !isReceivingClipboard else { return .busy }
         let request = incomingClipboard.beginRequest(mode: .manual)
         return await clipboardReceive.run(receiveImage: receiveImage) { [self] in
             try await performClipboardReceive(request)
@@ -381,10 +380,9 @@ final class DirectSharingController: ObservableObject {
         let manifest = try SharedFileManifest(
             transferID: file.id, name: file.name, byteCount: file.size,
             sha256: file.sha256, mimeType: file.mime)
-        guard
-            feature == .files
-                || (feature == .photos && (file.mime.hasPrefix("image/") || file.mime.hasPrefix("video/")))
-        else { throw SharingError.disabled }
+        guard feature == .files || (feature == .photos && file.mime.isPhotoOrVideoMIMEType) else {
+            throw SharingError.disabled
+        }
         if let native = nativeAdapter, native.hasFileSession {
             let session = try native.session(feature: feature)
             let token = UUID()
@@ -445,7 +443,7 @@ final class DirectSharingController: ObservableObject {
     }
 
     func cancel() {
-        if clipboardReceive.isRunning {
+        if !isBusy && clipboardReceive.isRunning {
             cancelClipboardReceive()
             return
         }
@@ -574,7 +572,8 @@ final class DirectSharingController: ObservableObject {
         _ id: String, _ phase: FileTransferPhase, token: UUID,
         native: NativeLANSharingAdapter, peer: DirectFileTransferPeer, feature: ProductFeature
     ) {
-        guard generation == token, (try? native.validateSharePeer(peer, feature: feature)) != nil else { return }
+        guard generation == token, phase == .paused || (try? native.validateSharePeer(peer, feature: feature)) != nil
+        else { return }
         setFileTransferState(id, phase)
     }
     private func setFileTransferState(_ id: String, _ phase: FileTransferPhase) {
@@ -678,7 +677,7 @@ final class DirectSharingController: ObservableObject {
         receivingBytes = file.byteCount
         onProgress(file.byteCount)
         message = L10n.render("Mac에 저장됨")
-        if file.mimeType.hasPrefix("image/") || file.mimeType.hasPrefix("video/"), let saved = lastSavedURL {
+        if file.mimeType.isPhotoOrVideoMIMEType, let saved = lastSavedURL {
             await (savedPhotos ?? .shared).recordAndWait(saved, mime: file.mimeType, deviceID: receiptDevice)
         }
         do {

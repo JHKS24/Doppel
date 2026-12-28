@@ -4,10 +4,12 @@ import android.app.Activity
 import android.app.Dialog
 import android.view.View
 import android.widget.EditText
+import java.util.concurrent.Executors
 import local.androidrelay.companion.UiText
 
 internal object ProductReceiveFolder {
-    private var asked = false
+    private val writer = Executors.newSingleThreadExecutor { Thread(it, "receive-folder").apply { isDaemon = true } }
+    private val listeners = LinkedHashSet<() -> Unit>()
     private var refused = false
     private var editor: Pair<Dialog, EditText>? = null
     val typed get() = editor?.takeIf { it.first.isShowing }?.second?.text?.toString()
@@ -22,16 +24,11 @@ internal object ProductReceiveFolder {
         val render: () -> Unit = {
             val folder = ProductStorage.receiveFolder(activity)
             val line = UiText.format("다운로드/{0}", folder)
-            if (asked && !ProductStorageModel.busy) {
-                asked = false
-                refused = ProductStorageModel.failed
-            }
             if (refused) row.showDetail(UiText.text("저장하지 못했어요. 다시 시도해 주세요."), ui.theme.warning) else row.showDetail(line)
-            ui.enabled(row, !ProductStorageModel.busy)
         }
         row.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) { ProductStorageModel.addListener(render); render() }
-            override fun onViewDetachedFromWindow(view: View) { ProductStorageModel.removeListener(render) }
+            override fun onViewAttachedToWindow(view: View) { listeners += render; render() }
+            override fun onViewDetachedFromWindow(view: View) { listeners -= render }
         })
         render()
         return row
@@ -47,8 +44,14 @@ internal object ProductReceiveFolder {
             UiText.text("다운로드 안의 폴더 이름이에요. 새로 받는 파일부터 적용돼요."), validate = {
                 if (validName(it.trim())) null else UiText.text("폴더 이름을 확인해 주세요")
             }) { name ->
-            asked = true
-            ProductStorageModel.change(activity) { ProductStorage.setReceiveFolder(it, name.trim()) }
+            val app = activity.applicationContext
+            writer.execute {
+                val failed = runCatching { ProductStorage.setReceiveFolder(app, name.trim()) }.isFailure
+                activity.runOnUiThread {
+                    refused = failed
+                    listeners.toList().forEach { it() }
+                }
+            }
             true
         } to field
     }

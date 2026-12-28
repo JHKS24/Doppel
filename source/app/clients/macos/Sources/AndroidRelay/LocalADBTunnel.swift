@@ -30,7 +30,7 @@ actor LocalADBTunnel: LocalADBBridging {
     enum Failure: Error { case unreachable }
 
     func start() async throws -> NetworkEndpoint {
-        guard !stopped, remote == nil, LocalADBRoute.isPrivateAddress(upstream.host),
+        guard !stopped, remote == nil, LocalADBRoute.permits(upstream),
             let port = NWEndpoint.Port(rawValue: upstream.port)
         else { throw ProductError.notConnected }
         try Task.checkCancellation()

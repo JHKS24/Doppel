@@ -33,9 +33,13 @@ struct DoppPlanReview: View {
                             L10n.render("종료|time"), selection: $plan.end, displayedComponents: [.date, .hourAndMinute])
                         TextField(L10n.render("장소"), text: $plan.place)
                     }
-                    Toggle(plan.isEvent ? L10n.render("시작할 때 알림") : L10n.render("기한에 알림"), isOn: $plan.notify)
+                    let alarm = plan.alarmDate()
+                    Toggle(
+                        alarm < plan.start
+                            ? L10n.render("\(RelayFormat.time(alarm))에 알림")
+                            : plan.isEvent ? L10n.render("시작할 때 알림") : L10n.render("기한에 알림"), isOn: $plan.notify)
                 }
-                if plan.sourceID != nil || !plan.dateConfirmed {
+                if !plan.dateConfirmed {
                     Toggle(L10n.render("이 날짜와 시간으로 추가"), isOn: $plan.dateConfirmed).toggleStyle(.checkbox)
                 }
                 if plan.isEvent && plan.end <= plan.start {

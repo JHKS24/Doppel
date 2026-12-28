@@ -48,44 +48,64 @@ enum NotificationRoute: Equatable {
     private static func associatedThread(_ notification: AndroidNotificationSnapshot, threads: [AndroidMessageThread])
         -> String?
     {
-        guard let thread = matchingThread(title: notification.title, threads: threads) else { return nil }
-        if let incoming = thread.newestIncomingAtEpochMilliseconds {
-            return abs(incoming - notification.postedAtEpochMilliseconds) <= providerMatchMilliseconds ? thread.id : nil
-        }
         let body = notification.body.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !body.isEmpty && thread.lastMessage.trimmingCharacters(in: .whitespacesAndNewlines) == body
-            ? thread.id : nil
+        func sameText(_ thread: AndroidMessageThread) -> Bool {
+            !body.isEmpty && thread.lastMessage.trimmingCharacters(in: .whitespacesAndNewlines) == body
+        }
+        let named =
+            notification.title == notification.appName
+            ? [] : matchingThreads(title: notification.title, threads: threads)
+        let candidates = named.filter { thread in
+            guard let incoming = thread.newestIncomingAtEpochMilliseconds else { return sameText(thread) }
+            return abs(incoming - notification.postedAtEpochMilliseconds) <= providerMatchMilliseconds
+                && (named.count == 1
+                    || ((thread.newestOutgoingAtEpochMilliseconds ?? 0) <= incoming && sameText(thread)))
+        }
+        return candidates.count == 1 ? candidates[0].id : nil
     }
 
-    static func readTarget(
-        for thread: AndroidMessageThread, in threads: [AndroidMessageThread],
+    static func readTargets(
+        in threads: [AndroidMessageThread],
         notifications: [AndroidNotificationSnapshot]
-    ) -> AndroidNotificationSnapshot? {
-        guard thread.unreadCount > 0, let incoming = thread.newestIncomingAtEpochMilliseconds,
-            thread.fieldsV2?.group != true, thread.participantsResolved != false
-        else { return nil }
-        let body = thread.lastMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty else { return nil }
-        var candidate: AndroidNotificationSnapshot?
+    ) -> [String: [AndroidNotificationSnapshot]] {
+        var targets: [String: [AndroidNotificationSnapshot]] = [:]
         for item in notifications
         where item.readAction != nil && isMessagesApp(item) && !item.isSeparateProfileSource
-            && item.fieldsV2?.groupSummary != true && item.isOngoing != true
-            && abs(item.postedAtEpochMilliseconds - incoming) <= providerMatchMilliseconds
-            && item.body.trimmingCharacters(in: .whitespacesAndNewlines) == body
-            && matchingThread(title: item.title, threads: threads)?.id == thread.id
+            && item.title != item.appName
         {
-            guard candidate == nil else { return nil }
-            candidate = item
+            var people = matchingThreads(title: item.title, threads: threads)
+            if people.count > 1 {
+                let body = item.body.trimmingCharacters(in: .whitespacesAndNewlines)
+                people = people.filter {
+                    (!body.isEmpty && $0.lastMessage.trimmingCharacters(in: .whitespacesAndNewlines) == body)
+                        || $0.newestIncomingAtEpochMilliseconds.map {
+                            abs($0 - item.postedAtEpochMilliseconds) <= providerMatchMilliseconds
+                        } == true
+                }
+            }
+            guard people.count == 1, let thread = people.first else { continue }
+            if let incoming = thread.newestIncomingAtEpochMilliseconds,
+                item.postedAtEpochMilliseconds - incoming > providerMatchMilliseconds
+            {
+                continue
+            }
+            targets[thread.id, default: []].append(item)
         }
-        return candidate
+        return targets
     }
 
-    private static func matchingThread(title: String, threads: [AndroidMessageThread]) -> AndroidMessageThread? {
+    static func messageSender(_ title: String) -> String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\s+\([1-9][0-9]*\)$"#, with: "", options: .regularExpression)
+    }
+
+    private static func matchingThreads(title: String, threads: [AndroidMessageThread]) -> [AndroidMessageThread] {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return nil }
-        if let number = PhoneRecipient.validated(title) {
+        guard !title.isEmpty else { return [] }
+        let sender = messageSender(title)
+        if let number = PhoneRecipient.validated(sender) {
             let aliases = PhoneNumberFormatting.koreanLookupAliases(number)
-            let matches = threads.filter { thread in
+            return threads.filter { thread in
                 guard let address = PhoneRecipient.validated(thread.address) else { return false }
                 if address == number { return true }
                 guard let identity = thread.phoneNumberIdentity else { return aliases.contains(address) }
@@ -93,14 +113,12 @@ enum NotificationRoute: Equatable {
                     address, identity: identity, countryISO: identity.countryISO)
                 return verified == number || (identity.countryISO == "KR" && aliases.contains(verified))
             }
-            return matches.count == 1 ? matches[0] : nil
         }
-        let matches = threads.filter {
-            !$0.displayName.isEmpty
-                && $0.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .localizedCaseInsensitiveCompare(title) == .orderedSame
+        return threads.filter {
+            let name = $0.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.localizedCaseInsensitiveCompare(sender) == .orderedSame
+                || (title != sender && name.localizedCaseInsensitiveCompare(title) == .orderedSame)
         }
-        return matches.count == 1 ? matches[0] : nil
     }
 
 }

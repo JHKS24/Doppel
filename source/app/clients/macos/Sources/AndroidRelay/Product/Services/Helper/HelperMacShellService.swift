@@ -79,7 +79,8 @@ import Foundation
                 workingDirectory: configuration.workingDirectory.path, environmentVersion: "mac-shell-v2",
                 targetBinding: targetBinding, originalCommandDigest: plan.originalCommandDigest,
                 executionPlanDigest: plan.executionPlanDigest, authorityPolicyHash: rules.authorityPolicyHash,
-                shellPolicyHash: rules.shellPolicyHash, timeoutCeilingMs: timeout, outputLimits: .init())
+                shellPolicyHash: rules.shellPolicyHash, timeoutCeilingMs: timeout, outputLimits: .init(),
+                standingTarget: adb?.target.standingBinding ?? "mac:\(store.installationID)")
             let request = HelperAuthorizationRequest(
                 context: context, runID: runID, stepID: callID, operationID: operationID,
                 deadline: Int64.max, expiresAt: Int64.max)
@@ -148,7 +149,7 @@ import Foundation
                     "judgeEffort": record.judgeEffort.map(HelperJSON.string) ?? .null,
                     "judgeDecision": record.decision.map { .string($0.rawValue) } ?? .null,
                     "explanation": explanation?.json ?? .null,
-                    "errorCode": .string((error as? HelperError)?.rawValue ?? "runnerUnavailable"),
+                    "errorCode": .string(Self.failureCode(error)),
                 ])
                 try? await store.finishRunOperation(runID, operationID: operationID, receipt: receipt)
                 return .object([
@@ -158,7 +159,9 @@ import Foundation
             let storedExplanation = record.explanation?.persisted(command: command)
             let state: String
             switch result.metadata.state {
-            case .finished: state = "applied"
+            case .finished:
+                state = HelperRunOperation.shellExitState(
+                    exitCode: result.metadata.exitCode, observedSignal: result.metadata.observedSignal)
             case .unknown: state = "unknown"
             default: state = "failed"
             }
@@ -173,20 +176,29 @@ import Foundation
             ])
             try await store.finishRunOperation(
                 runID, operationID: operationID, receipt: receipt,
-                unknown: result.metadata.state == .unknown)
+                unknown: state == "unknown")
             earlier[runID] = (try? result.json.text()).map { String($0.prefix(16_384)) }
+            let reason = result.metadata.state == .finished ? state : result.metadata.state.rawValue
             return .object([
-                "ok": .bool(result.metadata.state == .finished),
-                "reason": result.metadata.state == .finished ? .null : .string(result.metadata.state.rawValue),
-                "result": result.json, "receipt": receipt,
+                "ok": .bool(state == "applied"),
+                "reason": state == "applied" ? .null : .string(reason),
+                "receipt": receipt,
             ])
+        } catch let error as HelperShellRejection {
+            return .object(["ok": .bool(false), "reason": .string(error.reason.rawValue), "hint": .string(error.hint)])
+        } catch let error as HelperRouteFailure {
+            return .object(["ok": .bool(false), "reason": .string(error.code.rawValue), "hint": error.detail["reason"]])
         } catch {
-            return .object([
-                "ok": .bool(false),
-                "reason": .string(
-                    (error as? HelperShellRejection)?.reason.rawValue
-                        ?? (error as? HelperError)?.rawValue ?? "runnerUnavailable"),
-            ])
+            return .object(["ok": .bool(false), "reason": .string(Self.failureCode(error))])
+        }
+    }
+
+    nonisolated static func failureCode(_ error: Error) -> String {
+        if let route = error as? HelperRouteFailure { return route.code.rawValue }
+        if let known = error as? HelperError { return known.rawValue }
+        switch error as? HelperMacShellExecutionError {
+        case .targetChanged, .adbUnavailable: return HelperError.peerRouteLost.rawValue
+        default: return "runnerUnavailable"
         }
     }
 

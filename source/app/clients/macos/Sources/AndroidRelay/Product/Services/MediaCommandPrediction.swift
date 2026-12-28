@@ -13,12 +13,12 @@ struct MediaCommandPrediction {
     let projected: ProductMedia
     let pressedAt: ContinuousClock.Instant
     let timeline: MediaPlaybackTimeline
-    let originalTimeline: MediaPlaybackTimeline
-    var requiredTrackChangeCount: Int?
+    var requiredTrackChangeCount: Int64?
+    private var departure: (sample: ProductMedia, timeline: MediaPlaybackTimeline, at: ContinuousClock.Instant)
 
     init(
         action: Action, item: ProductMedia, position: Double, seek: Int64?, now: ContinuousClock.Instant,
-        requiredTrackChangeCount: Int? = nil
+        requiredTrackChangeCount: Int64? = nil
     ) {
         self.action = action
         original = item
@@ -26,7 +26,6 @@ struct MediaCommandPrediction {
         self.requiredTrackChangeCount = requiredTrackChangeCount
         var value = item
         value.positionMilliseconds = Int64(max(0, position))
-        originalTimeline = MediaPlaybackTimeline(value, sampledAt: now)
         switch action {
         case .play:
             value.playing = true
@@ -40,18 +39,32 @@ struct MediaCommandPrediction {
         }
         projected = value
         timeline = MediaPlaybackTimeline(value, sampledAt: now)
+        departure = (item, timeline, now)
+    }
+
+    mutating func depart(from sample: ProductMedia, timeline: MediaPlaybackTimeline, at now: ContinuousClock.Instant) {
+        departure = (sample, timeline, now)
+    }
+
+    private func restarted(_ sample: ProductMedia, at now: ContinuousClock.Instant) -> Bool {
+        guard departure.timeline.position(at: departure.at) > 1_000, let current = sample.positionMilliseconds,
+            !sample.hasSameTimelineSample(as: departure.sample)
+        else { return false }
+        let elapsed = max(0, departure.at.duration(to: now) / .milliseconds(1))
+        let played = sample.playing ? elapsed * max(0, sample.playbackSpeed ?? 1) : 0
+        return Double(current) < departure.timeline.position(at: now) && Double(current) <= 1_000 + played
     }
 
     func isSuperseded(by sample: ProductMedia) -> Bool {
-        sample.trackKey != original.trackKey && action != .next && action != .previous
+        action == .seek && sample.trackKey != original.trackKey
     }
-    func confirms(_ sample: ProductMedia, at now: ContinuousClock.Instant, trackChangeCount: Int = 0) -> Bool {
+    func confirms(_ sample: ProductMedia, at now: ContinuousClock.Instant) -> Bool {
         guard !isSuperseded(by: sample) else { return false }
         switch action {
         case .play: return sample.playing
         case .pause: return !sample.playing
         case .seek:
-            guard sample.trackKey == original.trackKey, !sample.hasSameTimelineSample(as: original),
+            guard !sample.hasSameTimelineSample(as: original),
                 let position = sample.positionMilliseconds
             else { return false }
             let target = Double(projected.positionMilliseconds ?? 0)
@@ -59,10 +72,10 @@ struct MediaCommandPrediction {
             return Double(position) >= min(target, advanced) - 1_000
                 && Double(position) <= max(target, advanced) + 1_000
         case .next, .previous:
-            if let requiredTrackChangeCount { return trackChangeCount >= requiredTrackChangeCount }
-            if sample.trackKey != original.trackKey { return true }
-            return action == .previous && !sample.hasSameTimelineSample(as: original)
-                && originalTimeline.position(at: now) > 1_000 && (sample.positionMilliseconds ?? Int64.max) <= 1_000
+            if let requiredTrackChangeCount, let count = sample.trackChangeCount {
+                return count >= requiredTrackChangeCount
+            }
+            return sample.trackKey != departure.sample.trackKey || action == .previous && restarted(sample, at: now)
         }
     }
 }

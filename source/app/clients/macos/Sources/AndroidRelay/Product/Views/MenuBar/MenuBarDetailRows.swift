@@ -60,8 +60,8 @@ struct MenuBarPlayerRow: View {
                 RoundedRectangle(cornerRadius: RelayMetrics.Radius.small)
             ).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xxs) {
-                Text(verbatim: title)
-                    .font(.callout.weight(.semibold)).lineLimit(2).help(title)
+                Text(verbatim: item.playbackTitle)
+                    .font(.callout.weight(.semibold)).lineLimit(2).help(item.playbackTitle)
                 Text(state)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .help(failure ?? state)
@@ -74,8 +74,6 @@ struct MenuBarPlayerRow: View {
         .background(MenuBarSurface.fill, in: MenuBarSurface.shape)
         .task(id: item.artworkKey) { await collection.loadMediaArtwork(item) }
     }
-
-    private var title: String { item.title.isEmpty ? item.appName ?? L10n.render("미디어") : item.title }
 
     private var state: String {
         if failure != nil { return L10n.render("폰 플레이어에서 눌러 주세요") }

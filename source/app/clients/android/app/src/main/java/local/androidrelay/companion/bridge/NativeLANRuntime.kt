@@ -60,15 +60,22 @@ internal object NativeLANRuntime {
     private val registrationBackoff = NativeLANRegistrationBackoff()
     private val signalQueued = java.util.concurrent.atomic.AtomicBoolean()
     private var broadcastsRegistered = false
-    private var tetheredInterfaces = emptySet<String>()
+    @Volatile private var tetheredInterfaces: Set<String>? = null
+    fun tethered(context: Context): Set<String> = tetheredInterfaces ?: NativeLANHotspot.tethered(
+        context.registerReceiver(null, IntentFilter(NativeLANHotspot.TETHER_STATE_CHANGED)))
     private var softAPEnabled: Boolean? = null
     private val hotspotPublication = NativeLANHotspotPublication()
     val hotspotAddresses get() = hotspotPublication.addresses
+    private var wifiInterfaces = emptySet<String>()
+
+    fun networkFor(route: String?): NativeLANNetwork {
+        val binding = route?.let { id -> listeners.firstNotNullOfOrNull { it.bindingFor(id) } }
+        return NativeLANNetwork.of(binding, hotspotAddresses, wifiInterfaces)
+    }
     private val radioHints = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == "android.net.conn.TETHER_STATE_CHANGED") {
-                tetheredInterfaces = (intent.getStringArrayListExtra("tetherArray").orEmpty() +
-                    intent.getStringArrayListExtra("android.net.extra.ACTIVE_LOCAL_ONLY").orEmpty()).toSet()
+            if (intent?.action == NativeLANHotspot.TETHER_STATE_CHANGED) {
+                tetheredInterfaces = NativeLANHotspot.tethered(intent)
             }
             if (intent?.action == "android.net.wifi.WIFI_AP_STATE_CHANGED") {
                 softAPEnabled = when (intent.getIntExtra("wifi_state", -1)) { 13 -> true; 11 -> false; else -> null }
@@ -113,7 +120,7 @@ internal object NativeLANRuntime {
                 cm != null
             }.getOrDefault(false)
             broadcastsRegistered = runCatching {
-                val filter = IntentFilter("android.net.conn.TETHER_STATE_CHANGED").apply {
+                val filter = IntentFilter(NativeLANHotspot.TETHER_STATE_CHANGED).apply {
                     addAction(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION)
                     addAction("android.net.wifi.WIFI_AP_STATE_CHANGED")
                     addAction(Intent.ACTION_SCREEN_ON)
@@ -151,7 +158,7 @@ internal object NativeLANRuntime {
         networkRegistered = false
         if (broadcastsRegistered) runCatching { context?.unregisterReceiver(radioHints) }
         hasLocalSignal = false
-        broadcastsRegistered = false; tetheredInterfaces = emptySet(); softAPEnabled = null; hotspotPublication.update(null); clearRoutes(); registrationBackoff.reset(); configurations = emptyList(); configurationRetryAt = 0; context = null
+        broadcastsRegistered = false; tetheredInterfaces = null; softAPEnabled = null; hotspotPublication.update(null); clearRoutes(); registrationBackoff.reset(); configurations = emptyList(); configurationRetryAt = 0; context = null
     }
     private fun clearRegistration() {
         generation++
@@ -203,13 +210,20 @@ internal object NativeLANRuntime {
         if (configurations.isEmpty()) return
         if (networkDirty.getAndSet(false)) {
             val cm = app.getSystemService(ConnectivityManager::class.java)
-            val knownLAN = tetheredInterfaces.toMutableSet(); val excluded = linkedSetOf<String>(); val clients = linkedSetOf<String>()
+            val downstream = tethered(app).toMutableSet()
+            val knownLAN = downstream.toMutableSet(); val excluded = linkedSetOf<String>()
+            val wifi = mutableSetOf<String>()
             for (network in cm?.allNetworks.orEmpty()) {
                 val name = cm?.getLinkProperties(network)?.interfaceName ?: continue
                 val cap = cm?.getNetworkCapabilities(network) ?: continue
                 if (cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) excluded.add(name)
-                else if (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) { knownLAN.add(name); clients.add(name) }
+                else if (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                    knownLAN.add(name)
+                    if (!cap.isLANClient(name, downstream)) downstream.add(name)
+                    if (cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) wifi.add(name)
+                }
             }
+            val clients = knownLAN - downstream
             val inspection = runCatching { NetworkInterface.getNetworkInterfaces().toList().filter {
                 NativeLANInterfacePolicy.permits(it.name, it.isUp, it.isLoopback, it.isPointToPoint, it.name in knownLAN, it.name in excluded)
             }.flatMap { network -> network.inetAddresses.toList().mapNotNull { address ->
@@ -217,11 +231,12 @@ internal object NativeLANRuntime {
             } } }
             val bindings = inspection.getOrDefault(emptyList())
             val hotspot = NativeLANHotspot.reported(if (inspection.isFailure) null else bindings.filter {
-                NativeLANHotspot.downstream(it.interfaceName, tetheredInterfaces, clients, softAPEnabled == true)
+                NativeLANHotspot.downstream(it.interfaceName, downstream, clients, softAPEnabled == true)
             }.mapNotNull { it.endpoint.address?.hostAddress }, softAPEnabled)
+            wifiInterfaces = wifi - downstream
             hotspotPublication.update(hotspot)
             if (inspection.isFailure) { networkDirty.set(true); return }
-            val nextSignal = bindings.isNotEmpty() || softAPEnabled == true || tetheredInterfaces.isNotEmpty()
+            val nextSignal = bindings.isNotEmpty() || softAPEnabled == true || downstream.isNotEmpty()
             if (hasLocalSignal != nextSignal) { hasLocalSignal = nextSignal; ProductSignals.localChanged() }
             if (bindings.isEmpty()) { clearRoutes(reinspect = false, networkUnavailable = true); return }
             val addressesChanged = listenerSet.reconcile(bindings, now) { binding ->
@@ -238,10 +253,8 @@ internal object NativeLANRuntime {
                 } catch (error: java.net.BindException) { listener.close(); throw error }
                 catch (_: Exception) { listener.close(); null }
             }
-            endpointPublication.update(listenerSet.endpoints, bindings.firstOrNull {
-                it.interfaceName in clients && it.endpoint.address is java.net.Inet4Address &&
-                    it.endpoint.address.isSiteLocalAddress
-            }?.endpoint?.address?.hostAddress)
+            endpointPublication.update(listenerSet.endpoints,
+                lanIPv4(bindings.filter { it.interfaceName in clients }.map { it.endpoint.address }))
             if (addressesChanged) { advertisementRefresh.networkChanged(); registrationBackoff.reset() }
             main.removeCallbacks(retryBindings)
             listenerSet.remaining(now)?.let { main.postDelayed(retryBindings, it) }

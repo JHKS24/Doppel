@@ -11,7 +11,10 @@ extension ProductRoot {
         {
             return blocked
         }
-        guard ClipboardManualContent.hasContent(.relay) else { return .empty }
+        guard
+            ClipboardManualContent.hasContent(.relay)
+                || ClipboardRepresentationSelector.access(.relay) == .denied
+        else { return .empty }
         return .delivered(await sendClipboardOnce())
     }
 

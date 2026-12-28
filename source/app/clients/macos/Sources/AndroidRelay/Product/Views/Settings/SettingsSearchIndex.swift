@@ -122,6 +122,7 @@ enum SettingsSearchIndex {
                 id: "media-card", page: .general, label: L10n.render("미디어 카드", language: language),
                 keywords: [
                     L10n.render("작게", language: language), L10n.render("크게", language: language),
+                    L10n.render("접기", language: language),
                     L10n.render("사이드바에 표시", language: language), L10n.render("썸네일 배경", language: language),
                 ]),
             .init(
@@ -162,7 +163,8 @@ enum SettingsSearchIndex {
             .init(
                 id: "permission-inbox", page: .connection, label: L10n.render("이 Mac이 받은 권한 요청 내역", language: language)),
             .init(
-                id: "phone-permission-request", page: .connection, label: L10n.render("폰에 권한 요청", language: language)),
+                id: "phone-permission-request", page: .connection, label: L10n.render("폰에 권한 요청", language: language),
+                keywords: [L10n.render("접근성(화면 가리기)", language: language)]),
             .init(
                 id: "mac-media-control", page: .features, label: L10n.render("Mac에서 재생 중인 것", language: language),
                 keywords: [
@@ -226,6 +228,7 @@ enum SettingsSearchIndex {
                     L10n.render("자동으로 내려받기", language: language),
                     L10n.render("자동 다운로드", language: language),
                     L10n.render("모바일 데이터에서도 받기", language: language),
+                    L10n.render("핫스팟과 데이터 제한 Wi-Fi에서도 받기", language: language),
                     L10n.render("모바일 데이터", language: language),
                     L10n.render("폰 데이터", language: language),
                     L10n.render("셀룰러", language: language),
@@ -326,7 +329,7 @@ enum SettingsSearchIndex {
                     L10n.render("검은 화면", language: language),
                 ]),
             .init(
-                id: "message-preview", page: .calls, label: L10n.render("미리보기와 인증번호 숨기기", language: language),
+                id: "message-preview", page: .calls, label: L10n.render("미리보기와 인증번호 보기", language: language),
                 keywords: [L10n.render("문자", language: language), L10n.render("미리보기 숨기기", language: language)]),
             .init(
                 id: "call-audio", page: .calls, label: L10n.render("Mac에서 통화 듣기", language: language),
@@ -351,6 +354,9 @@ enum SettingsSearchIndex {
                 keywords: [L10n.render("폰에서 허용할 권한", language: language)]),
             .init(
                 id: "answer-permission", page: .calls, label: L10n.render("전화 받기|permission", language: language),
+                keywords: [L10n.render("폰에서 허용할 권한", language: language)]),
+            .init(
+                id: "history-permission", page: .calls, label: L10n.render("통화 기록", language: language),
                 keywords: [L10n.render("폰에서 허용할 권한", language: language)]),
             .init(
                 id: "nearby-permission", page: .calls, label: L10n.render("주변 기기", language: language),
@@ -506,6 +512,8 @@ enum SettingsSearchIndex {
                     L10n.render("진단", language: language), L10n.render("문제 해결 안내", language: language),
                     L10n.render("오류 코드", language: language), L10n.render("기술 정보", language: language),
                 ]),
+            .init(id: "helper-tools", page: .privacyHelp, label: L10n.render("OpenAI 도구와 권한", language: language)),
+            .init(id: "helper-usage", page: .privacyHelp, label: L10n.render("사용 내역", language: language)),
             .init(
                 id: "helper-notification-auto", page: .privacyHelp,
                 label: L10n.render("알림 알아서 챙기기", language: language),

@@ -6,8 +6,12 @@ public enum AudioCaptureMode: String, Codable, CaseIterable, Sendable {
 }
 
 public enum AudioShareArguments {
+    public static func effectiveCaptureMode(_ requested: AudioCaptureMode, androidSDK: Int) -> AudioCaptureMode {
+        androidSDK >= 33 ? requested : .systemOutput
+    }
+
     public static func make(serial: String, androidSDK: Int, captureMode: AudioCaptureMode = .compatible) -> [String] {
-        let source = captureMode == .compatible && androidSDK >= 33 ? "playback" : "output"
+        let source = effectiveCaptureMode(captureMode, androidSDK: androidSDK) == .compatible ? "playback" : "output"
         return [
             "--serial", serial, "--no-video", "--no-window", "--no-control", "--no-power-on",
             "--audio-source=\(source)", "--audio-bit-rate=128K", "--require-audio",

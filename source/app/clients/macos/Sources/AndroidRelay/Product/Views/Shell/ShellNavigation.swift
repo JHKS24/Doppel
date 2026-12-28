@@ -92,6 +92,12 @@ extension ProductRoot {
         ShellNavigation.shared.select(section)
     }
 
+    func showContact(_ number: String) {
+        phone.revealedContact = number
+        phoneSection = "연락처"
+        ShellNavigation.shared.select(.calls)
+    }
+
     func showNotification(_ id: String) {
         collections.revealedNotification.send(id)
         showMainSection(.notifications)

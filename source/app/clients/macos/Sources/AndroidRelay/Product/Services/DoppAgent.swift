@@ -1,9 +1,9 @@
 import AndroidRelayCore
 import Combine
 import CryptoKit
-import EventKit
 import Foundation
 import OSLog
+import Observation
 
 @MainActor final class DoppAgent: ObservableObject {
     @Published var page = DoppPage.auto
@@ -38,7 +38,7 @@ import OSLog
     private let initialRingPlan: DoppRingPlan
     private var watchers: [AnyCancellable] = []
     private var membershipRevision = 0
-    private var selected: String?
+    private(set) var selected: String?
     private(set) var selectionID = UUID()
     private(set) var deviceRemoved = false
     private var undoOnLoad = Set<UUID>()
@@ -46,6 +46,7 @@ import OSLog
     private var loading: Task<Void, Never>?
     private var writing: Task<Bool, Never>?
     private var editing: Task<Bool, Never>?
+    private var pendingMoves: [UUID: DoppAutoEntry] = [:]
 
     init(
         archive: NotificationArchiveStore, diagnostics: ProductDiagnostics = .shared,
@@ -74,7 +75,8 @@ import OSLog
         self.announce = announce
         self.waiting = waiting
         watchers.append(
-            NotificationCenter.default.publisher(for: .EKEventStoreChanged).receive(on: RunLoop.main)
+            NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+                .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
                     self?.objectWillChange.send()
                     self?.phone?.schedule()
@@ -93,31 +95,41 @@ import OSLog
             self.autoSettings.$appointmentRings.combineLatest(self.autoSettings.$deadlineRings).dropFirst()
                 .removeDuplicates { $0 == $1 }
                 .sink { [weak self] _ in Task { @MainActor in await self?.reringAll() } })
+        observeReader()
     }
 
     var auto: DoppAutoState { book?.auto ?? DoppAutoState() }
     var phone: DoppPhoneSync?
     var country: @MainActor () -> String? = { nil }
+    var messageThreads: @MainActor () -> [AndroidMessageThread] = { [] }
     private var decider: DoppDecider {
         let made = DoppDecider(reader: reader, store: reminders, calendar: calendar, diagnostics: diagnostics)
         made.plan = autoSettings.ringPlan
+        made.messageThreads = messageThreads()
         return made
     }
 
     var needsRingUpdate: Bool {
-        book != nil && (auto.ringPlan ?? initialRingPlan) != autoSettings.ringPlan && reminders.authorized
+        guard book != nil else { return false }
+        let state = auto
+        return
+            ((state.ringPlan ?? initialRingPlan) != autoSettings.ringPlan
+            || (state.ringTimeZone ?? calendar.timeZone) != calendar.timeZone) && reminders.authorized
     }
 
     func reringAll(from calendar: Calendar? = nil) async {
         let now = clock()
         await serial { [self] state, decider in
-            let old = (plan: state.ringPlan ?? initialRingPlan, calendar: calendar ?? self.calendar)
-            guard reminders.authorized else {
-                state.ringPlan = old.plan
-                return
+            var before = calendar ?? decider.calendar
+            state.rememberRings(initialRingPlan, in: before.timeZone)
+            guard reminders.authorized else { return }
+            if let zone = state.ringTimeZone { before.timeZone = zone }
+            let oldPlan = state.ringPlan ?? initialRingPlan
+            for e in state.entries { _ = decider.rering(e, now: now, from: (e, oldPlan, before)) }
+            if decider.failure == nil {
+                state.ringPlan = decider.plan
+                state.ringTimeZone = decider.calendar.timeZone
             }
-            for e in state.entries { _ = decider.rering(e, now: now, from: old) }
-            if decider.failure == nil { state.ringPlan = decider.plan }
         }
         objectWillChange.send()
         phone?.schedule(soon: true)
@@ -127,6 +139,13 @@ import OSLog
         let before = self.calendar
         self.calendar = calendar
         scheduleDigest()
+        timer?.cancel()
+        await finishEditing()
+        if var current = book, current.rescheduleUpcoming(after: clock(), calendar: self.calendar) {
+            book = current
+            _ = await save()
+        }
+        schedule()
         await reringAll(from: before)
     }
 
@@ -139,7 +158,8 @@ import OSLog
                 var entry = state.entries[i]
                 if entry.travel == value { return true }
                 entry.travel = value
-                guard decider.rering(entry, now: now) || isElsewhere(entry.reminder) else { return false }
+                let old = (state.entries[i], decider.plan, decider.calendar)
+                guard decider.rering(entry, now: now, from: old) || isElsewhere(entry.reminder) else { return false }
                 state.entries[i] = entry
                 if let value { state.lastTravel = value }
                 return true
@@ -153,42 +173,72 @@ import OSLog
         return changed
     }
 
+    @discardableResult func refreshReminders() async -> [String: DoppReminderTime] {
+        let now = clock()
+        let before = book?.auto
+        guard before?.entries.isEmpty == false else { return [:] }
+        guard
+            let (times, failure) = await serial({ state, decider in
+                (decider.refresh(&state, now: now), decider.failure)
+            })
+        else { return [:] }
+        if let failure { showReminderFailure(failure) }
+        if book?.auto == before {
+            objectWillChange.send()
+            phone?.schedule()
+        }
+        return times
+    }
+
+    @discardableResult func reschedule(
+        _ id: UUID, at: Date? = nil, advance: Int? = nil, fromPhone: Bool = false,
+        pickedAt: Date? = nil, prior: DoppAutoEntry.Previous? = nil, previous: [DoppAutoEntry.Previous]? = nil
+    ) async -> Bool {
+        let now = clock()
+        let changed = await serial(requiresSave: true, moving: id) { state, decider in
+            decider.reschedule(
+                id, at: at, advance: advance, fromPhone: fromPhone, pickedAt: pickedAt, prior: prior,
+                previous: previous,
+                state: &state, now: now)
+        }
+        guard changed == true else {
+            if changed == nil { diagnostics.recordDopp(.move) }
+            showReminderFailure(.move, reminder: auto.entries.first { $0.id == id }?.reminder)
+            return false
+        }
+        if !fromPhone { phone?.schedule(soon: true) }
+        return true
+    }
+
+    @discardableResult func restoreAuto(_ id: UUID, pickedAt: Date? = nil) async -> Bool {
+        let now = clock()
+        let result = await serial(requiresSave: true, moving: id) { state, decider in
+            (decider.restore(id, state: &state, now: now, pickedAt: pickedAt), decider.failure)
+        }
+        guard result?.0 == true else {
+            if let failure = result?.1 { showReminderFailure(failure) }
+            return false
+        }
+        if pickedAt == nil { phone?.schedule(soon: true) }
+        return true
+    }
+
     @discardableResult func remindAt(_ id: UUID, at: Date, fromPhone: Bool = false) async -> Bool {
-        guard await canAddReminder(fromPhone: fromPhone) else { return false }
+        guard let device = book?.device, await canAddReminder(fromPhone: fromPhone) else { return false }
         let now = clock()
         guard
-            let (made, failure) = await serial({ state, decider in
-                (decider.remindAt(id, at: at, fromPhone: fromPhone, state: &state, now: now), decider.failure)
-            })
+            let (made, failure) = await editReminders(
+                for: device,
+                { state, decider in
+                    (decider.remindAt(id, at: at, fromPhone: fromPhone, state: &state, now: now), decider.failure)
+                })
         else { return false }
         guard let made else {
             if !fromPhone { showReminderFailure(failure ?? .add) }
             return false
         }
-        if at > now { await tell(made) }
+        if book?.device == device, at > now { await tell(made) }
         return true
-    }
-
-    static func trimmed(_ queue: [DoppIncoming], limit: Int = 50, reading: Bool) -> (kept: [DoppIncoming], dropped: Int)
-    {
-        guard queue.count > limit else { return (queue, 0) }
-        struct Room: Hashable {
-            let package: String
-            let profile: String?
-            let sender: String
-        }
-        let first = reading ? 1 : 0
-        let candidates = queue.indices.dropFirst(first)
-        var rooms = Set<Room>()
-        let older = candidates.reversed().filter { i in
-            let item = queue[i]
-            return item.conversation
-                && !rooms.insert(Room(package: item.package, profile: item.profile, sender: item.sender)).inserted
-        }
-        let dropped = queue.count - limit
-        let remove = Set(older.suffix(dropped))
-        let kept = candidates.filter { !remove.contains($0) }.suffix(limit - first).map { queue[$0] }
-        return (Array(queue.prefix(first)) + kept, dropped)
     }
 
     private func stopReading() {
@@ -217,17 +267,26 @@ import OSLog
         missedSources.formUnion(fresh.map(\.source))
         add(incoming)
         autoQueue.append(contentsOf: fresh)
-        let (kept, dropped) = Self.trimmed(autoQueue, reading: draining != nil)
-        autoQueue = kept
-        if dropped > 0 { diagnostics.recordDoppDropped(dropped) }
-        missedSources.formIntersection(autoQueue.map(\.source))
         autoQueue.append(contentsOf: review)
         readNext()
     }
 
+    var readingIssue: String? {
+        autoSettings.enabled ? reader.availabilityIssue.map(DoppNoticeFailure.model.message) : nil
+    }
+
+    private func observeReader() {
+        let issue = withObservationTracking {
+            reader.availabilityIssue
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeReader() }
+        }
+        if issue == nil { readNext() }
+    }
+
     private func readNext() {
         guard draining == nil, autoSettings.enabled, let next = autoQueue.first else { return }
-        if reader is DoppDeviceReader, DoppSummaryMethod.deviceIssue != nil {
+        if reader.availabilityIssue != nil {
             diagnostics.recordDopp(.model)
             return
         }
@@ -236,13 +295,14 @@ import OSLog
             let now = clock()
             let result = await serial { state, decider in
                 let made = await decider.handle(next, state: &state, now: now)
-                return (made, decider.failure)
+                return (made, decider.failure, decider.unsaved)
             }
             guard !Task.isCancelled else { return }
-            guard let (made, failure) = result else {
+            guard let (made, failure, unsaved) = result else {
                 draining = nil
                 return
             }
+            if let unsaved { showReminderFailure(unsaved) }
             autoQueue.removeAll { $0.source == next.source }
             let missed = missedSources.remove(next.source) != nil
             let news = self.news(next, made: made, failure: failure)
@@ -292,8 +352,20 @@ import OSLog
         await autoChain?.value
     }
 
+    private func recoverMoves(_ state: inout DoppAutoState) -> [UUID] {
+        guard !pendingMoves.isEmpty else { return [] }
+        var recovered = [UUID]()
+        for i in state.entries.indices {
+            if let pending = pendingMoves[state.entries[i].id] {
+                state.entries[i] = pending
+                recovered.append(pending.id)
+            }
+        }
+        return recovered
+    }
+
     @discardableResult private func serial<T: Sendable>(
-        requiresSave: Bool = false,
+        requiresSave: Bool = false, moving: UUID? = nil, saveEdits: Bool = false,
         _ op: @escaping @MainActor (inout DoppAutoState, DoppDecider) async -> T
     ) async -> T? {
         guard book != nil else { return nil }
@@ -304,12 +376,19 @@ import OSLog
             await previous?.value
             guard !Task.isCancelled, let self, self.selectionID == selection else { return nil }
             var state = self.book?.auto ?? DoppAutoState()
+            let recovered = self.recoverMoves(&state)
             let result = await op(&state, decider)
             guard self.selectionID == selection else { return nil }
-            if !requiresSave && self.book?.auto == state { return result }
+            if (!requiresSave || decider.failure != nil) && self.book?.auto == state { return result }
             let changed = state
             let saved = await self.update(saveFirst: requiresSave) { $0.auto = changed }
-            return self.selectionID == selection && (saved || !requiresSave) ? result : nil
+            if saved || !requiresSave {
+                for id in recovered { self.pendingMoves[id] = nil }
+            }
+            if !saved && requiresSave && decider.failure == nil, let moving {
+                self.pendingMoves[moving] = changed.entries.first { $0.id == moving }
+            }
+            return self.selectionID == selection && (saved || (!requiresSave && !saveEdits)) ? result : nil
         }
         autoChain = Task {
             await withTaskCancellationHandler {
@@ -339,14 +418,16 @@ import OSLog
         return await undoAuto(id)
     }
 
-    @discardableResult func undoAuto(_ id: UUID) async -> Bool {
-        let now = clock()
+    @discardableResult func undoAuto(_ id: UUID, for device: String? = nil, pickedAt: Date? = nil) async -> Bool {
+        let now = pickedAt ?? clock()
         guard
-            let (undone, failure) = await serial({ state, decider in
-                let undone =
-                    state.entries.contains { $0.id == id && $0.undone } || decider.undo(id, state: &state, now: now)
-                return (undone, decider.failure)
-            })
+            let (undone, failure) = await editReminders(
+                for: device,
+                { state, decider in
+                    let undone =
+                        state.entries.contains { $0.id == id && $0.undone } || decider.undo(id, state: &state, now: now)
+                    return (undone, decider.failure)
+                })
         else { return false }
         if !undone {
             showReminderFailure(failure ?? .remove, reminder: auto.entries.first { $0.id == id }?.reminder, undo: true)
@@ -355,10 +436,7 @@ import OSLog
     }
 
     private func canAddReminder(fromPhone: Bool) async -> Bool {
-        let selection = selectionID
-        let allowed = await reminders.accessForDopp(diagnostics)
-        guard selection == selectionID else { return false }
-        if allowed {
+        if await reminders.accessForDopp(diagnostics) {
             autoSettings.accessDenied = false
             if deliveryIssue == Self.accessFailure { deliveryIssue = nil }
             return true
@@ -391,17 +469,16 @@ import OSLog
         let now = clock()
         let result = await serial(requiresSave: true) { state, decider in
             var original: DoppIncoming?
-            if change == .notAd || change == .notSpam {
-                if let n = collections.doppNotice(row.source), !collections.notificationsAreStale,
-                    collections.permitsNotificationDetail(n.id), DoppNotice.eligible(n, memory: state.memory)
-                {
-                    original = DoppIncoming(n)
-                }
+            if let n = collections.doppNotice(row.source), !collections.notificationsAreStale,
+                collections.permitsNotificationDetail(n.id), DoppNotice.eligible(n, memory: state.memory)
+            {
+                original = DoppIncoming(n)
             }
             return await decider.correct(row.id, change: change, original: original, state: &state, now: now)
         }
         switch result {
         case .undoFailed: showReminderFailure(.remove)
+        case .addFailed: showReminderFailure(.add)
         case .readFailed:
             deliveryIssue = DoppNoticeFailure.reading.message(
                 DoppSummaryMethod.deviceIssue ?? L10n.render("알림을 불러오지 못했어요"))
@@ -439,12 +516,16 @@ import OSLog
         return changed != nil
     }
 
-    func setMemory(_ memory: DoppMemory, for device: String) async -> Bool {
+    func setMemory(_ memory: DoppMemory, for device: String, original: DoppMemory? = nil) async -> Bool {
         guard book?.device == device else { return false }
         let saved =
             await serial(requiresSave: true) { state, _ in
-                state.memory.mine = memory.mine
-                state.memory.people = memory.people
+                if original?.mine != memory.mine { state.memory.mine = memory.mine }
+                if let original {
+                    state.memory.applyPeople(memory.people, original: original.people)
+                } else {
+                    state.memory.people = memory.people
+                }
                 for app in memory.apps where DoppApp.isAppPackage(app.package) {
                     if let i = state.memory.apps.firstIndex(where: { $0.id == app.id }) {
                         if let time = app.chosenAt, time > (state.memory.apps[i].chosenAt ?? 0) {
@@ -460,10 +541,11 @@ import OSLog
         return saved
     }
 
-    @discardableResult func doneAuto(_ id: UUID) async -> Bool {
+    @discardableResult func doneAuto(_ id: UUID, pickedAt: Date? = nil) async -> Bool {
+        let now = pickedAt ?? clock()
         guard
             let (done, failure) = await serial({ state, decider in
-                let done = decider.done(id, state: state)
+                let done = decider.done(id, state: &state, now: now)
                 if done { state.seeEntry(id) }
                 return (done, decider.failure)
             })
@@ -473,15 +555,17 @@ import OSLog
     }
 
     @discardableResult func remindAuto(_ id: UUID, fromPhone: Bool = false) async -> Bool {
-        guard await canAddReminder(fromPhone: fromPhone) else { return false }
+        guard let device = book?.device, await canAddReminder(fromPhone: fromPhone) else { return false }
         let now = clock()
         guard
-            let (result, failure) = await serial({ state, decider in
-                (decider.remind(id, fromPhone: fromPhone, state: &state, now: now), decider.failure)
-            })
+            let (result, failure) = await editReminders(
+                for: device,
+                { state, decider in
+                    (decider.remind(id, fromPhone: fromPhone, state: &state, now: now), decider.failure)
+                })
         else { return false }
         switch result {
-        case .added(let made)?: if let due = made.due, due > now { await tell(made) }
+        case .added(let made)?: if book?.device == device, let due = made.due, due > now { await tell(made) }
         case .notSaved?:
             if !fromPhone { showReminderFailure(failure ?? .add) }
             return false
@@ -492,18 +576,26 @@ import OSLog
 
     func seeRecord(_ id: UUID) async {
         await serial { state, _ in
-            guard let i = state.sorted.firstIndex(where: { $0.id == id }) else { return }
-            state.sorted[i].seen = true
+            if let i = state.sorted.firstIndex(where: { $0.id == id }) {
+                state.sorted[i].seen = true
+            } else {
+                state.seeEntry(id)
+            }
         }
     }
 
     @discardableResult func meetCall(_ id: UUID, at: Date, entry: UUID? = nil, fromPhone: Bool = false) async -> Bool {
-        guard await canAddReminder(fromPhone: fromPhone) else { return false }
+        guard let device = book?.device, await canAddReminder(fromPhone: fromPhone) else { return false }
         let now = clock()
         guard
-            let (made, failure) = await serial({ state, decider in
-                (decider.meet(id, at: at, entry: entry, fromPhone: fromPhone, state: &state, now: now), decider.failure)
-            })
+            let (made, failure) = await editReminders(
+                for: device,
+                { state, decider in
+                    (
+                        decider.meet(id, at: at, entry: entry, fromPhone: fromPhone, state: &state, now: now),
+                        decider.failure
+                    )
+                })
         else { return false }
         if made == nil && !fromPhone { showReminderFailure(failure ?? .add) }
         return made != nil
@@ -544,15 +636,51 @@ import OSLog
         showReminderFailure(failure ?? .move, reminder: auto.entries.first { $0.id == id }?.reminder)
     }
 
-    func chatReminder(_ request: DoppChatRequest) async -> DoppChatResult {
-        guard book?.device != nil else {
+    private func editReminders<T: Sendable>(
+        for device: String?, saveEdits: Bool = false,
+        _ change: @escaping @MainActor (inout DoppAutoState, DoppDecider) -> T
+    ) async -> T? {
+        if let device, selected == device, book == nil { await loading?.value }
+        guard let device, device != selected else { return await serial(saveEdits: saveEdits) { change(&$0, $1) } }
+        let task = Task { [writing] () -> T? in
+            _ = await writing?.value
+            var saved: DoppRuleBook
+            do { saved = try await archive.doppRules(device: device) } catch {
+                diagnostics.recordDopp(.load, error: error)
+                return nil
+            }
+            var state = saved.auto ?? DoppAutoState()
+            let result = change(&state, decider)
+            if state != saved.auto {
+                state.rememberRings(autoSettings.ringPlan, in: calendar.timeZone)
+                saved.auto = state
+                do { try await archive.saveDoppRules(saved) } catch {
+                    diagnostics.recordDopp(.save, error: error)
+                    return nil
+                }
+            }
+            return result
+        }
+        writing = Task { await task.value != nil }
+        return await task.value
+    }
+
+    func chatReminder(_ request: DoppChatRequest, for device: String? = nil) async -> DoppChatResult {
+        guard let device = device ?? selected else {
             diagnostics.recordDopp(.noPhone)
             return .noPhone
         }
         guard await reminders.accessForDopp(diagnostics) else { return .noAccess }
         let now = clock()
-        return await serial { state, decider in decider.chat(request, state: &state, now: now) }
-            ?? (book == nil ? .noPhone : .notSaved)
+        let result = await editReminders(for: device, saveEdits: request.edit != nil) { state, decider in
+            decider.chat(request, state: &state, now: now)
+        }
+        if let result { return result }
+        if request.edit != nil {
+            diagnostics.recordDopp(.move)
+            return .moveFailed
+        }
+        return .notSaved
     }
 
     func scheduleDigest() {
@@ -600,22 +728,24 @@ import OSLog
     }
 
     private func readOnDevice(_ batch: [DoppNotice]) async throws -> String {
-        var readings = [(DoppNotice, DoppReading)]()
+        var readings = [(DoppNotice, DoppReading, DoppAutoEntry?)]()
         for item in batch {
             if let record = auto.sorted.first(where: { $0.source == item.source }) {
-                readings.append((item, .init(kind: record.kind, title: record.line)))
+                let entry = record.entry.flatMap { id in auto.entries.first { $0.id == id && !$0.undone } }
+                readings.append((item, .init(kind: record.kind, title: entry?.title ?? record.line), entry))
                 continue
             }
             if item.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                if !item.title.isEmpty { readings.append((item, .init(kind: .update, title: item.title))) }
+                if !item.title.isEmpty { readings.append((item, .init(kind: .update, title: item.title), nil)) }
                 continue
             }
             let incoming = DoppIncoming(
                 source: item.source, package: item.package, app: item.app, sender: item.title, body: item.body,
                 date: item.date, conversation: item.conversation == true, profile: item.profile,
                 isCurrent: item.isCurrent)
-            let (_, parts) = try await DoppScreening(incoming, memory: auto.memory).read(using: reader)
-            if let reading = parts.first?.1 { readings.append((item, reading)) }
+            let (_, parts) = try await DoppScreening(incoming, memory: auto.memory, threads: messageThreads()).read(
+                using: reader)
+            if let reading = parts.first?.1 { readings.append((item, reading, nil)) }
         }
         return DoppAutoWords.summary(readings, calendar: calendar)
     }
@@ -681,16 +811,30 @@ import OSLog
                     if autoSettings.enabled { autoSettings.since = clock() }
                 }
                 let previous = loaded.auto
-                if previous?.ringPlan == nil,
-                    previous?.entries.contains(where: { $0.outcome == .added && !$0.undone }) == true
-                {
-                    loaded.auto?.ringPlan = initialRingPlan
+                if var state = loaded.auto {
+                    for id in recoverMoves(&state) { pendingMoves[id] = nil }
+                    let cutoff = DoppSortedNotice.cutoff(clock())
+                    for i in state.entries.indices where state.entries[i].undone && state.entries[i].ending == nil {
+                        let entry = state.entries[i]
+                        if entry.date > cutoff, entry.outcome == .added, entry.target == nil, let id = entry.reminder,
+                            reminders.status(id) == .missing
+                        {
+                            state.entries[i].ending = .init(
+                                at: entry.date, completed: false, alarm: entry.schedule?.alarm)
+                        }
+                    }
+                    decider.refresh(&state, now: clock())
+                    loaded.auto = state
+                }
+                if previous?.entries.contains(where: { $0.outcome == .added && !$0.undone }) == true {
+                    loaded.auto?.rememberRings(initialRingPlan, in: calendar.timeZone)
                 }
                 if let profile = previous?.currentProfile { loaded.auto?.adoptCurrentProfile(profile) }
                 let pruned = loaded.prune(at: Date())
+                let rescheduled = loaded.rescheduleUpcoming(after: clock(), calendar: calendar)
                 loaded.auto?.migrateMessages(loaded.items)
                 if self.autoSettings.enabled, var state = loaded.auto, !state.undatedPlansReviewed,
-                    !(self.reader is DoppDeviceReader) || DoppSummaryMethod.deviceIssue == nil
+                    self.reader.availabilityIssue == nil
                 {
                     await self.decider.reviewUndatedPlans(&state, now: self.clock())
                     guard !Task.isCancelled else { return }
@@ -703,7 +847,7 @@ import OSLog
                 undoOnLoad.removeAll()
                 for id in pending where selected == device { await undoAuto(id) }
                 guard selected == device else { return }
-                if pruned || previous != loaded.auto {
+                if pruned || rescheduled || previous != loaded.auto {
                     if await save(), let previous, !previous.personalMessages {
                         let count = previous.sorted.count
                         Logger(subsystem: "local.androidrelay", category: "dopp-messages").notice(
@@ -743,7 +887,7 @@ import OSLog
         let country = self.country()
         if enabled || (profile != nil && book?.auto != nil) {
             review =
-                await serial { state, _ -> [DoppIncoming] in
+                await serial { state, decider -> [DoppIncoming] in
                     if enabled {
                         state.memory.observeApps(inventory ?? (incoming + missed))
                         if let country, !country.isEmpty { state.memory.country = country }
@@ -756,8 +900,9 @@ import OSLog
                             guard row.kind == .update, row.text == nil, row.entry == nil, row.conversation == false,
                                 DoppNames.sameApp(row.app, sender: row.sender),
                                 !DoppNames.assistants.contains(row.package.lowercased()),
-                                state.memory.correction(package: row.package, profile: row.profile, sender: row.author)
-                                    == nil,
+                                state.memory.correction(
+                                    package: row.package, profile: row.profile, sender: row.author,
+                                    isCurrent: row.isCurrent, threads: decider.messageThreads) == nil,
                                 !state.entries.contains(where: { $0.source == row.source })
                             else { return nil }
                             return row.source
@@ -787,7 +932,7 @@ import OSLog
         guard !incoming.isEmpty, !rules.isEmpty else { return }
         await finishEditing()
         guard selectionID == selection, var current = book, !current.rules.isEmpty else { return }
-        current.collect(incoming, now: now, onArrival: rules)
+        current.collect(incoming, now: now, onArrival: rules, calendar: calendar, threads: messageThreads())
         guard current != book else { return }
         membershipRevision &+= 1
         book = current
@@ -803,8 +948,9 @@ import OSLog
         await finishEditing()
         guard selectionID == selection, var current = book else { return false }
         change(&current)
-        if current.auto?.ringPlan == nil, current.auto?.entries.isEmpty == false {
-            current.auto?.ringPlan = book?.auto?.ringPlan ?? initialRingPlan
+        if current.auto?.entries.isEmpty == false {
+            current.auto?.rememberRings(
+                book?.auto?.ringPlan ?? initialRingPlan, in: book?.auto?.ringTimeZone ?? calendar.timeZone)
         }
         _ = current.prune(at: Date())
         let staged = saveFirst || current.rules != book?.rules
@@ -849,7 +995,13 @@ import OSLog
 
     func retry() async {
         issue = nil
-        if let selected, book == nil { select(selected) } else if await save() { await process() }
+        if let selected, book == nil {
+            select(selected)
+        } else if !pendingMoves.isEmpty {
+            await refreshReminders()
+        } else if await save() {
+            await process()
+        }
     }
 
     func resumeIfWaiting() {

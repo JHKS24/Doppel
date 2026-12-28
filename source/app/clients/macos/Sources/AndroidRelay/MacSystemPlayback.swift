@@ -18,6 +18,7 @@ actor MacSystemPlayback {
         let input: MacMediaInput
         let before: MacMediaPlayer
         let forCall: Bool
+        let sentAt: TimeInterval
         var awaitingAcceptance: Bool
         let result: CheckedContinuation<Void, any Error>
     }
@@ -50,6 +51,7 @@ actor MacSystemPlayback {
     private var commandTimeout: Task<Void, Never>?
     private var pendingArtwork: PendingArtwork?
     private var missingArtwork = Set<Int>()
+    private var lateArtwork: (id: String, pixels: Int, hadOriginal: Bool, picture: MacMediaArtwork?)?
 
     init(
         timing: Timing = .init(), enabled: @escaping @Sendable () -> Bool = { MacSystemPlayback.isEnabled },
@@ -71,6 +73,8 @@ actor MacSystemPlayback {
         pendingArtwork?.timeout.cancel()
         pipe?.close()
     }
+
+    private var observing: Bool { enabled() || callAccess > 0 }
 
     func preferenceChanged() {
         if !enabled() {
@@ -96,7 +100,7 @@ actor MacSystemPlayback {
     }
 
     private func reconcile() {
-        guard enabled(), phone != nil || callAccess > 0 else {
+        guard callAccess > 0 || (enabled() && phone != nil) else {
             retry?.cancel()
             retry = nil
             failures = 0
@@ -140,6 +144,7 @@ actor MacSystemPlayback {
         finishCommand(.stale)
         finishArtwork(nil)
         missingArtwork.removeAll()
+        lateArtwork = nil
     }
 
     private func failed(_ token: UUID) {
@@ -171,7 +176,7 @@ actor MacSystemPlayback {
     }
 
     func isReadOnly(_ input: MacMediaInput) -> Bool {
-        MacMediaInput.players.contains(input.playerID) && player?.id == input.playerID
+        enabled() && MacMediaInput.players.contains(input.playerID) && player?.id == input.playerID
             && player?.revision == input.revision
     }
 
@@ -191,6 +196,10 @@ actor MacSystemPlayback {
             player?.revision == revision, let id = event?.trackKey
         else { return nil }
         if request.cached.contains(id) { return MacMediaArtwork(id: id, pixels: request.pixels) }
+        if let picture = lateArtwork?.picture, picture.id == id, picture.pixels == request.pixels {
+            lateArtwork = nil
+            return picture
+        }
         guard pendingArtwork == nil, !missingArtwork.contains(request.pixels),
             request.pixels == 600 || event?.hasArtwork == true
         else { return nil }
@@ -207,7 +216,11 @@ actor MacSystemPlayback {
     }
 
     private func expireArtwork() {
-        if !Task.isCancelled { finishArtwork(nil) }
+        guard !Task.isCancelled else { return }
+        if let pendingArtwork {
+            lateArtwork = (pendingArtwork.id, pendingArtwork.pixels, pendingArtwork.hadOriginal, nil)
+        }
+        finishArtwork(nil)
     }
 
     private func finishArtwork(_ artwork: MacMediaArtwork?) {
@@ -225,7 +238,7 @@ actor MacSystemPlayback {
             reconcile()
         }
         if startup != nil { await withCheckedContinuation { firstRead.append($0) } }
-        return try await work(enabled() ? event : nil)
+        return try await work(event)
     }
 
     func callCommand(_ input: MacMediaInput) async throws -> MacNowPlayingEvent {
@@ -241,7 +254,7 @@ actor MacSystemPlayback {
     func command(_ input: MacMediaInput, forCall: Bool = false, authorized: @escaping @Sendable () -> Bool) async throws
     {
         try input.validate()
-        guard authorized(), enabled(), let pipe, let player, player.id == input.playerID,
+        guard authorized(), forCall || enabled(), let pipe, let player, player.id == input.playerID,
             player.revision == input.revision
         else { throw MacControlErrorCode.stale }
         if forCall {
@@ -257,20 +270,21 @@ actor MacSystemPlayback {
         let before = player.advanced(by: clock() - sampledAt)
         try await withCheckedThrowingContinuation { result in
             pending = Pending(
-                input: input, before: before, forCall: forCall, awaitingAcceptance: forCall, result: result)
+                input: input, before: before, forCall: forCall, sentAt: clock(),
+                awaitingAcceptance: forCall, result: result)
             commandTimeout = Task { [weak self, delay = forCall ? timing.callCommand : timing.command] in
                 do { try await Task.sleep(for: delay) } catch { return }
                 await self?.expireCommand()
             }
             do {
-                guard authorized(), enabled() else {
+                guard authorized(), forCall || enabled() else {
                     finishCommand(.stale)
                     return
                 }
                 try pipe.send(.command(input, forCall: forCall))
             } catch { failed(generation) }
         }
-        guard (forCall || authorized()), enabled() else { throw MacControlErrorCode.stale }
+        guard forCall || (authorized() && enabled()) else { throw MacControlErrorCode.stale }
     }
 
     private func expireCommand() {
@@ -286,18 +300,25 @@ actor MacSystemPlayback {
 
     private func receive(_ update: MacNowPlayingEvent, token: UUID) {
         guard generation == token else { return }
-        guard enabled() else {
+        guard observing else {
             preferenceChanged()
             return
         }
         if let artwork = update.artwork {
-            guard let pendingArtwork, artwork.id == pendingArtwork.id, artwork.pixels == pendingArtwork.pixels else {
+            let picture = artwork.jpeg == nil ? nil : artwork
+            let hadOriginal: Bool
+            if let pendingArtwork, artwork.id == pendingArtwork.id, artwork.pixels == pendingArtwork.pixels {
+                hadOriginal = pendingArtwork.hadOriginal
+                lateArtwork = nil
+                finishArtwork(picture)
+            } else if let late = lateArtwork, late.picture == nil, artwork.id == late.id, artwork.pixels == late.pixels
+            {
+                hadOriginal = late.hadOriginal
+                lateArtwork?.picture = picture
+            } else {
                 return
             }
-            if artwork.jpeg == nil, pendingArtwork.hadOriginal == (event?.hasArtwork == true) {
-                missingArtwork.insert(artwork.pixels)
-            }
-            finishArtwork(artwork.jpeg == nil ? nil : artwork)
+            if picture == nil, hadOriginal == (event?.hasArtwork == true) { missingArtwork.insert(artwork.pixels) }
             return
         }
         if let accepted = update.callAccepted {
@@ -308,8 +329,10 @@ actor MacSystemPlayback {
         if player?.revision != update.player?.revision {
             finishArtwork(nil)
             missingArtwork.removeAll()
+            lateArtwork = nil
         } else if event?.hasArtwork != update.hasArtwork {
             missingArtwork.removeAll()
+            lateArtwork = nil
         }
         event = update
         sampledAt = clock()
@@ -328,20 +351,40 @@ actor MacSystemPlayback {
         case .next, .previous:
             applied =
                 value.revision != pending.input.revision
-                || ((value.position ?? 2) <= 1 && (pending.before.position ?? 0) > (value.position ?? 0))
+                || value.restarted(after: pending.before, within: clock() - pending.sentAt)
         case .seek:
-            guard let target = pending.input.position, let position = value.position else { return }
+            guard let target = pending.input.position, value.position != nil else { return }
             guard pending.input.revision == value.revision else {
                 finishCommand(.stale)
                 return
             }
-            applied = abs(target - position) <= 1
+            applied = value.reached(target, within: clock() - pending.sentAt)
         }
         if applied { finishCommand(nil) }
     }
 }
 
 extension MacMediaPlayer {
+    func reporting(_ error: MacControlErrorCode) -> Self {
+        .init(
+            id: id, name: name, revision: revision, title: title, artist: artist, playing: playing,
+            position: position, duration: duration, error: error)
+    }
+
+    func reached(_ target: Double, within elapsed: TimeInterval) -> Bool {
+        guard let position else { return false }
+        let played = playing == true ? max(0, elapsed) * max(0, playbackRate ?? 1) : 0
+        return position >= target - 1 && position <= target + 1 + played
+    }
+
+    func restarted(after previous: Self, within elapsed: TimeInterval) -> Bool {
+        guard let position, let before = previous.position, position != before,
+            let expected = previous.advanced(by: elapsed).position
+        else { return false }
+        let played = playing == true ? max(0, elapsed) * max(0, playbackRate ?? 1) : 0
+        return position < (before > 1 ? expected : before) && position <= 1 + played
+    }
+
     func advanced(by elapsed: TimeInterval) -> Self {
         guard playing == true, let position, let duration else { return self }
         return .init(

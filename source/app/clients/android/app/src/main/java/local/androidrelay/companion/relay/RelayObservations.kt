@@ -57,7 +57,9 @@ class RelayCallObservations(private val publisher: V2ObservationPublisher,
         check(generation == expectedGeneration) { "stale_call" }
         if (state == 0) subscriptions.clear()
         val observed = authority.observe(ProductCalls.aggregate(state), null, elapsedMs(), identityCallback = false)
-        publish(observed, null, null, control, dial, aggregateOnly = true)
+        val subscription = if (state == 1 && observed.generation == expectedGeneration)
+            latest?.payload?.get("subscriptionID") as? Int else null
+        publish(observed, subscription, null, control, dial, aggregateOnly = true)
     }
     private fun liveSubscriptions() = subscriptions.values.filter { it.state != 0 }.map { it.subscriptionID }.toSet()
     private fun capture(changedSubscription: Int?, control: Boolean, dial: Boolean, identityChanged: Boolean): V2Event {

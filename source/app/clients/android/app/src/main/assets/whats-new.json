@@ -1,0 +1,154 @@
+[
+  {
+    "version": "1.0.2",
+    "mac": [
+      {
+        "topic": "messages",
+        "ko": [
+          "RCS로 주고받은 글과 사진, 파일도 문자에서 볼 수 있어요. 답장은 일반 문자로 가요.",
+          "읽지 않은 문자를 모두, 고른 것만, 또는 광고만 읽음으로 표시할 수 있어요.",
+          "열어 둔 문자에서 대화 내용과 첨부 파일 이름을 검색할 수 있어요.",
+          "내용이 많이 쌓인 문자 대화가 더 빨리 열려요.",
+          "통신사 문자 용량 한도를 넘는 사진은 크기와 화질을 낮춰 한도 안으로 줄여 보내요."
+        ],
+        "en": [
+          "See RCS messages, photos and files alongside your texts. Your replies are sent as SMS or MMS.",
+          "Mark unread texts as read: all at once, just the ones you pick, or just ads.",
+          "Search messages and attachment names inside a text conversation.",
+          "Text conversations with lots of history open faster.",
+          "Photos exceeding your carrier's text file size limit are resized and lowered in quality to fit."
+        ]
+      },
+      {
+        "topic": "notifications",
+        "ko": [
+          "알림에 답장하면 보낸 내용이 바로 아래에 보여요.",
+          "폰 앱을 업데이트하면 2분 동안 폰의 연결 알림이 간단한 모양으로 보여요. 그다음 원래 모양으로 돌아와요."
+        ],
+        "en": [
+          "After you reply to a notification, your reply appears right below it.",
+          "For 2 minutes after the phone app updates, the phone's connection notification has a simpler layout. Then it goes back to normal."
+        ]
+      },
+      {
+        "topic": "files",
+        "ko": [
+          "기간을 직접 정해 그 사이의 폰 사진과 파일만 볼 수 있어요."
+        ],
+        "en": [
+          "Filter your phone's photos and files by a custom date range."
+        ]
+      },
+      {
+        "topic": "dopp",
+        "ko": [
+          "Dopp이 챙긴 일은 날짜와 시각을 고치고, 미리 알림이 언제 울릴지도 다시 정할 수 있어요.",
+          "Dopp에 ‘회의를 5시로 옮겨 줘’처럼 적으면 시각이나 미리 알림이 울리는 때를 바꿀 수 있어요."
+        ],
+        "en": [
+          "Edit the date and time of items Dopp tracks, and adjust when their reminders go off.",
+          "Type something like “Move the meeting to 5 PM” in Dopp to change the time or reminder timing."
+        ]
+      },
+      {
+        "topic": "screen",
+        "ko": [
+          "폰 화면에서 원을 밀어 ‘화면 가리기’를 풀면 폰 화면이 켜진 채로 있어 바로 쓸 수 있어요.",
+          "macOS 26 이하에서 폰 화면이 열리지 않고 오류 창이 계속 뜨던 문제를 해결했어요."
+        ],
+        "en": [
+          "Sliding the circle on your darkened phone screen to uncover it keeps your phone screen on so you can use it right away.",
+          "Fixed an issue on macOS 26 and earlier where the phone screen wouldn't open and an error kept appearing."
+        ]
+      },
+      {
+        "topic": "other",
+        "ko": [
+          "화면 시인성과 화면 표시 버그를 개선했어요.",
+          "연결과 문자, 알림, 파일 보내기, Dopp의 안정성을 개선했어요."
+        ],
+        "en": [
+          "Improved screen readability and fixed display bugs.",
+          "Connections, texts, notifications, file transfers and Dopp are more reliable."
+        ]
+      }
+    ],
+    "phone": [
+      {
+        "topic": "messages",
+        "ko": [
+          "RCS로 주고받은 글과 사진, 파일도 Mac에서 볼 수 있어요.",
+          "내용이 많이 쌓인 문자 대화가 Mac에서 더 빨리 열려요."
+        ],
+        "en": [
+          "See RCS messages, photos and files on your Mac.",
+          "Text conversations with lots of history open faster on your Mac."
+        ]
+      },
+      {
+        "topic": "notifications",
+        "ko": [
+          "알림에 답장하면 보낸 내용이 Mac 알림 아래에도 보여요.",
+          "앱을 업데이트하면 2분 동안 연결 알림이 간단한 모양으로 보여요. 그다음 원래 모양으로 돌아와요."
+        ],
+        "en": [
+          "After you reply to a notification, your reply also appears below it on your Mac.",
+          "For 2 minutes after an app update, the connection notification has a simpler layout. Then it goes back to normal."
+        ]
+      },
+      {
+        "topic": "files",
+        "ko": [
+          "SD 카드에 있는 파일도 Mac에서 볼 수 있어요."
+        ],
+        "en": [
+          "See the files on your SD card from your Mac."
+        ]
+      },
+      {
+        "topic": "mac",
+        "ko": [
+          "연결이 늦어져도 Mac 잠그기를 누를 수 있어요. 1분 안에 연결되면 바로 잠가요.",
+          "Mac 재생 화면에서 작은 표지 이미지도 크게 보여요."
+        ],
+        "en": [
+          "Tap Lock Mac even if connecting takes a while. If your Mac connects within a minute, it locks right away.",
+          "Small cover art now appears larger on the Mac playback screen."
+        ]
+      },
+      {
+        "topic": "dopp",
+        "ko": [
+          "Dopp이 챙긴 일은 폰에서도 날짜와 시각을 고치고, 미리 알림이 언제 울릴지도 다시 정할 수 있어요.",
+          "Dopp에서 지우거나 끝낸 일을 7일 안에 되살릴 수 있어요.",
+          "ChatGPT 플랜만으로도 판정 모델을 고를 수 있어요. AI가 폰이나 Mac에 내리려는 명령을 실행해도 되는지 살펴보는 모델이에요."
+        ],
+        "en": [
+          "Edit the date and time of items Dopp tracks, and adjust when their reminders go off, right from your phone.",
+          "You have 7 days to restore deleted or finished items in Dopp.",
+          "Choose a judge model with just your ChatGPT plan. It checks whether commands AI wants to send to your phone or Mac are okay to run."
+        ]
+      },
+      {
+        "topic": "screen",
+        "ko": [
+          "폰 화면에서 원을 밀어 ‘화면 가리기’를 풀면 폰 화면이 켜진 채로 있어 바로 쓸 수 있어요."
+        ],
+        "en": [
+          "Sliding the circle on your darkened phone screen to uncover it keeps your phone screen on so you can use it right away."
+        ]
+      },
+      {
+        "topic": "other",
+        "ko": [
+          "화면 시인성과 화면 표시 버그를 개선했어요.",
+          "연결과 문자, 알림, 파일 보내기, Dopp의 안정성을 개선했어요."
+        ],
+        "en": [
+          "Improved screen readability and fixed display bugs.",
+          "Connections, texts, notifications, file transfers and Dopp are more reliable."
+        ]
+      }
+    ]
+  }
+]

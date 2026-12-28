@@ -19,6 +19,15 @@ enum PermissionRequestAction: String, CaseIterable, Identifiable, Sendable {
 
 enum PermissionRequestPresentation {
     static let phoneCategories = PermissionRequestCategory.allCases.filter(\.isPhone)
+    static let phoneSettingsCategories: Set<PermissionRequestCategory> = [.phoneFiles, .phoneAccessibility]
+    static func requestablePhoneCategories(
+        nearby: SettingsPhonePermissionState,
+        settingsRequests: Bool = true
+    ) -> [PermissionRequestCategory] {
+        phoneCategories.filter {
+            ($0 != .phoneBluetooth || nearby != .allowed) && (settingsRequests || !phoneSettingsCategories.contains($0))
+        }
+    }
     static let macCategories = PermissionRequestCategory.allCases.filter { !$0.isPhone }
     static let visibleRecords = 5
 
@@ -31,6 +40,8 @@ enum PermissionRequestPresentation {
         case .phonePhotos: L10n.render("사진")
         case .phoneBluetooth: L10n.render("블루투스")
         case .phoneDoNotDisturb: L10n.render("방해 금지")
+        case .phoneFiles: L10n.render("파일")
+        case .phoneAccessibility: L10n.render("접근성(화면 가리기)")
         case .macAccessibility: L10n.render("손쉬운 사용")
         case .macScreenRecording: L10n.render("화면 기록")
         }
@@ -165,10 +176,10 @@ struct PermissionRequestRowModel: Equatable, Identifiable {
     }
 
     @discardableResult static func cancel(ticket: UUID, outgoing: PhonePermissionRequestController) -> Bool {
-        guard let record = outgoing.current, record.id == ticket,
+        guard let record = outgoing.records.first(where: { $0.id == ticket }),
             PermissionRequestPresentation.actions(record.snapshot.status, direction: .outgoing).contains(.cancel)
         else { return false }
-        outgoing.cancel()
+        outgoing.cancel(category: record.request.category)
         return true
     }
 
@@ -225,6 +236,7 @@ struct PermissionRequestRow: View {
 struct PhonePermissionRequestComposer: View {
     @Binding var category: PermissionRequestCategory
     let canSend: Bool
+    var categories = PermissionRequestPresentation.phoneCategories
     let send: () -> Void
     var body: some View {
         let title = L10n.render("요청할 폰 권한")
@@ -233,7 +245,7 @@ struct PhonePermissionRequestComposer: View {
         } trailing: {
             HStack(spacing: RelayMetrics.Spacing.m) {
                 Picker(title, selection: $category) {
-                    ForEach(PermissionRequestPresentation.phoneCategories, id: \.self) { category in
+                    ForEach(categories, id: \.self) { category in
                         Text(PermissionRequestPresentation.title(category)).tag(category)
                     }
                 }.labelsHidden().fixedSize()
@@ -250,6 +262,8 @@ struct PermissionRequestSettingsSection: View {
     let enabled: Bool
     let connected: Bool
     let noticed: Bool
+    let nearby: SettingsPhonePermissionState
+    let settingsRequests: Bool
     let send: @MainActor (PermissionRequestCategory) async -> Void
     @State private var category: PermissionRequestCategory = .phoneContacts
     @State private var sending = false
@@ -295,18 +309,33 @@ struct PermissionRequestSettingsSection: View {
                     .font(.callout).foregroundStyle(RelayStatusColor.supporting)
             }
         }
-        .onAppear { inbox.refresh() }
+        .onAppear {
+            inbox.refresh()
+            outgoing.refresh()
+        }
         .settingsSearchTarget("permission-inbox")
         Section {
-            PhonePermissionRequestComposer(category: $category, canSend: canSend) {
-                let chosen = category
+            if nearby == .allowed {
+                LabeledContent(PermissionRequestPresentation.title(.phoneBluetooth)) {
+                    RelayStateLabel(state: .allowed)
+                }
+            }
+            let choices = PermissionRequestPresentation.requestablePhoneCategories(
+                nearby: nearby, settingsRequests: settingsRequests)
+            let chosen = choices.contains(category) ? category : .phoneContacts
+            let canSend =
+                enabled && connected && !sending && outgoing.current(for: chosen)?.snapshot.status.isPending != true
+            PhonePermissionRequestComposer(
+                category: Binding(get: { chosen }, set: { category = $0 }),
+                canSend: canSend, categories: choices
+            ) {
                 sending = true
                 Task {
                     await send(chosen)
                     sending = false
                 }
             }
-            if let record = outgoing.current {
+            ForEach(outgoing.records.reversed()) { record in
                 let model = PermissionRequestRowModel(
                     record, direction: .outgoing,
                     peerName: PermissionRequestPresentation.peerName(record.owner, among: peers), noticed: noticed)
@@ -337,10 +366,6 @@ struct PermissionRequestSettingsSection: View {
             }
         }
     }
-
-    private var canSend: Bool {
-        enabled && connected && !sending && outgoing.current?.snapshot.status.isPending != true
-    }
 }
 
 struct PermissionRequestSettings: View {
@@ -352,7 +377,9 @@ struct PermissionRequestSettings: View {
     var body: some View {
         PermissionRequestSettingsSection(
             inbox: inbox, outgoing: outgoing, pairings: pairings,
-            enabled: enabled, connected: service.isConnected, noticed: service.phoneShowsRequestNotice
+            enabled: enabled, connected: service.isConnected, noticed: service.phoneShowsRequestNotice,
+            nearby: .init(connected: service.isConnected, available: service.status?.nearbyAccessGranted),
+            settingsRequests: service.status?.phoneSettingsRequestsSupported == true
         ) { category in
             _ = await service.requestPhonePermission(category)
         }

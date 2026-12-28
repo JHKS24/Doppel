@@ -61,6 +61,9 @@ import Foundation
             }
         }
     }
+    func displayedValue(_ field: ContentSyncField, fallback: Bool) -> Bool {
+        device.flatMap { pending[$0]?[field.rawValue]?.value } ?? fallback
+    }
     func edit(_ field: ContentSyncField, value: Bool, device: String) {
         guard !device.isEmpty, device.utf8.count <= 256, pending[device] != nil || pending.count < 64 else { return }
         pending[device, default: [:]][field.rawValue] = Edit(value: value, generation: UUID())

@@ -166,7 +166,6 @@ actor HelperActions {
         }
         let noOp = current != nil && current == intended
         let now = clock.utc()
-        let changes = await store.changes()
         let suppression = try HelperRules.digest(
             .object([
                 "target": .string(proposal.change.target.peerBinding), "groups": .array(groups.map(HelperJSON.string)),
@@ -174,18 +173,21 @@ actor HelperActions {
             ]))
         var autoSlot: Int? = nil
         if intent == .auto && !noOp {
+            let changes = await store.changes()
             if changes.contains(where: {
                 $0["conversationID"].string == proposal.conversationID && $0["mode"].string == "undo"
                     && $0["suppression"].string == suppression
             }) {
                 throw HelperError.userUndone
             }
-            if changes.contains(where: { row in
-                row["mode"].string == "auto" && row["startedAtUtcMs"].uint != nil
-                    && row["targetInstallationID"].string == proposal.change.target.installation
-                    && !Set(row["canonicalGroups"].array?.compactMap(\.string) ?? []).isDisjoint(with: groups)
-                    && cooling(row)
-            }) {
+            if !loop
+                && changes.contains(where: { row in
+                    row["mode"].string == "auto" && row["startedAtUtcMs"].uint != nil
+                        && row["targetInstallationID"].string == proposal.change.target.installation
+                        && !Set(row["canonicalGroups"].array?.compactMap(\.string) ?? []).isDisjoint(with: groups)
+                        && cooling(row)
+                })
+            {
                 throw HelperError.cooldown
             }
             if runID == nil && peerAdmission == nil {
@@ -316,16 +318,18 @@ actor HelperActions {
             }
         } catch {
             if let runID { try await store.cancelRunOperation(runID, operationID: operationID, reason: "cancelled") }
-            if origin == nil {
-                record = record.setting("state", .string("failed")).setting("completion", .string("confirmed"))
-                    .setting("rollback", .null).setting("autoSlot", .null)
-                    .setting("resultAtUtcMs", .string(String(clock.utc()))).setting(
-                        "errorCode", .string((error as? HelperError)?.rawValue ?? "cancelled"))
-                try await store.recordChange(record)
-            }
+            if origin == nil { try await failBeforeStart(record, error: error) }
             throw error
         }
         return try await work.value
+    }
+    private func failBeforeStart(_ row: HelperJSON, error: Error) async throws {
+        let failed = row.setting("state", .string("failed")).setting("completion", .string("confirmed"))
+            .setting("rollback", .null).setting("autoSlot", .null).setting("startedAtUtcMs", .null)
+            .setting("resultAtUtcMs", .string(String(clock.utc()))).setting(
+                "errorCode", .string((error as? HelperError)?.rawValue ?? "cancelled"))
+        try await store.recordChange(failed)
+        await changed?(receipt(failed))
     }
     private func performMutation(
         _ proposal: HelperProposal, intent: HelperApplyIntent, record initial: HelperJSON,
@@ -438,7 +442,8 @@ actor HelperActions {
             throw HelperError.conflict
         }
         let operation = operationID
-        if let old = await store.change(operation), old["state"].string != "accepted" {
+        let accepted = await store.change(operation)
+        if let old = accepted, old["state"].string != "accepted" {
             guard old["undoOf"].string == id else { throw HelperError.conflict }
             return receipt(old)
         }
@@ -455,18 +460,24 @@ actor HelperActions {
                 "verification", .string("notRequested")
             ).setting("appliedAtUtcMs", .null).setting("resultAtUtcMs", .null).setting("errorCode", .null)
             .setting("verificationDetails", .null)
-        if let accepted = await store.change(operation) {
+        if let accepted {
             row = row.setting("request", accepted["request"]).setting("wireRequest", accepted["wireRequest"])
         }
         try await store.recordChange(row)
         let ready = row.setting("state", .string("applying")).setting("startedAtUtcMs", .string(String(clock.utc())))
-        if let runID { try await store.beginRunRestore(runID, operationID: operationID) }
-        let work = try await store.commitLegacyMutation(epochs: automatic ? nil : epochs, change: ready) {
-            Task {
-                try await self.performRestore(
-                    row: ready, before: before, current: current, target: target, automatic: automatic, runID: runID,
-                    loopRecovery: loopRecovery)
+        let work: Task<OperationReceipt, Error>
+        do {
+            if let runID { try await store.beginRunRestore(runID, operationID: operationID) }
+            work = try await store.commitLegacyMutation(epochs: automatic ? nil : epochs, change: ready) {
+                Task {
+                    try await self.performRestore(
+                        row: ready, before: before, current: current, target: target, automatic: automatic,
+                        runID: runID, loopRecovery: loopRecovery)
+                }
             }
+        } catch {
+            if accepted == nil { try await failBeforeStart(row, error: error) }
+            throw error
         }
         return try await work.value
     }
@@ -585,8 +596,10 @@ actor HelperActions {
         let restores =
             finished?.operations.filter { $0.kind == .restore && !run.receiptIDs.contains($0.operationID) }.map(
                 \.receipt) ?? []
+        let receipt = Self.loopReceipt(result)
         return .object([
-            "ok": .bool(true), "receipt": Self.loopReceipt(result), "restore": .array(restores.map(Self.loopReceipt)),
+            "ok": .bool(Self.resultGroup(receipt) == "done"), "receipt": receipt,
+            "restore": .array(restores.map(Self.loopReceipt)),
             "observationIDs": .array(
                 (finished?.observationIDs.filter { !run.observationIDs.contains($0) } ?? []).map(HelperJSON.string)),
         ])
@@ -595,6 +608,23 @@ actor HelperActions {
     private func denyLoopAction(_ runID: String, actionID: String, reason: String) async throws -> HelperJSON {
         let receipt = try await store.recordRunDeniedAction(runID, actionID: actionID, reason: reason)
         return .object(["ok": .bool(false), "reason": .string(reason), "receipt": receipt])
+    }
+
+    static func resultGroup(_ receipt: HelperJSON, state: String? = nil) -> String {
+        let state = state ?? receipt["state"].string ?? ""
+        let verification = receipt["verification"].string ?? ""
+        if ["cancelledBeforeStart", "denied", "expired", "accepted", "prepared", "applying", "pending"].contains(state)
+        {
+            return "notDone"
+        }
+        if ["failed", "conflict"].contains(state) || verification == "failed" { return "failed" }
+        if state == "unknown" || receipt["completion"].string == "unknown" || verification == "notVerified"
+            || verification == "pending"
+        {
+            return "notVerified"
+        }
+        if state == "noOp" && receipt["completion"].string == "partial" { return "notDone" }
+        return ["applied", "reverted", "noOp"].contains(state) ? "done" : "notDone"
     }
 
     static func loopReceipt(_ receipt: HelperJSON) -> HelperJSON {

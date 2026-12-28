@@ -10,6 +10,7 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import local.androidrelay.companion.UiText
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -79,17 +80,23 @@ internal object MacFindAudioFile {
         val name = context.contentResolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null
         }
-        require(name != null && MacFindContract.name(name))
         val file = File.createTempFile("find-", ".m4a", context.cacheDir)
         try {
             val pcm = decode(context, source)
             encode(pcm, file)
             require(file.length() in 1..MacFindContract.MAX_BYTES.toLong())
-            return MacFindInput(MacFindInput.Operation.ADD, name = name, audio = file.readBytes())
+            return importedSound(name, file.readBytes())
         } finally {
             file.delete()
         }
     }
+
+    fun importedSound(name: String?, audio: ByteArray) = MacFindInput(
+        MacFindInput.Operation.ADD,
+        name = name?.filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }
+            ?.takeIf(MacFindContract::name) ?: UiText.text("소리") + ".m4a",
+        audio = audio
+    )
 
     private fun MacFindMono.append(bytes: ByteBuffer, format: MediaFormat) {
         append(bytes, format.getInteger(MediaFormat.KEY_SAMPLE_RATE),

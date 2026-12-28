@@ -139,26 +139,30 @@ struct HelperAttachmentStrip: View {
     @ObservedObject var model: HelperScreenModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
-            if !model.attachments.isEmpty || model.attachmentsAdding > 0 {
-                HelperFlowLayout(spacing: RelayMetrics.Spacing.m) {
-                    ForEach(model.attachments) { item in
-                        HelperAttachmentTile(item: item, removable: !model.isWorking) {
-                            model.actions?.removeAttachment(item.id)
+        ScrollsWhenTall(maximum: HelperLook.attachmentRoom) {
+            VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
+                if !model.attachments.isEmpty || model.attachmentsAdding > 0 {
+                    HelperFlowLayout(spacing: RelayMetrics.Spacing.m) {
+                        ForEach(model.attachments) { item in
+                            HelperAttachmentTile(item: item, removable: !model.isWorking) {
+                                model.actions?.removeAttachment(item.id)
+                            }
                         }
+                        ForEach(0..<model.attachmentsAdding, id: \.self) { _ in adding }
                     }
-                    ForEach(0..<model.attachmentsAdding, id: \.self) { _ in adding }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel(L10n.render("함께 보내는 사진과 파일"))
-            }
-            ForEach(blockedReasons, id: \.code) { blocked in
-                line(blocked.reason, help: blocked.code)
-            }
-            ForEach(Array(model.attachmentProblems.enumerated()), id: \.offset) { _, problem in
-                line(HelperWords.attachmentProblem(problem), help: problem.code)
+                ForEach(blockedReasons, id: \.code) { blocked in
+                    line(blocked.reason, help: blocked.code)
+                }
+                ForEach(Array(model.attachmentProblems.enumerated()), id: \.offset) { _, problem in
+                    line(HelperWords.attachmentProblem(problem), help: problem.code)
+                }
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(L10n.render("함께 보내는 사진과 파일"))
     }
 
     private var blockedReasons: [HelperAttachmentItem.Blocked] {

@@ -67,8 +67,8 @@ struct MirrorDrawerHost: View {
                 }
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-            .onReceive(root.clipboardHistory.$items) { items in
-                clipboardRequests.retain(Set(items.map(\.id)))
+            .onReceive(root.clipboardHistory.$items.combineLatest(root.clipboardHistory.$current)) { items, current in
+                clipboardRequests.retain(Set(items.map(\.id) + [current?.item.id].compactMap { $0 }))
             }
     }
 }
@@ -155,7 +155,7 @@ private struct MirrorDrawerClipboard: View {
             MirrorDrawerEmpty(text: L10n.render("클립보드가 꺼져 있어요"))
         } else {
             MirrorDrawerClipboardState(history: history)
-            ForEach(history.items.prefix(MirrorDrawerLimits.previewRows)) { item in
+            ForEach(history.itemsIncludingCurrentText.prefix(MirrorDrawerLimits.previewRows)) { item in
                 MirrorDrawerClipboardItem(
                     item: item, root: root, previews: previews, requests: requests,
                     canSend: preferences.policy.permitsClipboard(.macToPhone) && service.allows(.clipboard)
@@ -213,7 +213,7 @@ struct MirrorDrawerRow: View {
                     .accessibilityLabel(title + " " + bodyText)
             } else if pictureExpected {
                 if pictureFailed {
-                    Label(L10n.render("미리보기를 불러오지 못했어요"), systemImage: "photo.badge.exclamationmark")
+                    Label(L10n.render("미리보기를 불러오지 못했어요"), systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     ProgressView().controlSize(.small).accessibilityLabel(L10n.render("미리보기 불러오는 중"))

@@ -78,7 +78,7 @@ final class PhoneMediaAssetLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                     return
                 }
                 let info = request.value.contentInformationRequest
-                info?.contentType = UTType(mimeType: lease.mime)?.identifier
+                info?.contentType = UTType(mimeType: lease.mime.baseMIMEType)?.identifier
                 info?.contentLength = lease.size
                 info?.isByteRangeAccessSupported = true
                 guard let data = request.value.dataRequest else {

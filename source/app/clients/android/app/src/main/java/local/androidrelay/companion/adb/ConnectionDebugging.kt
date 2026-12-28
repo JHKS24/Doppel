@@ -46,7 +46,10 @@ internal object ConnectionDebuggingPolicy {
         if (parameters["scope"] != CONNECTION_SCOPE) return null
         return parameters(parameters - "scope").first
     }
-    fun recordedBeforeStop(earlier: String?, usb: Boolean, wireless: Boolean): String = earlier ?: "$usb/$wireless"
+    fun recordedBeforeStop(earlier: String?, usb: Boolean, wireless: Boolean): String {
+        val saved = earlier?.split("/")?.takeIf { it.size == 2 }?.map { it == "true" } ?: listOf(false, false)
+        return "${saved[0] || usb}/${saved[1] || wireless}"
+    }
     fun beforeStopWithout(before: String?, scope: ConnectionDebugging.Scope): String? {
         val (usb, wifi) = before?.split("/")?.takeIf { it.size == 2 } ?: return null
         return when {

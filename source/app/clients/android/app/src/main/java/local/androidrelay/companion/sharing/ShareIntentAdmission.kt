@@ -21,15 +21,11 @@ internal object ShareIntentAdmission {
     fun validShape(action: String?, values: List<String>): Boolean =
         action in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE) && values.isNotEmpty() &&
             (action != Intent.ACTION_SEND || values.size == 1) && values.all(::validURI)
+    fun <T> shared(vararg sources: List<T>): Set<T> = sources.firstOrNull { it.isNotEmpty() }.orEmpty().toSet()
     @Suppress("DEPRECATION") fun sanitizeFilesResult(input: Intent): Result<Intent> = runCatching {
         if (input.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) throw Rejected(Problem.INVALID_INPUT)
-        val values = linkedSetOf<Uri>()
-        fun add(uri: Uri?) { if (uri != null) values.add(uri) }
-        if (input.action == Intent.ACTION_SEND_MULTIPLE) {
-            input.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.forEach(::add)
-        } else add(input.getParcelableExtra(Intent.EXTRA_STREAM))
-        input.clipData?.let { clip -> repeat(clip.itemCount) { add(clip.getItemAt(it).uri) } }
-        add(input.data)
+        val values = shared(uris(input), input.clipData?.let { clip -> (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri } }.orEmpty(),
+            listOfNotNull(input.data))
         if (!values.all { validURI(it.toString()) }) throw Rejected(Problem.INVALID_URI)
         if (!validShape(input.action, values.map { it.toString() })) throw Rejected(Problem.INVALID_INPUT)
         val mime = input.type?.takeIf { it.length <= 255 && it.matches(Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+*-]+")) } ?: "application/octet-stream"
@@ -43,6 +39,6 @@ internal object ShareIntentAdmission {
         }
     }
     @Suppress("DEPRECATION") fun uris(input: Intent): List<Uri> =
-        if (input.action == Intent.ACTION_SEND_MULTIPLE) input.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+        if (input.action == Intent.ACTION_SEND_MULTIPLE) input.getParcelableArrayListExtra<Uri?>(Intent.EXTRA_STREAM).orEmpty().filterNotNull()
         else listOfNotNull(input.getParcelableExtra(Intent.EXTRA_STREAM))
 }

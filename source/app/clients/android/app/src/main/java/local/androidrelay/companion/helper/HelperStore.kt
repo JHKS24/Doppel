@@ -180,7 +180,8 @@ internal class HelperStore(private val files: HelperFileIO, private val rules: H
         }
         return value.copy(runs=runs)
     }
-    private fun runValue(id:String)=approvalState.runs.firstOrNull {it.runID==id} ?: runHistory.runs.firstOrNull {it.runID==id} ?: throw HelperFailure(HelperError.NOT_FOUND)
+    private fun storedRun(id:String)=approvalState.runs.firstOrNull {it.runID==id} ?: runHistory.runs.firstOrNull {it.runID==id}
+    private fun runValue(id:String)=storedRun(id) ?: throw HelperFailure(HelperError.NOT_FOUND)
     private fun replaceRun(run:HelperRunRecord,state:HelperApprovalState=approvalState)=state.copy(runs=state.runs.map {if(it.runID==run.runID) run else it})
     private fun requireOpen(run:HelperRunRecord) {
         if(failed) throw HelperFailure(HelperError.STORE_ERROR)
@@ -325,10 +326,10 @@ internal class HelperStore(private val files: HelperFileIO, private val rules: H
         val operation=HelperRunOperation(operationID,"mutation",preparedAtUtcMs=clock.utc()).terminal("denied",receipt.getString("errorCode"),clock.utc(),receipt).copy(receiptRevision=run.progressRevision+1)
         saveAuthority(replaceRun(run.replacing(run.operations+operation)))
     }
-    suspend fun recordRunShellDenial(id:String,operationID:String,receipt:JSONObject)=tx {
+    suspend fun recordUnstartedShell(id:String,operationID:String,receipt:JSONObject)=tx {
         val run=runValue(id);requireOpen(run)
         if(receipt.optString("operationID")!=operationID || run.operations.any {it.operationID==operationID}) throw HelperFailure(HelperError.INVALID)
-        val operation=HelperRunOperation(operationID,"shell",preparedAtUtcMs=clock.utc()).terminal("denied",receipt.getString("errorCode"),clock.utc(),receipt).copy(receiptRevision=run.progressRevision+1)
+        val operation=HelperRunOperation(operationID,"shell",preparedAtUtcMs=clock.utc()).terminal(receipt.getString("state"),receipt.getString("errorCode"),clock.utc(),receipt).copy(receiptRevision=run.progressRevision+1)
         saveAuthority(replaceRun(run.replacing(run.operations+operation)))
     }
     suspend fun cancelRunOperation(id:String,operationID:String,reason:String)=tx {
@@ -407,7 +408,7 @@ internal class HelperStore(private val files: HelperFileIO, private val rules: H
         val cancelled=peerCancellations.containsKey(id)
         val finished=current.copy().put("state",if(cancelled) "cancelledBeforeStart" else state).put("completion","confirmed")
             .put("errorCode",if(cancelled) "cancelled" else error).put("resultAtUtcMs",clock.utc().toString()).put("peerFinished",true)
-        validateChange(finished,current);append(finished,"journal.jsonl");journal[id]=finished.copy();return finished
+        saveChange(finished,current);return finished
     }
     suspend fun finishPeerChangeBeforeStart(id:String,state:String,error:String):JSONObject=tx {
         finishPeerBeforeStart(id,state,error) ?: throw HelperFailure(HelperError.NOT_FOUND)
@@ -458,7 +459,10 @@ internal class HelperStore(private val files: HelperFileIO, private val rules: H
     suspend fun setFullAuthority(enabled:Boolean)=tx {if(approvalState.fullAuthority!=enabled) saveAuthority(approvalState.setSwitch(authority=enabled))}
     suspend fun setShellEnabled(enabled:Boolean)=tx {if(approvalState.shellEnabled!=enabled) saveAuthority(approvalState.setSwitch(shell=enabled))}
     suspend fun setApprovalMode(mode:HelperApprovalMode)=tx {saveAuthority(approvalState.setApproval(mode=mode))}
-    suspend fun setJudge(model:String?,effort:String?)=tx {saveAuthority(approvalState.setApproval(model=model,effort=effort))}
+    suspend fun setJudge(model:String?,effort:String?)=tx {
+        val mode=if(model==null) HelperApprovalMode.ASK_EACH_TIME else approvalState.approvalMode
+        saveAuthority(approvalState.setApproval(mode,model,effort.takeIf {model!=null}))
+    }
     suspend fun authorityEvent(event:HelperAuthorityEvent)=tx {saveAuthority(approvalState.event(event))}
     suspend fun standingGrants()=tx {approvalState.grants.filter {it.revokedAtUtcMs==null}.map {
         HelperGrantListItem(it,approvalState.grantDisplays.getValue(it.grantID),it.authorityPolicyHash==authorityPolicyHash && it.shellPolicyHash==shellPolicyHash)
@@ -513,7 +517,6 @@ internal class HelperStore(private val files: HelperFileIO, private val rules: H
     }
     suspend fun editSetting(key: String, value: Any) = tx {
         val next=editedSettings(key,value)
-        if(key=="credentialOrder") next.remove("defaultAccount")
         if(key=="applyMode" && approvalState.fullAuthority) saveAuthority(approvalState.setSwitch(authority=false))
         saveSettings(next)
     }
@@ -530,7 +533,10 @@ internal class HelperStore(private val files: HelperFileIO, private val rules: H
         val cap = shared.getJSONObject("perQuestionCap").uint("value")
         val caps = settings.optJSONObject("questionCaps")?.copy() ?: JSONObject()
         caps.keys().asSequence().toList().forEach { caps.put(it, minOf(caps.uint(it), cap).toString()) }
-        return settings.copy().put("shared", shared).put("questionCaps", caps)
+        val next=settings.copy().put("shared", shared).put("questionCaps", caps)
+        val order=shared.getJSONObject("credentialOrder").getJSONObject("stamp")
+        if(order.uint("counter")>0 && !same(order,settings.getJSONObject("shared").getJSONObject("credentialOrder").getJSONObject("stamp"))) next.remove("defaultAccount")
+        return next
     }
     private fun contribution(event: JSONObject, month: String? = null, issuer: String? = null, question: String? = null): Long {
         if (billing(event) != "apiKey" || !event.has("reservedNanoUSD") ||
@@ -700,7 +706,14 @@ internal class HelperStore(private val files: HelperFileIO, private val rules: H
     }
     suspend fun months() = tx { ledger.values.map { it.getJSONObject("event").getString("month") }.distinct().sorted() }
     suspend fun entries() = tx { ledger.values.sortedBy { it.uint("sequence") }.map {row->row.copy().apply {val e=getJSONObject("event");e.put("billing",billing(e));e.put("askedBy",askedBy(e))}} }
-    suspend fun changes() = tx { journal.values.sortedByDescending { it.uint("acceptedAtUtcMs") }.map { it.copy() } }
+    suspend fun changes(excludingFullAuthority:Boolean=false) = tx {
+        val rows=if(excludingFullAuthority) {
+            val operations=(approvalState.runs+runHistory.runs).asSequence().filter {it.fullAuthority}
+                .flatMap {it.operations.asSequence()}.map {it.operationID}.toSet()
+            journal.values.filter {it.isNull("peerRunID") && it.getString("operationID") !in operations}
+        } else journal.values
+        rows.sortedByDescending {it.uint("acceptedAtUtcMs")}.map {it.copy()}
+    }
     suspend fun change(id: String) = tx { journal[id]?.copy() }
     suspend fun recordChange(value: JSONObject) = tx {
         val previous=journal[value.optString("operationID")]
@@ -708,7 +721,41 @@ internal class HelperStore(private val files: HelperFileIO, private val rules: H
             value.put("cancelRequested",true)
             if(value.getString("state") in setOf("accepted","prepared","applying") && value.optJSONObject("receipt")?.optBoolean("cancellationAcknowledged")!=true) value.put("state","cancelling")
         }
-        validateChange(value, previous); append(value, "journal.jsonl"); journal[value.getString("operationID")] = value.copy()
+        saveChange(value,previous)
+    }
+    private fun saveChange(value:JSONObject,previous:JSONObject?) {
+        validateChange(value,previous)
+        val id=value.getString("operationID")
+        try {append(value,"journal.jsonl")} catch(e:Exception) {
+            if(previous!=null) {
+                val owner=previous.optString("targetInstallationID")==installationID
+                val peerWork=owner && previous.has("peerRunID") && !previous.optBoolean("peerFinished")
+                if(previous.getString("state") in setOf("accepted","prepared","applying") || previous.optString("verification")=="pending" || peerWork) {
+                    val closed=unconfirmed(previous,HelperError.STORE_ERROR)
+                    if(owner && previous.isNull("startedAtUtcMs")) closed.put("state",if(peerWork) "refusedBeforeStart" else "failed")
+                        .put("completion","confirmed").put("rollback",JSONObject.NULL).put("autoSlot",JSONObject.NULL)
+                    if(peerWork) closed.put("peerFinished",true)
+                    journal[id]=closed
+                }
+            }
+            throw e
+        }
+        journal[id]=value.copy()
+    }
+    private fun unconfirmed(row:JSONObject,code:HelperError):JSONObject {
+        val ended=clock.utc().toString()
+        fun unknown(value:JSONObject)=value.put("state","unknown").put("completion","unknown").put("verification","unavailable")
+            .put("errorCode",code.wireCode).put("resultAtUtcMs",ended)
+        val result=unknown(row.copy())
+        result.optJSONObject("receipt")?.let(::unknown)
+        return result
+    }
+    suspend fun unconfirmedUndo(id:String):JSONObject=tx {
+        val row=journal[id] ?: throw HelperFailure(HelperError.NOT_FOUND)
+        if(row.getString("state") !in setOf("accepted","prepared","applying")) return@tx row.getJSONObject("receipt").copy()
+        val ended=unconfirmed(row,HelperError.UNAVAILABLE)
+        saveChange(ended,row)
+        ended.getJSONObject("receipt")
     }
     suspend fun beginPeerCancellation(operationID:String):JSONObject=tx {
         val current=journal[operationID] ?: throw HelperFailure(HelperError.NOT_FOUND)
@@ -731,20 +778,40 @@ internal class HelperStore(private val files: HelperFileIO, private val rules: H
         if(cancelling) result.put("state","cancelling")
         if(terminal && fromPeer) result.put("peerTerminal",true)
         if(effective.getString("state")=="noOp") result.put("autoSlot",JSONObject.NULL)
-        validateChange(result,current);append(result,"journal.jsonl");journal[operationID]=result.copy();result
+        saveChange(result,current);result
+    }
+    private fun readConversation(id:String):JSONObject? {
+        UUID.fromString(id)
+        return files.read("conversations/$id.json")?.let {JSONObject(String(it))}
+    }
+    private fun displayAnswer(raw:Any,questionID:String,known:Map<String,String> = emptyMap()):Any {
+        val safe=HelperRedactor().redact(raw,known)
+        if(raw is JSONObject) raw.optJSONObject("run_summary")?.let {summary->
+            val run=storedRun(summary.optString("runID"))?.takeIf {it.questionID==questionID}
+            preserveHelperFactIDs(raw,safe,"answer",rules,run?.observationIDs.orEmpty())
+        }
+        return safe
     }
     suspend fun conversation(id: String) = tx {
-        UUID.fromString(id)
-        files.read("conversations/$id.json")?.let { bytes ->
-            JSONObject(String(bytes)).also { value ->
-                if (value.has("answer") && !value.isNull("answer")) {
-                    val raw=value.get("answer");val safe=HelperRedactor().redact(raw)
-                    if(raw is JSONObject && safe is JSONObject) raw.optJSONObject("run_summary")?.let {summary->
-                        safe.optJSONObject("run_summary")?.let {preserveHelperFactIDs(summary,it,"summary",rules)}
-                    }
-                    value.put("answer",safe)
+        readConversation(id)?.also {value->
+            if(!value.isNull("answer")) value.put("answer",displayAnswer(value.get("answer"),value.optString("questionID")))
+        }
+    }
+    suspend fun conversationTurns(id:String,known:Map<String,String>)=tx {
+        readConversation(id)?.optJSONArray("turns")?.values().orEmpty().filterIsInstance<JSONObject>().map {turn->
+            val items=turn.getJSONArray("items").values().filterIsInstance<JSONObject>()
+            val user=items.firstOrNull {it.optString("role")=="user"}
+            val assistant=items.lastOrNull {it.optString("role")=="assistant"}?.let {message->
+                val parts=message.optJSONArray("content")?.values().orEmpty().filterIsInstance<JSONObject>()
+                val content=parts.filter {it.optString("type")=="output_text"}.map {part->
+                    val text=part.getString("text")
+                    val raw=runCatching {JSONObject(text)}.getOrNull() ?: text
+                    val safe=displayAnswer(raw,turn.optString("questionID"),known)
+                    obj("type" to "output_text","text" to if(safe is String) safe else canonical(safe))
                 }
+                obj("role" to "assistant","content" to JSONArray(content))
             }
+            turn.put("items",JSONArray(listOfNotNull(user,assistant)))
         }
     }
     suspend fun conversationID(new: Boolean = false): String {

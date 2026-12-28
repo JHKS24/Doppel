@@ -6,6 +6,7 @@ import org.json.JSONObject
 internal fun ProductAPI.dispatchMessages(action:String,p:JSONObject):JSONObject = when(action){
         "threads"->MessageStoreReader.threads(context)
         "messages"->MessageStoreReader.messages(context,p.getString("id"))
+        "messageRead"->local.androidrelay.companion.messages.MessageReadMark.mark(context,p.getString("items"))
         "sendSMS"->ProductSMS.send(context,p)
         "smsReceipt"->ProductSMS.receipt(context,p.getString("id"))
         "subscriptions"->ProductSubscriptions.list(context)

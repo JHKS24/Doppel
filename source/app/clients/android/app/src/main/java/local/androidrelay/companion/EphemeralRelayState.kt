@@ -25,6 +25,9 @@ data class NotificationPreview(
     val category: String? = null,
     val appPart: String? = null,
     val hasMediaSession: Boolean = false,
+    val ownReply: String? = null,
+    val incomingRevision: String? = null,
+    val hasMessages: Boolean = false,
 )
 
 object EphemeralRelayState {

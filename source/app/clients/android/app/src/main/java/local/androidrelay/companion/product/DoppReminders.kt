@@ -20,6 +20,8 @@ import local.androidrelay.companion.relay.DoppPhoneFailure
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -83,20 +85,54 @@ internal data class DoppRing(val at: Long, val kind: String) {
     }
 }
 
+private fun JSONObject.dueDay() = if (isNull("dueDay")) null else LocalDate.parse(getString("dueDay"))
+
+private fun LocalDate.midnight() = atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+internal data class DoppPreviousTime(val due: Long, val hasTime: Boolean, val changedAt: Long, val allDayTime: Long? = null,
+    val dueDay: LocalDate? = null) {
+    fun json() = JSONObject().put("due", due).put("hasTime", hasTime).put("changedAt", changedAt)
+        .put("allDayTime", allDayTime).put("dueDay", dueDay?.toString())
+
+    companion object {
+        fun parse(row: JSONObject) = DoppPreviousTime(row.getLong("due"), row.getBoolean("hasTime"), row.getLong("changedAt"),
+            if (row.isNull("allDayTime")) null else row.getLong("allDayTime"), row.dueDay())
+    }
+}
+
+private fun JSONObject.previous(): List<DoppPreviousTime> {
+    val list = optJSONArray("previous") ?: return emptyList()
+    require(list.length() <= 5) { "size" }
+    return list.rows(false, DoppPreviousTime::parse)
+}
+
 internal data class DoppReminderItem(
     val id: String, val title: String, val due: Long, val hasTime: Boolean, val alarm: Long, val app: String, val sender: String,
     val from: String? = null, val pkg: String? = null, val kind: String? = null,
     val weight: Int? = null, val date: Long? = null, val appID: String? = null,
-    val rings: List<DoppRing>? = null, val travel: Int? = null,
+    val rings: List<DoppRing>? = null, val travel: Int? = null, val baseRings: List<DoppRing>? = null,
+    val dueDay: LocalDate? = null, val advance: Int? = null,
+    val previous: List<DoppPreviousTime> = emptyList(), val endedAt: Long? = null, val completed: Boolean = false,
+    val restoredAt: Long? = null,
 ) {
-    val ringList: List<DoppRing> get() = (rings ?: listOf(DoppRing(alarm, DoppRing.ALARM))).sortedBy { it.at }
+    val displayDue: Long get() = if (hasTime) due else dueDay?.midnight() ?: due
+    val onTime: Long get() = if (hasTime) due else rings?.firstOrNull { it.kind == DoppRing.DUE }?.at ?: alarm
+    val restoredPast get() = restoredAt != null && (if (hasTime) due <= restoredAt else displayDue < DoppReminderRules.dayStart(restoredAt))
+    val ringList: List<DoppRing> get() {
+        if (restoredPast) return emptyList()
+        val list = rings ?: listOf(DoppRing(alarm, DoppRing.ALARM))
+        return (if (restoredAt == null) list else list.filter { it.at > restoredAt }).sortedBy { it.at }
+    }
+
+    fun earlier(now: Long) = previous.filter { now - it.changedAt < DoppReminderRules.RETENTION }
 
     fun key(ring: DoppRing) = "$id@${ring.at}"
 
-    val leaves: Boolean get() = hasTime && kind != "deadline" && sender != "Dopp" && rings != null
+    val leaves: Boolean get() = hasTime && rings != null
 
     fun json(): JSONObject = JSONObject().put("id", id).put("title", title).put("due", due).put("hasTime", hasTime)
         .put("alarm", alarm).put("app", app).put("sender", sender).apply {
+            if (dueDay != null) put("dueDay", dueDay.toString())
             if (from != null) put("from", from)
             if (pkg != null) put("package", pkg)
             if (date != null) put("date", date)
@@ -104,7 +140,12 @@ internal data class DoppReminderItem(
             if (appID != null) put("appID", appID)
             if (weight != null) put("weight", weight)
             if (rings != null) put("rings", JSONArray(rings.map { it.json() }))
+            if (baseRings != null) put("baseRings", JSONArray(baseRings.map { it.json() }))
             if (travel != null) put("travel", travel)
+            if (advance != null) put("advance", advance)
+            if (previous.isNotEmpty()) put("previous", JSONArray(previous.map { it.json() }))
+            if (endedAt != null) put("endedAt", endedAt).put("completed", completed)
+            if (restoredAt != null) put("restoredAt", restoredAt)
         }
 
     companion object {
@@ -117,14 +158,17 @@ internal data class DoppReminderItem(
             val app = NotificationPostingApp.name(pkg, value.optString("app")).doppText()
             val sender = NotificationPostingApp.sender(pkg, value.optString("sender"), app).doppText()
             fun text(key: String) = if (value.isNull(key)) null else value.getString(key).doppText().takeIf { it.isNotBlank() }
-            val rings = value.optJSONArray("rings")?.let { list ->
+            fun rings(name: String) = value.optJSONArray(name)?.let { list ->
                 require(list.length() <= DoppRing.MAXIMUM) { "size" }
                 (0 until list.length()).map { DoppRing.parse(list.getJSONObject(it)) }
             }
             val travel = if (value.has("travel") && !value.isNull("travel")) value.getInt("travel").takeIf { it in 1..1440 } else null
             return DoppReminderItem(id, title, value.getLong("due"), value.getBoolean("hasTime"), value.getLong("alarm"), app, sender, text("from"),
                 text("package"), text("kind"), value.priorityWeight(), if (value.isNull("date")) null else value.getLong("date"),
-                if (value.isNull("appID")) null else value.getString("appID"), rings, travel)
+                if (value.isNull("appID")) null else value.getString("appID"), rings("rings"), travel, rings("baseRings"), value.dueDay(),
+                if (value.isNull("advance")) null else value.getInt("advance"), value.previous(),
+                if (value.isNull("endedAt")) null else value.getLong("endedAt"), value.optBoolean("completed"),
+                if (value.isNull("restoredAt")) null else value.getLong("restoredAt"))
         }
     }
 }
@@ -137,8 +181,16 @@ internal data class DoppSortedRecord(
     val kind: String? = null, val calling: Boolean = false, val vip: Boolean = false, val mine: Boolean = false,
     val due: Long? = null, val reminded: Boolean = false, val seen: Boolean = false, val undone: Boolean = false,
     val weight: Int? = null, val appID: String? = null, val askTime: Boolean = false, val noTime: Boolean = false,
+    val dueDay: LocalDate? = null, val meetTimed: Boolean = false,
 ) {
     val takesTime: Boolean get() = askTime || noTime
+
+    fun canRemind(now: Long): Boolean = ask && (due == null || due > now)
+
+    fun forDisplay(now: Long): DoppSortedRecord {
+        val ends = meetAt?.let { if (meetTimed) it else DoppReminderRules.dayEnd(it) } ?: return this
+        return if (ends < now) copy(meetAt = null, detail = null) else this
+    }
 
     val effectiveWeight: Int get() {
         val points = weight ?: if (vip) 3 else 0
@@ -161,6 +213,7 @@ internal data class DoppSortedRecord(
             if (callText != null) put("callText", callText)
             if (detail != null) put("detail", detail)
             if (meetAt != null) put("meetAt", meetAt)
+            if (meetTimed) put("meetTimed", true)
             if (kind != null) put("kind", kind)
             if (appID != null) put("appID", appID)
             if (weight != null) put("weight", weight)
@@ -168,6 +221,7 @@ internal data class DoppSortedRecord(
             if (vip) put("vip", true)
             if (mine) put("mine", true)
             if (due != null) put("due", due)
+            if (dueDay != null) put("dueDay", dueDay.toString())
             if (reminded) put("reminded", true)
             if (seen) put("seen", true)
             if (undone) put("undone", true)
@@ -194,7 +248,7 @@ internal data class DoppSortedRecord(
                 value.optBoolean("mine"), if (value.has("due") && !value.isNull("due")) value.getLong("due") else null,
                 value.optBoolean("reminded"), value.optBoolean("seen"), value.optBoolean("undone"), value.priorityWeight(),
                 if (value.isNull("appID")) null else value.getString("appID"), value.optBoolean("askTime"),
-                value.optBoolean("noTime"))
+                value.optBoolean("noTime"), value.dueDay(), value.optBoolean("meetTimed"))
         }
     }
 }
@@ -302,10 +356,19 @@ internal object DoppLevel {
 }
 
 internal data class DoppReminderAction(val actionId: String, val id: String, val kind: String, val at: Long? = null,
-    val priority: DoppAppPriority? = null, val pickedAt: Long = 0) {
-    fun json(saved: Boolean = false): JSONObject = JSONObject().put("actionId", actionId).put("id", id).put("kind", kind).apply {
-        if (saved && pickedAt != 0L) put("pickedAt", pickedAt)
+    val priority: DoppAppPriority? = null, val pickedAt: Long = 0, val advance: Int? = null,
+    val sent: Boolean = false, val prior: DoppPreviousTime? = null, val previous: List<DoppPreviousTime> = emptyList()) {
+    val ends get() = kind == DONE || kind == UNDO
+
+    fun json(saved: Boolean = false, history: Boolean = false): JSONObject = JSONObject().put("actionId", actionId).put("id", id).put("kind", kind).apply {
+        if ((saved || history && (ends || kind == SCHEDULE || kind == RESTORE)) && pickedAt != 0L) put("pickedAt", pickedAt)
+        if (saved && sent) put("sent", true)
+        if (saved || history) {
+            if (prior != null) put("prior", prior.json())
+            if (previous.isNotEmpty()) put("previous", JSONArray(previous.map { it.json() }))
+        }
         if (at != null) put("at", at)
+        if (advance != null) put("advance", advance)
         if (priority != null) put("priority", priority.wire)
     }
 
@@ -318,9 +381,13 @@ internal data class DoppReminderAction(val actionId: String, val id: String, val
         const val APP = "app"
         const val TRAVEL = "travel"
         const val REMIND_AT = "remindAt"
+        const val SCHEDULE = "schedule"
+        const val RESTORE = "restore"
         fun parse(value: JSONObject) = DoppReminderAction(value.getString("actionId"), value.getString("id"), value.getString("kind"),
             if (value.isNull("at")) null else value.getLong("at"),
-            if (value.isNull("priority")) null else DoppAppPriority.parse(value.getString("priority")), value.optLong("pickedAt"))
+            if (value.isNull("priority")) null else DoppAppPriority.parse(value.getString("priority")), value.optLong("pickedAt"),
+            if (value.isNull("advance")) null else value.getInt("advance"), value.optBoolean("sent"),
+            value.optJSONObject("prior")?.let(DoppPreviousTime::parse), value.previous())
     }
 }
 
@@ -328,7 +395,8 @@ internal data class DoppReminderSnapshot(
     val revision: Long, val enabled: Boolean, val items: List<DoppReminderItem>, val acked: List<String>,
     val sorted: List<DoppSortedRecord>? = null, val today: Map<String, Int>? = null,
     val apps: List<DoppPhoneApp>? = null, val features: Set<String> = emptySet(),
-    val base: Long? = null, val gone: Set<String>? = null,
+    val base: Long? = null, val gone: Set<String>? = null, val keepsItems: Boolean = false,
+    val recent: List<DoppReminderItem> = emptyList(),
 ) {
     companion object {
         const val MAXIMUM_ITEMS = 200
@@ -340,6 +408,10 @@ internal data class DoppReminderSnapshot(
             require(rows.length() <= MAXIMUM_ITEMS) { "size" }
             val items = (0 until rows.length()).map { DoppReminderItem.parse(rows.getJSONObject(it)) }
             require(items.map { it.id }.toSet().size == items.size) { "invalid" }
+            val recent = value.optJSONArray("recent")?.let {
+                require(it.length() + items.size <= MAXIMUM_ITEMS) { "size" }
+                it.rows(false, DoppReminderItem::parse)
+            }.orEmpty()
             val acks = value.optJSONArray("acked") ?: JSONArray()
             require(acks.length() <= 200) { "size" }
             val records = value.optJSONArray("sorted")?.let { rows ->
@@ -356,7 +428,7 @@ internal data class DoppReminderSnapshot(
                 value.optJSONArray("gone")?.let { list ->
                     require(list.length() <= MAXIMUM_SORTED) { "size" }
                     (0 until list.length()).map { list.getString(it) }.toSet()
-                })
+                }, value.optBoolean("keepsItems"), recent)
         }
     }
 }
@@ -368,6 +440,8 @@ internal fun doppKindCounts(parts: JSONObject): String {
     return "apps=${parts.length()} lookedUp=${parts.length() - missing} notFound=$missing " +
         kinds.joinToString(" ") { "$it=${counts[it] ?: 0}" }
 }
+
+private fun readsNotifications(enabled: Boolean, features: Set<String>) = enabled && "departuresOnly" !in features
 
 internal data class DoppReminderBook(
     val pairing: String = "",
@@ -386,22 +460,36 @@ internal data class DoppReminderBook(
     val asked: Set<String> = emptySet(),
     val features: Set<String> = emptySet(),
     val chosen: List<DoppReminderItem> = emptyList(),
+    val recent: List<DoppReminderItem> = emptyList(),
 ) {
-    val waiting = queue.filter { it.kind != DoppReminderAction.APP && it.kind != DoppReminderAction.TRAVEL }.map { it.id }.toSet()
+    val automatic get() = readsNotifications(enabled, features)
+    val waiting = queue.mapNotNullTo(mutableSetOf()) {
+        when (it.kind) {
+            DoppReminderAction.APP, DoppReminderAction.TRAVEL, DoppReminderAction.SCHEDULE, DoppReminderAction.SEEN, DoppReminderAction.RESTORE -> null
+            else -> it.id
+        }
+    }
     private val excluded = apps.orEmpty().filterNot { it.enabled }.map { it.id }.toSet()
-    private val ended = queue.filter { it.kind == DoppReminderAction.DONE || it.kind == DoppReminderAction.UNDO }.map { it.id }.toSet()
+    private val ended = queue.filter { it.ends }.mapTo(mutableSetOf()) { it.id }.also { ids -> recent.mapTo(ids) { it.id } }
     private val travel = queue.filter { it.kind == DoppReminderAction.TRAVEL }.associateBy { it.id }
-    val active: List<DoppReminderItem> get() {
+    private fun active(display: Boolean): List<DoppReminderItem> {
         if (!enabled) return emptyList()
-        val rows = items.filter { it.id !in waiting } + chosen.filter { it.id !in ended }
+        val rows = items.mapNotNull {
+            when {
+                it.id in waiting || it.id in ended -> null
+                display && it.dueDay != null -> it.copy(due = it.displayDue)
+                else -> it
+            }
+        } + chosen.filter { it.id !in ended }
         return if (travel.isEmpty()) rows else rows.map { item ->
             travel[item.id]?.let { DoppReminderRules.leaving(item, it) } ?: item
         }
     }
-    val visible: List<DoppReminderItem> get() = active
+    val active: List<DoppReminderItem> get() = active(display = false)
+    val visible: List<DoppReminderItem> get() = active(display = true)
     val records: List<DoppSortedRecord> get() =
         if (enabled) sorted.filter { it.appID !in excluded }.map {
-            var r = it
+            var r = if (it.dueDay == null) it else it.copy(due = it.dueDay.midnight())
             if (r.entry != null && r.entry in waiting) r = r.copy(ask = false, askTime = false, noTime = false)
             if (queue.any { a -> a.id == it.id && a.kind == DoppReminderAction.MEET }) r = r.copy(meetAt = null, seen = true)
             if (queue.any { a -> a.id == it.id && a.kind == DoppReminderAction.SEEN }) r = r.copy(seen = true)
@@ -409,6 +497,9 @@ internal data class DoppReminderBook(
         } else emptyList()
 
     fun travelPending(id: String): Int? = travel[id]?.at?.toInt()
+
+    fun recoverable(now: Long) = if (!enabled || DoppReminderRules.HISTORY !in features) emptyList()
+        else recent.filter { it.endedAt != null && now - it.endedAt < DoppReminderRules.RETENTION }
 
     fun json(): JSONObject = JSONObject().put("pairing", pairing).put("revision", revision).put("enabled", enabled)
         .put("items", JSONArray(items.map { it.json() })).put("queue", JSONArray(queue.map { it.json(saved = true) }))
@@ -418,10 +509,27 @@ internal data class DoppReminderBook(
         .put("armed", JSONArray(armed.toList())).put("missed", JSONArray(missed.toList()))
         .put("snoozed", JSONObject().apply { snoozed.forEach { (k, v) -> put(k, v) } }).put("asked", JSONArray(asked.toList()))
         .put("features", JSONArray(features.toList())).put("chosen", JSONArray(chosen.map { it.json() }))
+        .put("recent", JSONArray(recent.map { it.json() }))
 
-    fun reply(requested: List<DoppPhoneApp>? = apps, lookup: ((DoppPhoneApp) -> NotificationPostingApp?)? = null): JSONObject {
+    private fun sending(apps: Boolean, supported: Set<String>) = queue.asSequence().filter {
+        when (it.kind) {
+            DoppReminderAction.APP -> apps
+            DoppReminderAction.SCHEDULE -> DoppReminderRules.SCHEDULE in supported && (it.prior == null || DoppReminderRules.HISTORY in supported)
+            DoppReminderAction.RESTORE -> DoppReminderRules.HISTORY in supported
+            else -> true
+        }
+    }.take(100)
+
+    fun sendingEnds(apps: Boolean, supported: Set<String>): DoppReminderBook {
+        if (DoppReminderRules.HISTORY !in supported || queue.none { it.ends && !it.sent }) return this
+        val ids = sending(apps, supported).filter { it.ends && !it.sent }.map { it.actionId }.toSet()
+        return if (ids.isEmpty()) this else copy(queue = queue.map { if (it.actionId in ids) it.copy(sent = true) else it })
+    }
+
+    fun reply(requested: List<DoppPhoneApp>? = apps, supported: Set<String> = features,
+        lookup: ((DoppPhoneApp) -> NotificationPostingApp?)? = null): JSONObject {
         val result = JSONObject().put("revision", revision)
-            .put("actions", JSONArray(queue.filter { it.kind != DoppReminderAction.APP || requested != null }.map { it.json() }))
+            .put("actions", JSONArray(sending(requested != null, supported).map { it.json(history = DoppReminderRules.HISTORY in supported) }.toList()))
         if (requested != null && lookup != null) {
             val parts = JSONObject()
             for (app in requested) {
@@ -459,7 +567,8 @@ internal data class DoppReminderBook(
                 today?.let { t -> DoppSortedGroups.wireGroups.filter { t.has(it) }.associateWith { t.optInt(it, 0) } } ?: emptyMap(),
                 value.strings("alerted"),
                 value.doppApps(saved = true), value.strings("armed"), value.strings("missed"), snoozed, value.strings("asked"),
-                value.strings("features"), chosen.rows(true, DoppReminderItem::parse))
+                value.strings("features"), chosen.rows(true, DoppReminderItem::parse),
+                value.optJSONArray("recent")?.rows(true, DoppReminderItem::parse).orEmpty())
         }
     }
 }
@@ -481,6 +590,9 @@ internal object DoppReminderRules {
     private const val MERGE = 5 * 60_000L
     const val TRAVEL = "travel"
     const val REMIND_AT = "remindAt"
+    const val SCHEDULE = DoppReminderAction.SCHEDULE
+    const val HISTORY = "history"
+    const val RETENTION = 7L * 86_400_000L
 
     fun snoozeKey(id: String, at: Long) = "$id@s$at"
 
@@ -506,22 +618,62 @@ internal object DoppReminderRules {
         record.app, record.sender, pkg = record.pkg.ifBlank { null }, kind = record.kind, weight = record.weight, date = record.date,
         appID = record.appID, rings = listOf(DoppRing(at, DoppRing.DUE)))
 
+    private fun scheduled(item: DoppReminderItem, choice: DoppReminderAction): DoppReminderItem {
+        val advance = choice.advance ?: return item
+        val due = choice.at ?: item.due
+        val timed = choice.prior?.hasTime ?: (choice.at != null || item.hasTime)
+        val onTime = choice.prior?.allDayTime ?: choice.at ?: item.onTime
+        val early = onTime - advance * 60_000L
+        val base = buildList {
+            if (advance > 0 && early > choice.pickedAt) add(DoppRing(early, DoppRing.BEFORE))
+            add(DoppRing(onTime, DoppRing.DUE))
+        }
+        val history = if (choice.previous.isEmpty()) item.previous else (choice.previous + item.earlier(choice.pickedAt)).distinct().take(5)
+        val changed = item.copy(due = due, hasTime = timed, dueDay = if (timed) null else choice.prior?.dueDay ?: item.dueDay,
+            alarm = base.first().at, advance = advance, rings = base, baseRings = null, travel = null, previous = history,
+            restoredAt = if (choice.at == null) item.restoredAt else choice.pickedAt.takeIf { onTime <= it })
+        val travel = item.travel ?: return changed
+        if (!timed) return changed.copy(travel = travel)
+        return leaving(changed.copy(baseRings = base), travel, choice.pickedAt)
+    }
+
     fun leaving(item: DoppReminderItem, choice: DoppReminderAction): DoppReminderItem {
         val minutes = choice.at?.toInt() ?: return item
+        return leaving(item, minutes, choice.pickedAt)
+    }
+
+    private fun leaving(item: DoppReminderItem, minutes: Int, pickedAt: Long): DoppReminderItem {
         if (minutes == (item.travel ?: 0)) return item
+        if (!item.hasTime) return item.copy(travel = minutes.takeIf { it > 0 })
         val leave = item.due - minutes * 60_000L
         val soon = leave - LEAVE_WARNING
-        val rest = item.ringList.filter { it.kind != DoppRing.LEAVE && it.kind != DoppRing.LEAVE_SOON }
-        val rings = if (minutes == 0) rest else rest.filter {
-            when (it.kind) {
-                DoppRing.BEFORE -> it.at < soon - MERGE
-                DoppRing.DUE -> it.at > leave + MERGE
-                else -> true
-            }
-        } + listOf(DoppRing(soon, DoppRing.LEAVE_SOON), DoppRing(leave, DoppRing.LEAVE))
+        val rest = item.baseRings ?: item.ringList.filter { it.kind != DoppRing.LEAVE && it.kind != DoppRing.LEAVE_SOON }
+        val rings = if (minutes == 0) rest else {
+            val departure = listOf(DoppRing(soon, DoppRing.LEAVE_SOON), DoppRing(leave, DoppRing.LEAVE))
+            if (item.advance != null) (departure + rest).distinctBy { it.at }
+            else rest.filter {
+                when (it.kind) {
+                    DoppRing.BEFORE -> it.at < soon - MERGE
+                    DoppRing.DUE -> it.at > leave + MERGE
+                    else -> true
+                }
+            } + departure
+        }
         return item.copy(travel = minutes.takeIf { it > 0 },
-            rings = rings.filter { it.at > choice.pickedAt }.ifEmpty { listOf(DoppRing(item.due, DoppRing.DUE)) }.sortedBy { it.at })
+            rings = rings.filter { it.at > pickedAt }.ifEmpty { listOf(DoppRing(item.due, DoppRing.DUE)) }.sortedBy { it.at })
     }
+
+    private fun withDeparture(item: DoppReminderItem): DoppReminderItem {
+        val minutes = item.travel ?: return item
+        if (item.kind != "deadline" || !item.leaves || item.ringList.any { it.kind == DoppRing.LEAVE || it.kind == DoppRing.LEAVE_SOON }) return item
+        return leaving(item.copy(travel = null), minutes, item.date ?: 0)
+    }
+
+    private fun rescheduled(records: List<DoppSortedRecord>, choices: Map<String, DoppReminderAction>) =
+        if (choices.isEmpty()) records else records.map { row ->
+            val choice = row.entry?.let { choices[it] }
+            if (choice?.at == null) row else row.copy(due = choice.at, dueDay = choice.prior?.dueDay)
+        }
 
     fun limit(item: DoppReminderItem, dayEnd: (Long) -> Long = ::dayEnd) = if (item.hasTime) item.due + LATE_LIMIT else dayEnd(maxOf(item.due, item.ringList.maxOfOrNull { it.at } ?: item.due))
 
@@ -551,9 +703,11 @@ internal object DoppReminderRules {
                 acked.queue.filterNot { it.actionId in cancelled || it.id in cancelled }
             }
         }
-        val records = if (!snapshot.enabled) emptyList() else snapshot.sorted ?: if (sameMac) acked.sorted else emptyList()
-        val today = if (!snapshot.enabled) emptyMap() else snapshot.today ?: if (sameMac) acked.today else emptyMap()
+        val automatic = readsNotifications(snapshot.enabled, snapshot.features)
+        val records = if (!automatic) emptyList() else snapshot.sorted ?: if (sameMac) acked.sorted else emptyList()
+        val today = if (!automatic) emptyMap() else snapshot.today ?: if (sameMac) acked.today else emptyMap()
         val changes = kept.filter { it.kind == DoppReminderAction.APP }.associateBy { it.id }
+        val schedules = kept.filter { it.kind == DoppReminderAction.SCHEDULE }.associateBy { it.id }
         val priorApps = if (sameMac) book.apps?.associateBy { it.id } else null
         val apps = snapshot.apps?.map { app ->
             val change = changes[app.id]
@@ -561,20 +715,38 @@ internal object DoppReminderRules {
             val last = app.chosenAt ?: priorApps?.get(app.id)?.takeIf { it.priority == priority }?.chosenAt
             app.copy(priority = priority, chosenAt = change?.at?.let { maxOf(it, last ?: 0) } ?: last)
         }
-        val made = snapshot.items.map { it.id }.toSet()
+        val held = if (snapshot.keepsItems && sameMac) book.items else null
+        val restoring = kept.filter { it.kind == DoppReminderAction.RESTORE }.mapTo(mutableSetOf()) { it.id }
+        val incomingItems = held ?: snapshot.items
+        val made = incomingItems.map { it.id }.toSet()
+        val retained = if (restoring.isEmpty()) emptyList() else book.items.filter { it.id in restoring && it.id !in made }
+        val recent = when {
+            !snapshot.enabled -> emptyList()
+            held != null -> book.recent
+            else -> {
+                val ending = kept.filter { it.ends }.mapTo(mutableSetOf()) { it.id }
+                val local = if (ending.isEmpty()) emptyList() else book.recent.filter { it.id in ending }
+                val remote = snapshot.recent.filter { it.id !in restoring && it.id !in ending && it.id !in made }
+                (local + remote).filter { it.endedAt != null && now - it.endedAt < RETENTION }.sortedByDescending { it.endedAt }
+            }
+        }
         val open = kept.mapNotNull { it.makes() }.toSet() - made
         val chosen = if (snapshot.enabled && sameMac) book.chosen.filter { it.id in open } else emptyList()
         val previous = if (sameMac) book.active.associateBy { it.id } else emptyMap()
         val fired = if (sameMac) book.fired.toMutableSet() else mutableSetOf()
         val moved = mutableSetOf<String>()
-        val items = (if (snapshot.enabled) snapshot.items else emptyList()).map { item ->
-            val old = previous[item.id]
+        val items = held?.takeIf { snapshot.enabled } ?: (if (snapshot.enabled) snapshot.items + retained else emptyList()).map { incoming ->
+            val old = previous[incoming.id]
+            val base = if (old?.restoredAt != null && incoming.restoredAt == null && old.due == incoming.due && old.hasTime == incoming.hasTime)
+                incoming.copy(restoredAt = old.restoredAt) else incoming
+            val item = schedules[incoming.id]?.let { scheduled(base, it) } ?: withDeparture(base)
             val rings = item.ringList
-            if (old == null || old.due != item.due || old.hasTime != item.hasTime) {
+            if (old == null || old.due != item.due || old.hasTime != item.hasTime || old.advance != item.advance) {
                 if (old != null) moved += item.id
                 val past = rings.filter { it.at <= now }
                 val ahead = limit(item, dayEnd) > now
-                val silent = if (ahead && past.size == rings.size) past.dropLast(1) else past
+                val sameTime = old != null && old.due == item.due && old.hasTime == item.hasTime
+                val silent = if (!sameTime && ahead && past.size == rings.size) past.dropLast(1) else past
                 silent.forEach { fired += item.key(it) }
                 item
             } else {
@@ -589,30 +761,37 @@ internal object DoppReminderRules {
         }
         val originals = (items + chosen).flatMap { item -> item.ringList.map { item.key(it) } }.toSet()
         val next = DoppReminderBook(pairing, snapshot.revision, snapshot.enabled, items,
-            kept.filter {
+            if (!automatic) kept else kept.filter {
                 when (it.kind) {
-                    DoppReminderAction.APP -> true
-                    DoppReminderAction.REMIND, DoppReminderAction.REMIND_AT, DoppReminderAction.MEET -> snapshot.enabled && it.makes() in open
+                    DoppReminderAction.APP, DoppReminderAction.SCHEDULE, DoppReminderAction.RESTORE -> true
+                    DoppReminderAction.REMIND, DoppReminderAction.REMIND_AT, DoppReminderAction.MEET -> it.makes() in open
                     DoppReminderAction.TRAVEL -> (items + chosen).any { item -> item.id == it.id }
                     DoppReminderAction.SEEN -> records.any { r -> r.id == it.id && !r.seen }
-                    DoppReminderAction.DONE, DoppReminderAction.UNDO -> snapshot.enabled
+                    DoppReminderAction.DONE, DoppReminderAction.UNDO -> true
                     else -> false
                 }
             },
-            fired, records, today,
-            if (sameMac) acked.alerted.filter { a -> !snapshot.enabled || records.any { it.id == a } }.toSet() else emptySet(), apps,
-            snoozed = if (sameMac) book.snoozed - moved else emptyMap(), chosen = chosen)
+            fired, rescheduled(records, schedules), today,
+            if (sameMac) acked.alerted.filter { a -> !automatic || records.any { it.id == a } }.toSet() else emptySet(), apps,
+            snoozed = if (sameMac) book.snoozed - moved else emptyMap(), chosen = chosen, recent = recent)
         val shown = next.active.map { it.id }.toSet()
         val activeKeys = keys(next, now)
         val result = next.copy(
-            fired = if (snapshot.enabled) fired.filterTo(mutableSetOf()) { it in originals || it in activeKeys } else fired,
+            fired = if (automatic) fired.filterTo(mutableSetOf()) { it in originals || it in activeKeys } else fired,
             armed = if (sameMac) book.armed.intersect(activeKeys) else emptySet(),
             missed = if (sameMac) book.missed.intersect(shown) - moved else emptySet(),
             snoozed = next.snoozed.filterKeys { it in shown },
             asked = if (sameMac) book.asked else emptySet(),
             features = snapshot.features)
-        return DoppReminderPlan(result, (book.items + book.chosen).map { it.id }.filter { it !in shown }.toSet() + answered(book, result),
+        return DoppReminderPlan(result, (book.items + book.chosen).map { it.id }.filter { it !in shown }.toSet() + moved + answered(book, result),
             true, book.armed - activeKeys)
+    }
+
+    fun local(before: DoppReminderBook, next: DoppReminderBook, cancelID: String?, now: Long): DoppReminderPlan {
+        val lost = before.armed - keys(next, now)
+        val withdrawn = if (before.apps != next.apps) answered(before, next) else emptySet()
+        return DoppReminderPlan(if (lost.isEmpty()) next else next.copy(armed = next.armed - lost),
+            if (cancelID == null) withdrawn else withdrawn + cancelID, true, lost)
     }
 
     fun answered(before: DoppReminderBook, after: DoppReminderBook): Set<String> {
@@ -641,7 +820,12 @@ internal object DoppReminderRules {
                 val ring = DoppRing(at, DoppRing.SNOOZE)
                 val key = snoozeKey(item.id, at)
                 if (at > now) { if (key !in book.armed) out += DoppRingTask(item, key, ring, DoppRingTask.Step.ARM) }
-                else out += DoppRingTask(item, key, ring, DoppRingTask.Step.FIRE, now - at > LATE_MARK)
+                else {
+                    val kind = past.lastOrNull()?.kind
+                    val leaving = (kind == DoppRing.LEAVE || kind == DoppRing.LEAVE_SOON) && now <= limit(item, dayEnd)
+                    val step = if (leaving) DoppRingTask.Step.SKIP else DoppRingTask.Step.FIRE
+                    out += DoppRingTask(item, key, ring, step, now - at > LATE_MARK)
+                }
             }
         }
         if (out.size + book.armed.size <= MAX_ARMED) return out
@@ -650,23 +834,29 @@ internal object DoppReminderRules {
     }
 
     fun execute(book: DoppReminderBook, tasks: List<DoppRingTask>, schedule: (String, Long) -> Unit,
-        fire: (DoppRingTask) -> Boolean): DoppReminderBook {
+        fire: (DoppRingTask) -> Boolean): Pair<DoppReminderBook, DoppPhoneFailure?> {
         var next = book
+        var failure: DoppPhoneFailure? = null
         for (task in tasks) {
             val snooze = task.ring.kind == DoppRing.SNOOZE
             when (task.step) {
                 DoppRingTask.Step.ARM -> {
-                    DoppPhoneFailure.ALARM.attempt { schedule(task.key, task.ring.at) }.getOrThrow()
-                    next = next.copy(armed = next.armed + task.key)
+                    DoppPhoneFailure.ALARM.attempt { schedule(task.key, task.ring.at) }.onSuccess {
+                        next = next.copy(armed = next.armed + task.key)
+                    }.onFailure {
+                        if (it is java.util.concurrent.CancellationException) throw it
+                        failure = DoppPhoneFailure.ALARM
+                    }
                 }
-                DoppRingTask.Step.FIRE -> if (fire(task)) next = if (snooze) next.copy(snoozed = next.snoozed - task.item.id,
-                    armed = next.armed - task.key) else next.copy(fired = next.fired + task.key, armed = next.armed - task.key)
+                DoppRingTask.Step.SKIP, DoppRingTask.Step.FIRE -> if (task.step == DoppRingTask.Step.SKIP || fire(task)) {
+                    next = if (snooze) next.copy(snoozed = next.snoozed - task.item.id, armed = next.armed - task.key)
+                    else next.copy(fired = next.fired + task.key, armed = next.armed - task.key)
+                }
                 DoppRingTask.Step.MISS -> next = next.copy(fired = next.fired + task.key, armed = next.armed - task.key,
                     missed = next.missed + task.item.id)
-                DoppRingTask.Step.SKIP -> next = next.copy(fired = next.fired + task.key, armed = next.armed - task.key)
             }
         }
-        return next
+        return next to failure
     }
 
     fun snooze(book: DoppReminderBook, id: String, now: Long): DoppReminderBook? {
@@ -683,6 +873,37 @@ internal object DoppReminderRules {
         if (minutes == (item.travel ?: 0)) return book
         return book.copy(queue = book.queue.filterNot { it.kind == DoppReminderAction.TRAVEL && it.id == id } +
             DoppReminderAction(actionId, id, DoppReminderAction.TRAVEL, minutes.toLong(), pickedAt = now))
+    }
+
+    fun schedule(book: DoppReminderBook, id: String, at: Long?, advance: Int?, now: Long, actionId: String,
+        prior: DoppPreviousTime? = null): DoppReminderBook? {
+        if (SCHEDULE !in book.features || (prior == null && at != null && at <= now) || (advance != null && advance !in 0..1440)) return null
+        val item = book.active.firstOrNull { it.id == id } ?: return null
+        if (prior != null && (HISTORY !in book.features || at != prior.due || prior !in item.earlier(now))) return null
+        val minutes = advance ?: item.advance ?: 0
+        val moving = at != null && (item.due != at || item.hasTime != (prior?.hasTime ?: true))
+        if (item.advance == minutes && !moving) return book
+        val pending = book.queue.firstOrNull { it.id == id && it.kind == DoppReminderAction.SCHEDULE }
+        val older = pending?.previous.orEmpty().filter { now - it.changedAt < RETENTION }
+        val history = if (moving && HISTORY in book.features) {
+            listOf(DoppPreviousTime(item.due, item.hasTime, now, item.onTime.takeUnless { item.hasTime }, item.dueDay)) + older.take(4)
+        } else older
+        val choice = DoppReminderAction(actionId, id, DoppReminderAction.SCHEDULE, at ?: pending?.at, pickedAt = now, advance = minutes,
+            prior = if (at == null) pending?.prior else prior, previous = history)
+        val queue = book.queue.mapNotNull {
+            when {
+                at != null && it.at != null && it.makes() == id -> it.copy(at = at)
+                it.id != id -> it
+                it.kind == DoppReminderAction.SCHEDULE -> null
+                it.kind == DoppReminderAction.TRAVEL -> it.copy(pickedAt = now)
+                else -> it
+            }
+        }
+        fun replace(items: List<DoppReminderItem>) = items.map { if (it.id == id) scheduled(it, choice) else it }
+        val fired = if (at == null && item.onTime <= now) book.fired + item.key(DoppRing(item.onTime, DoppRing.DUE)) else book.fired
+        return book.copy(items = replace(book.items), chosen = replace(book.chosen), fired = fired,
+            sorted = if (at == null) book.sorted else rescheduled(book.sorted, mapOf(id to choice)),
+            queue = queue + choice, snoozed = book.snoozed - id, missed = book.missed - id)
     }
 
     fun remindAt(book: DoppReminderBook, entry: String, at: Long, now: Long, actionId: String): DoppReminderBook? {
@@ -732,15 +953,37 @@ internal object DoppReminderRules {
             chosen = book.chosen + chosen(record, actionId, at))
     }
 
-    fun act(book: DoppReminderBook, id: String, kind: String, actionId: String): DoppReminderBook? {
+    fun act(book: DoppReminderBook, id: String, kind: String, actionId: String, now: Long = System.currentTimeMillis()): DoppReminderBook? {
         if (kind == DoppReminderAction.REMIND) {
-            val record = book.records.firstOrNull { it.entry == id && it.ask } ?: return null
+            val record = book.records.firstOrNull { it.entry == id && it.canRemind(now) } ?: return null
             val local = record.due?.let { book.chosen + chosen(record, id, it) } ?: book.chosen
             return book.copy(queue = book.queue + DoppReminderAction(actionId, id, kind), chosen = local)
         }
         if (kind != DoppReminderAction.DONE && kind != DoppReminderAction.UNDO) return null
-        if (book.active.none { it.id == id }) return null
-        return book.copy(queue = book.queue + DoppReminderAction(actionId, id, kind))
+        val item = book.active.firstOrNull { it.id == id } ?: return null
+        if (HISTORY !in book.features) return book.copy(queue = book.queue + DoppReminderAction(actionId, id, kind))
+        val ended = item.copy(endedAt = now, completed = kind == DoppReminderAction.DONE)
+        return book.copy(queue = book.queue + DoppReminderAction(actionId, id, kind, pickedAt = now),
+            recent = listOf(ended) + book.recoverable(now).filterNot { it.id == id }, missed = book.missed - id, snoozed = book.snoozed - id)
+    }
+
+    fun restore(book: DoppReminderBook, id: String, now: Long, actionId: String): DoppReminderBook? {
+        val ended = book.recoverable(now).firstOrNull { it.id == id } ?: return null
+        val pending = book.queue.lastOrNull { it.id == id && it.ends }
+        val queue = book.queue.filterNot { it.id == id && it.ends }
+        val next = if (pending?.sent == false || queue.any { it.id == id && it.kind == DoppReminderAction.RESTORE }) queue
+            else queue + DoppReminderAction(actionId, id, DoppReminderAction.RESTORE, pickedAt = now)
+        val duplicate = book.active.any {
+            it.id != id && it.title.trim() == ended.title.trim() && it.hasTime == ended.hasTime &&
+                (if (it.hasTime) it.due / 60_000 == ended.due / 60_000 else today(it.displayDue, ended.displayDue))
+        }
+        if (duplicate) return book.copy(items = book.items.filterNot { it.id == id }, chosen = book.chosen.filterNot { it.id == id },
+            queue = next, recent = book.recent.filterNot { it.id == id })
+        val item = ended.copy(endedAt = null, completed = false, restoredAt = now)
+        val chosen = book.chosen.any { it.id == id }
+        return book.copy(items = if (chosen) book.items else book.items.filterNot { it.id == id } + item,
+            chosen = if (chosen) book.chosen.map { if (it.id == id) item else it } else book.chosen,
+            queue = next, recent = book.recent.filterNot { it.id == id }, missed = book.missed - id, snoozed = book.snoozed - id)
     }
 
     fun dayStart(at: Long, offset: Int = 0): Long = Calendar.getInstance().run {
@@ -779,6 +1022,7 @@ internal object DoppReminderRules {
         val way = item.travel?.let { UiText.format("가는 데 {0}", travelWords(it)) }
         val second = listOfNotNull(clock(item.due, korean, twentyFour), way).joinToString(", ")
         return when {
+            ring.kind == DoppRing.LEAVE && late -> UiText.format("{0}에 출발할 예정이었어요", clock(ring.at, korean, twentyFour)) to second
             ring.kind == DoppRing.LEAVE -> UiText.text("지금 출발할 시간이에요") to second
             ring.kind == DoppRing.LEAVE_SOON && late ->
                 UiText.format("{0}에 출발하면 제시간에 도착해요", clock(ring.at + LEAVE_WARNING, korean, twentyFour)) to second
@@ -789,7 +1033,7 @@ internal object DoppReminderRules {
     }
 
     fun words(item: DoppReminderItem, korean: Boolean, twentyFour: Boolean = false): String {
-        val day = date(item.due, korean)
+        val day = date(item.displayDue, korean)
         val due = if (item.hasTime) day + (if (korean) " " else ", ") + clock(item.due, korean, twentyFour) else day
         return if (item.sender.isBlank()) due else "$due, ${item.sender}"
     }
@@ -842,15 +1086,18 @@ internal object DoppReminders {
         val plan = synchronized(this) {
             val snapshot = DoppReminderRules.whole(book(app), pairing, sent)
                 ?: return JSONObject().put("revision", book(app).revision).put("actions", JSONArray()).put("full", true)
-            val plan = DoppReminderRules.apply(book(app), pairing, snapshot)
+            val applied = DoppReminderRules.apply(book(app), pairing, snapshot)
+            val sending = applied.book.sendingEnds(snapshot.apps != null, sent.features)
+            val plan = if (sending === applied.book) applied else applied.copy(book = sending)
             check(save(app, plan.book)) { "unavailable" }
             plan
         }
         plan.cancelKeys.forEach { cancelAlarm(app, it) }
         plan.cancel.forEach { cancelNotice(app, it) }
-        if (plan.applied) restore(app)
+        val failure = if (plan.applied) restore(app) else null
         changed()
-        val reply = if (sent.base != null && sent.apps == null) plan.book.reply() else plan.book.reply(sent.apps) { source ->
+        check(failure == null) { "unavailable" }
+        val reply = if (sent.base != null && sent.apps == null) plan.book.reply(supported = sent.features) else plan.book.reply(sent.apps, sent.features) { source ->
             val profile = source.lookupProfile
             NotificationPostingApp.resolve(app, source.pkg, profile) {
                 RelayNotificationListenerService.iconOrigin(source.pkg, profile)?.application
@@ -881,18 +1128,16 @@ internal object DoppReminders {
 
     private fun change(context: Context, cancelID: String? = null, update: (DoppReminderBook, String) -> DoppReminderBook?): DoppPhoneFailure? {
         val app = context.applicationContext
-        val lost: Set<String>
-        val withdrawn: Set<String>
-        synchronized(this) {
+        val plan = synchronized(this) {
             val before = book(app)
             val next = update(before, UUID.randomUUID().toString()) ?: return DoppPhoneFailure.ACTION.record()
-            withdrawn = if (before.apps != next.apps) DoppReminderRules.answered(before, next) else emptySet()
-            lost = next.armed - DoppReminderRules.keys(next)
-            if (!save(app, next.copy(armed = next.armed - lost))) return DoppPhoneFailure.STORE
+            if (next === before) return null
+            val plan = DoppReminderRules.local(before, next, cancelID, System.currentTimeMillis())
+            if (!save(app, plan.book)) return DoppPhoneFailure.STORE
+            plan
         }
-        lost.forEach { cancelAlarm(app, it) }
-        withdrawn.forEach { cancelNotice(app, it) }
-        if (cancelID != null) cancelNotice(app, cancelID)
+        plan.cancelKeys.forEach { cancelAlarm(app, it) }
+        plan.cancel.forEach { cancelNotice(app, it) }
         arm(app)
         changed()
         main.post { local.androidrelay.companion.maccontrol.MacControlClient.doppRemindersNudge() }
@@ -903,6 +1148,12 @@ internal object DoppReminders {
         change(context, id) { book, action -> DoppReminderRules.act(book, id, kind, action) }
 
     fun see(context: Context, id: String) = change(context, "call:$id") { book, action -> DoppReminderRules.see(book, id, action) }
+
+    fun schedule(context: Context, id: String, at: Long? = null, advance: Int? = null, prior: DoppPreviousTime? = null) =
+        change(context, id) { book, action -> DoppReminderRules.schedule(book, id, at, advance, System.currentTimeMillis(), action, prior) }
+
+    fun restore(context: Context, id: String) =
+        change(context, id) { book, action -> DoppReminderRules.restore(book, id, System.currentTimeMillis(), action) }
 
     fun meet(context: Context, id: String, at: Long) =
         change(context, "call:$id") { book, action -> DoppReminderRules.meet(book, id, at, System.currentTimeMillis(), action) }
@@ -945,11 +1196,12 @@ internal object DoppReminders {
         changed()
     }
 
-    fun restore(context: Context) {
+    fun restore(context: Context): DoppPhoneFailure? {
         val app = context.applicationContext
-        arm(app)
+        val failure = arm(app)
         alert(app)
         ask(app)
+        return failure
     }
 
     @Synchronized fun invalidateAlarms(app: Context, updated: Boolean) {
@@ -1027,23 +1279,21 @@ internal object DoppReminders {
         return post(manager, "ask:" + record.id, builder)
     }
 
-    @Synchronized private fun arm(context: Context) {
+    @Synchronized private fun arm(context: Context): DoppPhoneFailure? {
         val book = book(context)
         val now = System.currentTimeMillis()
         val tasks = DoppReminderRules.tasks(book, now)
-        if (tasks.isEmpty()) return
+        if (tasks.isEmpty()) return null
         val alarm = context.getSystemService(AlarmManager::class.java)
-        if (alarm == null) {
-            DoppPhoneFailure.ALARM.record()
-            return
-        }
-        val next = DoppReminderRules.execute(book, tasks, schedule = { key, time ->
+        val (next, failure) = DoppReminderRules.execute(book, tasks, schedule = { key, time ->
+            checkNotNull(alarm)
             val intent = fireIntent(context, key)
             if (exactAllowed(context)) alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, intent)
             else alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, intent)
         }, fire = { notify(context, it, now) })
-        if (next != book) save(context, next)
+        if (next != book && !save(context, next)) return DoppPhoneFailure.STORE
         if (next.missed != book.missed) changed()
+        return failure
     }
 
     fun exactAllowed(context: Context): Boolean =

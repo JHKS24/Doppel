@@ -16,7 +16,7 @@ import local.androidrelay.companion.guard.RestrictedSettingsState
 import local.androidrelay.companion.notifications.RelayNotificationListenerService
 
 class ProductPermissions(private val activity:Activity,private val changed:()->Unit){
-    private data class Step(val title:String,val description:String,val feature:String?,val granted:()->Boolean,
+    internal data class Step(val title:String,val description:String,val feature:String?,val granted:()->Boolean,
         val optional:Boolean=false,val runtimePermissions:Array<String> = emptyArray(),
         val restrictedFrom:Int?=null,val target:String=title,val launch:()->Unit)
     private var steps=listOf<Step>();private var index=0;private var waiting=false
@@ -29,6 +29,7 @@ class ProductPermissions(private val activity:Activity,private val changed:()->U
     private var flow=Any()
     private val settings=ProductSettings(activity)
     val currentFlow:Any get()=flow
+    val inProgress:Boolean get()=index<steps.size && endedFlow!==flow
     var flowEnded:((Any)->Unit)?=null
     var askFiles:()->Boolean={false}
     private var endedFlow:Any?=null
@@ -36,7 +37,7 @@ class ProductPermissions(private val activity:Activity,private val changed:()->U
     private var scope=ALL
     private var returning=false
     private fun end(token:Any){if(endedFlow===token)return;endedFlow=token;flowEnded?.invoke(token)}
-    fun begin(feature:String?=null,authorized:()->Boolean={true}){
+    fun begin(feature:String?=null,authorized:()->Boolean={true},explained:Boolean=false){
         val action=actionFor(feature)
         if(action!=AccessAction.CHECK_ALL && action!=AccessAction.ORDINARY){
             ProductComponents(activity,ProductTheme(activity)).help(UiText.text("권한 확인"),UiText.text(
@@ -48,8 +49,8 @@ class ProductPermissions(private val activity:Activity,private val changed:()->U
         if(requestInProgress())return
         if(!authorized())return
         this.authorized=authorized;flow=Any()
-        settingsRequired=false;explained=false
-        take(feature?:ALL)
+        settingsRequired=false;this.explained=explained
+        take(if(feature=="calls" && explained) MAC_CALLS else feature?:ALL)
         missingAtStart=steps.filter{!it.granted()}.map{it.title}
         if(steps.all{it.granted()}){
             if(feature==null)settings.prefs.edit().putBoolean("onboarded",true).apply()
@@ -58,7 +59,7 @@ class ProductPermissions(private val activity:Activity,private val changed:()->U
             end(flow)
             return
         }
-        if(feature==null)show() else introduce(feature)
+        if(feature==null || explained)show() else introduce(feature)
     }
     private fun sayGranted(words:String)=ProductComponents(activity,ProductTheme(activity)).help(UiText.text("권한 확인"),UiText.text(words))
     private fun introduce(feature:String){
@@ -67,12 +68,12 @@ class ProductPermissions(private val activity:Activity,private val changed:()->U
             ProductPermissionSheets.Item(it.title,it.description,ProductPermissionSheets.glyph(feature,it.runtimePermissions.firstOrNull()))
         },{changed();end(ticket)}){if(ticket===flow && authorized()){explained=true;show()}}
     }
-    fun beginContacts(authorized:()->Boolean={true},announce:Boolean=false)=beginOnly(CONTACTS,authorized,announce)
+    fun beginContacts(authorized:()->Boolean={true},announce:Boolean=false,explained:Boolean=false)=beginOnly(CONTACTS,authorized,announce,explained)
     fun beginConnectionNotice()=beginOnly(NOTICE,{true},announce=true)
-    fun beginBluetooth(authorized:()->Boolean={true})=beginOnly(NEARBY,authorized,announce=false)
-    private fun beginOnly(name:String,authorized:()->Boolean,announce:Boolean){
+    fun beginBluetooth(authorized:()->Boolean={true},explained:Boolean=false)=beginOnly(NEARBY,authorized,announce=false,explained)
+    private fun beginOnly(name:String,authorized:()->Boolean,announce:Boolean,explained:Boolean=false){
         if(requestInProgress() || !authorized())return
-        this.authorized=authorized;flow=Any();settingsRequired=false;explained=false
+        this.authorized=authorized;flow=Any();settingsRequired=false;this.explained=explained
         take(name)
         if(steps.all{it.granted()}){changed();if(announce)sayGranted(ALREADY_GRANTED);end(flow);return}
         show()
@@ -80,6 +81,7 @@ class ProductPermissions(private val activity:Activity,private val changed:()->U
     private fun take(name:String){
         scope=name;index=0;missingAtStart=emptyList();failure=null
         steps=when(name){
+            "calls",MAC_CALLS->callSteps(steps(),name==MAC_CALLS)
             CONTACTS->steps().filter{it.optional && it.feature=="calls"}
             NEARBY->steps().filter{Manifest.permission.BLUETOOTH_CONNECT in it.runtimePermissions}
             NOTICE->steps().filter{Manifest.permission.POST_NOTIFICATIONS in it.runtimePermissions}
@@ -88,7 +90,7 @@ class ProductPermissions(private val activity:Activity,private val changed:()->U
         }
     }
     fun save(out:Bundle){
-        if(steps.isEmpty()||index>=steps.size||endedFlow===flow)return
+        if(!inProgress)return
         out.putBundle(SAVED,Bundle().apply{
             putString("scope",scope);putInt("index",index);putBoolean("waiting",waiting);putBoolean("pending",permissionCallbackPending)
             putBoolean("settings",settingsRequired);putBoolean("explained",explained);putStringArrayList("missing",ArrayList(missingAtStart))
@@ -112,7 +114,10 @@ class ProductPermissions(private val activity:Activity,private val changed:()->U
     }
     fun requiredMissing():Boolean=steps().any{!it.optional && !it.granted()}
     fun onRequestPermissionsResult(requestCode:Int){
-        if(requestCode==CODE)resume(fromPermissionResult=true)
+        when(requestCode){
+            CODE -> resume(fromPermissionResult=true)
+            MORE_PHOTOS -> ProductSignals.photoLibraryChanged()
+        }
     }
     fun resume(fromPermissionResult:Boolean=false){
         if(!authorized()){waiting=false;permissionCallbackPending=false;steps=emptyList();flow=Any();return}
@@ -196,7 +201,7 @@ class ProductPermissions(private val activity:Activity,private val changed:()->U
             restrictedFrom=NOTIFICATIONS_RESTRICTED,target=activity.getString(local.androidrelay.companion.R.string.notification_access_label)){
             activity.startActivity(ProductAccess.notificationAccess(activity))
         })
-        add(permission(UiText.text("문자 읽기"),UiText.text("Mac에서 최근 대화를 확인해요."),"messages",Manifest.permission.READ_SMS,SMS_RESTRICTED))
+        add(permission(UiText.text("문자 읽기"),UiText.text("Mac에서 문자와 RCS 대화를 확인해요."),"messages",Manifest.permission.READ_SMS,SMS_RESTRICTED))
         add(permission(UiText.text("문자 보내기"),UiText.text("Mac에서 쓴 문자를 폰을 통해 보내요."),"messages",Manifest.permission.SEND_SMS,SMS_RESTRICTED))
         add(permission(UiText.text("연락처"),UiText.text("문자와 통화에 저장된 이름을 표시해요. 연락처 권한 없이도 통화를 사용할 수 있어요."),"calls",Manifest.permission.READ_CONTACTS).copy(optional=true))
         add(permission(UiText.text("최근 통화"),UiText.text("Mac에서 통화 기록을 확인해요."),"calls",Manifest.permission.READ_CALL_LOG))
@@ -204,7 +209,7 @@ class ProductPermissions(private val activity:Activity,private val changed:()->U
         add(permission(UiText.text("전화 걸기"),UiText.text("Mac에서 누른 번호로 폰이 대신 전화를 걸어요."),"calls",Manifest.permission.CALL_PHONE))
         add(permission(UiText.text("전화 받기"),UiText.text("Mac에서 수신 전화를 받거나 거절해요."),"calls",Manifest.permission.ANSWER_PHONE_CALLS))
         add(permission(UiText.text("SIM 확인"),UiText.text("보낼 SIM을 고를 수 있게 해요. Android에서는 전화 권한으로 표시돼요."),"messages",Manifest.permission.READ_PHONE_STATE))
-        if(Build.VERSION.SDK_INT>=31)add(permission(UiText.text("주변 기기"),UiText.text("헤드폰이 Mac과 폰에 함께 연결됐는지 확인해 통화 소리가 끊기지 않게 해요."),"calls",Manifest.permission.BLUETOOTH_CONNECT))
+        if(Build.VERSION.SDK_INT>=31)add(permission(UiText.text("주변 기기"),UiText.text("헤드폰이 Mac과 폰에 함께 연결됐는지 확인해 통화 소리가 끊기지 않게 해요."),null,Manifest.permission.BLUETOOTH_CONNECT).copy(optional=true))
         if(Build.VERSION.SDK_INT>=33){
             val requested=if(Build.VERSION.SDK_INT>=34)arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
                 else arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
@@ -222,10 +227,16 @@ class ProductPermissions(private val activity:Activity,private val changed:()->U
     }
     companion object{
         const val CODE=910
+        private const val MORE_PHOTOS=915
         private const val SAVED="permissionSteps"
         private const val ALL="all"
         private const val CONTACTS="contacts"
         private const val NEARBY="nearby"
+        private const val MAC_CALLS="macCalls"
+        internal fun callSteps(items:List<Step>,fromMac:Boolean):List<Step> {
+            val required=items.filter{it.feature=="calls" && !it.optional}
+            return if(fromMac) items.filter{Manifest.permission.BLUETOOTH_CONNECT in it.runtimePermissions} + required else required
+        }
         private const val NOTICE="notice"
         internal const val NOTIFICATIONS_RESTRICTED=33
         internal const val SMS_RESTRICTED=35
@@ -265,9 +276,9 @@ class ProductPermissions(private val activity:Activity,private val changed:()->U
         fun hasPartialPhotoAccess(context:android.content.Context):Boolean = Build.VERSION.SDK_INT>=34 &&
             !ProductDevice.granted(context,Manifest.permission.READ_MEDIA_IMAGES) &&
             ProductDevice.granted(context,Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-        fun askMorePhotos(activity:Activity,code:Int){
+        fun askMorePhotos(activity:Activity){
             if(Build.VERSION.SDK_INT>=34)activity.requestPermissions(arrayOf(Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED),code)
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED),MORE_PHOTOS)
         }
         fun hasPhotoAccess(context:android.content.Context):Boolean = when {
             Build.VERSION.SDK_INT>=34 -> ProductDevice.granted(context,Manifest.permission.READ_MEDIA_IMAGES)
@@ -390,6 +401,10 @@ object ProductAccess {
     }
     fun openDndSettings(activity:Activity)=launch(activity){
         activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+    }
+    fun openGuardAccessibility(activity:Activity)=launch(activity){
+        activity.startActivity(Intent(activity,local.androidrelay.companion.guard.GuardSettingsActivity::class.java)
+            .putExtra(local.androidrelay.companion.guard.GuardAccessibilityRequest.EXTRA,true))
     }
     const val SETTINGS_FEATURE_EXTRA="local.androidrelay.extra.SETTINGS_FEATURE"
     private val settingsFeatures=setOf("screen","files","photos","clipboard","connection")

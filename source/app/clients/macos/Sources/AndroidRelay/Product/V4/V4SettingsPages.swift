@@ -80,7 +80,8 @@ struct V4FeatureTopCard: View {
         ForEach(entry.features, id: \.rawValue) { feature in
             let labels = V4FeatureLine.labels(
                 ready[feature] ?? .pending, feature: feature, mac: prefs.policy.permits(feature),
-                status: status, macNotificationsReady: notifications.bannersReady)
+                status: status, macNotificationsReady: notifications.bannersReady, clipboard: service.clipboardDetection
+            )
             HStack(alignment: .center, spacing: RelayMetrics.Spacing.l) {
                 Image(
                     systemName: feature == .files
@@ -110,7 +111,7 @@ struct V4FeatureTopCard: View {
                         get: { prefs.policy.permits(feature) },
                         set: { prefs.set(feature, enabled: $0) })
                 )
-                .labelsHidden().toggleStyle(V4SwitchToggleStyle())
+                .labelsHidden().toggleStyle(V4SwitchToggleStyle(showsLabel: false))
                 .disabled(!prefs.canEdit)
                 .settingsSearchTarget(V4SettingsEntry.featureTarget(feature))
             }
@@ -130,14 +131,22 @@ struct V4FeatureStateLine: View {
 
     var body: some View {
         let name = (phoneName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        HStack(spacing: RelayMetrics.Spacing.l) {
-            HStack(spacing: RelayMetrics.Spacing.xs) {
-                Text(verbatim: "Mac").foregroundStyle(RelayStatusColor.supporting)
-                RelayStateLabel(state: mac)
+        let computer = HStack(spacing: RelayMetrics.Spacing.xs) {
+            Text(verbatim: "Mac").foregroundStyle(RelayStatusColor.supporting)
+            RelayStateLabel(state: mac)
+        }
+        let device = HStack(spacing: RelayMetrics.Spacing.xs) {
+            Text(name.isEmpty ? L10n.render("폰") : name).foregroundStyle(RelayStatusColor.supporting).lineLimit(1)
+            RelayStateLabel(state: phone).fixedSize()
+        }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: RelayMetrics.Spacing.l) {
+                computer
+                device
             }
-            HStack(spacing: RelayMetrics.Spacing.xs) {
-                Text(name.isEmpty ? L10n.render("폰") : name).foregroundStyle(RelayStatusColor.supporting).lineLimit(1)
-                RelayStateLabel(state: phone)
+            VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
+                computer
+                device
             }
         }
         .font(.callout)
@@ -158,10 +167,19 @@ struct V4MessageSettings: View {
     var body: some View {
         Section {
             V4FeatureTopCard(root: root, entry: .messages)
-            Toggle(L10n.render("미리보기와 인증번호 숨기기"), isOn: $hidePreviews)
+            Toggle(L10n.render("미리보기와 인증번호 보기"), isOn: Binding(get: { !hidePreviews }, set: { hidePreviews = !$0 }))
                 .settingsSearchTarget("message-preview")
                 .help(MessagePrivacy.help)
         }
+    }
+}
+
+extension EnableAllFlow {
+    func showsSettingsButtons(in root: ProductRoot) -> Bool {
+        if running || statusUnavailable != nil { return true }
+        guard root.pairings.main != nil else { return false }
+        let setup = root.setupCount()
+        return setup.on < setup.total
     }
 }
 
@@ -187,8 +205,6 @@ struct V4SettingsHome: View {
         let ready = EnableAllFlow.readiness(
             prefs: prefs, service: service,
             macNotificationsReady: notifications.bannersReady)
-        let setup = EnableAllFlow.count(
-            prefs: prefs, service: service, macNotificationsReady: notifications.bannersReady)
         Form {
             Section {
                 HStack(spacing: RelayMetrics.Spacing.l) {
@@ -222,23 +238,26 @@ struct V4SettingsHome: View {
                     .frame(minHeight: RelayMetrics.Size.compactRow)
                 ForEach(V4SettingsEntry.allCases.filter { !$0.features.isEmpty }) { entry in
                     let states = entry.features.map { ready[$0] ?? .pending }
+                    let detection = entry == .clipboard ? service.clipboardDetection : nil
                     let labels = zip(entry.features, states).map { feature, state in
                         V4FeatureLine.labels(
                             state, feature: feature, mac: prefs.policy.permits(feature),
-                            status: status, macNotificationsReady: notifications.bannersReady)
+                            status: status, macNotificationsReady: notifications.bannersReady, clipboard: detection)
                     }
                     let state = V4FeatureState.of(states)
                     let macLabel = V4FeatureLine.merged(labels.map(\.mac))
                     let phoneLabel = V4FeatureLine.merged(labels.map(\.phone))
                     let label: RelayFeatureState =
-                        state == .on
-                        ? .ready
-                        : state == .partial ? .partial : state == .check ? .needed : state == .off ? .off : .unchecked
+                        detection?.summary
+                        ?? (state == .on
+                            ? .ready
+                            : state == .partial
+                                ? .partial : state == .check ? .needed : state == .off ? .off : .unchecked)
                     Button {
                         SettingsSelectionState.shared.select(entry.location)
                     } label: {
                         HStack(spacing: RelayMetrics.Spacing.m) {
-                            entryLabel(entry)
+                            entryLabel(entry, detail: detection?.title)
                             Spacer()
                             RelayStateLabel(state: macLabel).frame(width: 76)
                             RelayStateLabel(state: phoneLabel).frame(width: 76)
@@ -248,15 +267,19 @@ struct V4SettingsHome: View {
                         .accessibilityLabel(
                             [
                                 entry.title, "Mac " + macLabel.title, L10n.render("폰") + " " + phoneLabel.title,
-                                label.title,
-                            ].joined(separator: ", "))
+                                label.title, detection?.title,
+                            ].compactMap { $0 }.joined(separator: ", "))
                 }
-                if flow.running || flow.statusUnavailable != nil || (pairings.main != nil && setup.on < setup.total) {
-                    V4SettingsEnableAllButtons(root: root).settingsTrailing()
+                if flow.showsSettingsButtons(in: root) {
+                    V4SettingsEnableAllButtons(root: root).settingsTrailing().settingsSearchTarget("bulk-enable")
                 }
             } header: {
                 SettingsSectionHeader(title: L10n.render("기능별 상태")) {
                     V4SettingsStatusItem(root: root)
+                }
+            } footer: {
+                if let reason = V4EnableAllWords.limitations(root.unavailableSetupFeatures) {
+                    Text(reason).fixedSize(horizontal: false, vertical: true)
                 }
             }.settingsSearchTarget(V4SettingsEntry.featureListTarget)
             Section(L10n.render("바로가기")) {
@@ -281,10 +304,18 @@ struct V4SettingsHome: View {
         }
     }
 
-    @ViewBuilder private func entryLabel(_ entry: V4SettingsEntry) -> some View {
+    @ViewBuilder private func entryLabel(_ entry: V4SettingsEntry, detail: String? = nil) -> some View {
         Image(systemName: entry.systemImage).frame(width: RelayMetrics.Size.iconMedium)
             .foregroundStyle(RelayStatusColor.supporting)
-        Text(entry.title).fontWeight(.medium)
+        if let detail {
+            VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xxs) {
+                Text(entry.title).fontWeight(.medium)
+                Text(detail).font(.callout).foregroundStyle(RelayStatusColor.supporting).fixedSize(
+                    horizontal: false, vertical: true)
+            }
+        } else {
+            Text(entry.title).fontWeight(.medium)
+        }
     }
 }
 
@@ -426,16 +457,18 @@ struct V4AppearancePreview: View {
 
     var body: some View {
         let fill = V4MacColors.fill(prefs.policy.accentColor)
+        let ink = prefs.policy.accentColor.color
         let controls = Group {
             Button(L10n.render("폰 화면 열기")) {}.buttonStyle(RelayActionButtonStyle(prominent: true)).environment(
                 \.relayActionFill, fill
             ).allowsHitTesting(false)
-            Toggle("", isOn: .constant(true)).labelsHidden().toggleStyle(V4SwitchToggleStyle()).tint(fill)
-                .allowsHitTesting(false)
-            Text(L10n.render("선택됨")).font(.callout.weight(.semibold)).foregroundStyle(fill)
+            Toggle("", isOn: .constant(true)).labelsHidden().toggleStyle(V4SwitchToggleStyle(showsLabel: false)).tint(
+                fill
+            ).allowsHitTesting(false)
+            Text(L10n.render("선택됨")).font(.callout.weight(.semibold)).foregroundStyle(ink)
                 .padding(.horizontal, RelayMetrics.Spacing.m).padding(.vertical, RelayMetrics.Spacing.xs)
                 .background(RoundedRectangle(cornerRadius: RelayMetrics.Radius.small).fill(fill.opacity(0.14)))
-            Label(L10n.render("알림"), systemImage: "bell").font(.callout).foregroundStyle(fill)
+            Label(L10n.render("알림"), systemImage: "bell").font(.callout).foregroundStyle(ink)
                 .padding(.horizontal, RelayMetrics.Spacing.m).padding(.vertical, RelayMetrics.Spacing.xs)
                 .background(RoundedRectangle(cornerRadius: RelayMetrics.Radius.small).fill(fill.opacity(0.14)))
         }

@@ -115,6 +115,7 @@ struct PhoneFileTile: View {
                     Rectangle().fill(Color.secondary.opacity(0.06))
                     if let image {
                         Image(nsImage: image).resizable().scaledToFit().padding(RelayMetrics.Spacing.xxs)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if !FileDisplay.previewable(item) {
                         VStack(spacing: RelayMetrics.Spacing.xs) {
                             Image(systemName: "photo").font(.largeTitle).foregroundStyle(.secondary)
@@ -146,7 +147,7 @@ struct PhoneFileTile: View {
                             .padding(RelayMetrics.Spacing.m).frame(
                                 maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     }
-                    if item.mime.hasPrefix("video/") {
+                    if item.mime.baseMIMEType.hasPrefix("video/") {
                         Text(RelayFormat.byteCount(item.size))
                             .font(.caption2).foregroundStyle(.white).padding(RelayMetrics.Spacing.xs).background(
                                 .black.opacity(0.7), in: RoundedRectangle(cornerRadius: RelayMetrics.Radius.small)
@@ -282,13 +283,22 @@ struct PhoneFilePreview: View {
     }
     private var transfer: FileReceiveTransfer? { transferID.flatMap { id in queue.transfers.first { $0.id == id } } }
     private var checkingFolder: Bool { requestedFor != nil && requestedFor == item?.id }
+    static func canCopy(original: URL?, receiving: Bool, reachable: Bool, error: RecentContentController.PreviewError?)
+        -> Bool
+    {
+        original != nil || (reachable && (receiving || error?.canRetry != false))
+    }
     private var canDownload: Bool {
-        Self.canDownload(
-            transfer, reachable: service.isConnected && service.status?.deviceID == transfer?.deviceID,
-            checkingFolder: checkingFolder || destination.state == .resolving)
+        let active = transfer.flatMap { $0.status.isOver ? nil : $0 }
+        let reachable =
+            active == nil
+            ? item.flatMap { recent.receiveDevice(for: [$0], kind: kind) } != nil
+            : service.isConnected && service.status?.deviceID == active?.deviceID
+        return Self.canDownload(
+            active, reachable: reachable, checkingFolder: checkingFolder || destination.state == .resolving)
     }
     static func canDownload(_ transfer: FileReceiveTransfer?, reachable: Bool, checkingFolder: Bool) -> Bool {
-        guard let transfer, !transfer.status.isOver else { return !checkingFolder }
+        guard let transfer, !transfer.status.isOver else { return reachable && !checkingFolder }
         return FileTransferRowAction.available(
             for: transfer.status, direction: transfer.direction,
             resumable: transfer.resumable, reachable: reachable, saved: transfer.savedURL != nil,
@@ -319,12 +329,12 @@ struct PhoneFilePreview: View {
             FilePreviewBar(
                 title: item?.name ?? "", index: ordered.firstIndex { $0.id == item?.id },
                 count: ordered.count, move: move, dismiss: recent.dismissPreview,
-                closesWithSpace: item?.mime.hasPrefix("image/") == true)
+                closesWithSpace: item?.mime.baseMIMEType.hasPrefix("image/") == true)
             Divider()
             if let url = savedURL ?? recent.previewURL {
                 QuickLookFileView(url: url).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if receipt != nil, let item, kind == .files,
-                item.mime.hasPrefix("audio/") || item.mime.hasPrefix("video/")
+                item.mime.baseMIMEType.hasPrefix("audio/") || item.mime.baseMIMEType.hasPrefix("video/")
             {
                 PhoneMediaPreviewPane(service: root.service, item: item, kind: kind)
             } else if let item, let image = recent.thumbnailImages[item.id] {
@@ -336,7 +346,7 @@ struct PhoneFilePreview: View {
                         .system(size: RelayMetrics.Size.filePreviewSymbol)
                     ).foregroundStyle(.secondary)
                     Text(item?.name ?? "").font(.headline)
-                    if item?.isDirectory == false && item?.mime.hasPrefix("image/") == false {
+                    if item?.isDirectory == false && item?.mime.baseMIMEType.hasPrefix("image/") == false {
                         Text(L10n.render("다운로드 후 미리볼 수 있어요.")).foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -354,11 +364,15 @@ struct PhoneFilePreview: View {
                 }
                 if let issue = recent.previewError, savedURL == nil {
                     HStack {
-                        Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(RelayStatusColor.warning)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button(L10n.render("다시 시도")) { Task { _ = await recent.originalURL() } }
-                            .disabled(recent.previewBusy)
+                        Label(issue.message, systemImage: "exclamationmark.triangle").foregroundStyle(
+                            RelayStatusColor.warning
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
+                        if issue.canRetry {
+                            Spacer()
+                            Button(L10n.render("다시 시도")) { Task { _ = await recent.originalURL() } }
+                                .disabled(recent.previewBusy || !service.isConnected)
+                        }
                     }
                 }
                 HStack(spacing: RelayMetrics.Spacing.m) {
@@ -370,8 +384,15 @@ struct PhoneFilePreview: View {
                             .font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
-                    if item?.mime.hasPrefix("image/") == true {
-                        Button(L10n.render("복사")) { Task { await recent.copyPreview() } }.disabled(recent.previewBusy)
+                    if item?.mime.baseMIMEType.hasPrefix("image/") == true {
+                        Button(L10n.render("복사")) { Task { await recent.copyPreview() } }
+                            .disabled(
+                                recent.previewBusy
+                                    || !Self.canCopy(
+                                        original: savedURL ?? recent.previewURL,
+                                        receiving: transfer?.running == true, reachable: service.isConnected,
+                                        error: recent.previewError)
+                            )
                     }
                     if savedURL != nil {
                         Button(L10n.render("공유")) { withSavedFile { FileSharingPresenter.show([$0]) } }
@@ -379,8 +400,10 @@ struct PhoneFilePreview: View {
                             withSavedFile { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
                         }
                     } else if item?.isDirectory == false && !needsFolder {
-                        Button(L10n.render("다운로드")) { receive() }.buttonStyle(RelayActionButtonStyle(prominent: true))
-                            .disabled(!canDownload)
+                        Button(L10n.render("Mac에 받기")) { receive() }.buttonStyle(
+                            RelayActionButtonStyle(prominent: true)
+                        )
+                        .disabled(!canDownload)
                     }
                 }
             }.padding(.horizontal, RelayMetrics.Spacing.xl).padding(.vertical, RelayMetrics.Spacing.l)
@@ -389,7 +412,7 @@ struct PhoneFilePreview: View {
             minHeight: RelayMetrics.Size.filePreviewMinimumHeight, idealHeight: RelayMetrics.Size.filePreviewHeight
         )
         .onChange(of: item, initial: true) { _, item in
-            transferID = item.flatMap { recent.receiveID(for: $0) }
+            transferID = item.flatMap { recent.receiveID(for: $0, kind: kind) }
             receipt = nil
             problem = nil
         }
@@ -425,7 +448,8 @@ struct PhoneFilePreview: View {
     }
     private func move(_ offset: Int) { if let next = adjacent(offset) { recent.preview(next, kind: kind) } }
     private func receive() {
-        guard let item, !item.isDirectory, canDownload else { return }
+        guard let item, !item.isDirectory, canDownload, let device = recent.receiveDevice(for: [item], kind: kind)
+        else { return }
         if let transfer, transfer.status == .paused {
             queue.resume(transfer.id)
             return
@@ -434,11 +458,10 @@ struct PhoneFilePreview: View {
         problem = nil
         requestedFor = item.id
         let kind = kind
-        let device = root.service.status?.deviceID
         Task {
             defer { if requestedFor == item.id { requestedFor = nil } }
             guard let directory = await destination.directory(for: item.id, purpose: .receive) else { return }
-            guard root.service.status?.deviceID == device else { return }
+            guard recent.receiveDevice(for: [item], kind: kind) == device else { return }
             switch await root.receiveAfterCheckingDestination([item], kind: kind, into: directory) {
             case .success(let ids):
                 guard let id = ids.first else {
@@ -479,6 +502,6 @@ struct FilePreviewSource: Equatable {
     }
 
     static func downloadsOriginal(mime: String?, saved: URL?) -> Bool {
-        saved == nil && mime?.hasPrefix("image/") == true
+        saved == nil && mime?.baseMIMEType.hasPrefix("image/") == true
     }
 }

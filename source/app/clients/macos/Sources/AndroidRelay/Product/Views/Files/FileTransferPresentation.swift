@@ -52,7 +52,8 @@ enum FileTransferIssue: Hashable, Sendable {
             switch sharing {
             case .disabled: return .disabled
             case .disconnected: return .disconnected
-            case .invalidFileName: return name.flatMap(FileNamePolicy.issue) ?? .fileName(tooLong: false)
+            case .invalidFileName:
+                return name.flatMap { FileNamePolicy.issue($0, direction: direction) } ?? .fileName(tooLong: false)
             case .fileChanged: return .sourceChanged
             case .verificationFailed: return .verification
             default: return .other
@@ -103,8 +104,9 @@ enum FileTransferIssue: Hashable, Sendable {
         }
     }
 
-    func message(_ direction: FileTransferDirection, shared: Bool = false) -> String {
-        switch self {
+    func message(_ direction: FileTransferDirection, shared: Bool = false, phone: String? = nil) -> String {
+        if let phone, let named = named(phone, direction) { return named }
+        return switch self {
         case .phoneStorage: L10n.render("폰에 파일을 저장할 공간이 부족해요.")
         case .stagingSpace: L10n.render("전송에 쓸 임시 공간이 부족해요. 다른 전송을 마친 뒤 다시 시도해 주세요.")
         case .macStorage: L10n.render("Mac의 저장 공간이 부족해요. 공간을 비운 뒤 다시 받아 주세요.")
@@ -143,7 +145,8 @@ enum FileTransferIssue: Hashable, Sendable {
         case .connectionChanged: L10n.render("연결된 폰이나 연결 방식이 바뀌어 멈췄어요. 다시 시도해 주세요.")
         case .unreadable: L10n.render("파일을 읽지 못했어요. 파일 접근 권한을 확인해 주세요.")
         case .stalled:
-            direction == .receive ? L10n.render("전송이 멈췄어요. 다시 받아 주세요.") : L10n.render("전송이 멈췄어요. 다시 보내 주세요.")
+            direction == .receive
+                ? L10n.render("한동안 전송이 진행되지 않았어요. 다시 받아 주세요.") : L10n.render("한동안 전송이 진행되지 않았어요. 다시 보내 주세요.")
         case .provider: L10n.render("파일을 준비하지 못했어요. 다시 끌어 놓아 주세요.")
         case .notRegularFile: L10n.render("파일만 보낼 수 있어요. 폴더는 안의 파일을 골라 보내 주세요.")
         case .damagedRecord: L10n.render("전송 기록이 손상돼 이어 갈 수 없어요. 손상된 기록을 따로 보관한 뒤 새로 받을 수 있어요.")
@@ -155,6 +158,24 @@ enum FileTransferIssue: Hashable, Sendable {
             direction == .receive
                 ? L10n.render("받지 못했어요. 연결과 저장 폴더를 확인한 뒤 다시 시도해 주세요.")
                 : L10n.render("보내지 못했어요. 연결과 파일 접근 권한을 확인해 주세요.")
+        }
+    }
+
+    private func named(_ phone: String, _ direction: FileTransferDirection) -> String? {
+        switch self {
+        case .phoneStorage: L10n.render("\(phone)에 파일을 저장할 공간이 부족해요.")
+        case .permission: L10n.render("\(phone)에서 파일 접근 권한을 확인해 주세요.")
+        case .disconnected: L10n.render("\(phone) 연결이 끊겼어요. 다시 연결되면 다시 시도해 주세요.")
+        case .connectionChanged: L10n.render("연결된 폰이나 연결 방식이 바뀌어 멈췄어요. \(phone)에 다시 연결한 뒤 시도해 주세요.")
+        case .outcomeUnknown where direction == .send: L10n.render("결과를 확인할 수 없어요. \(phone)의 다운로드 폴더를 확인해 주세요.")
+        default: nil
+        }
+    }
+
+    var continues: Bool {
+        switch self {
+        case .busy, .disconnected, .connectionChanged, .disabled, .stalled, .other: true
+        default: false
         }
     }
 
@@ -170,11 +191,22 @@ enum FileTransferIssue: Hashable, Sendable {
 
 enum FileNamePolicy {
     static let maximumBytes = 240
-    static func issue(_ name: String) -> FileTransferIssue? {
+    static func phoneFolderName(_ input: String) -> String? {
+        try? SharingContract.transferName(input.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    static func issue(_ name: String, direction: FileTransferDirection = .receive) -> FileTransferIssue? {
         do {
-            try SharingContract.validateName(name)
+            if direction == .send {
+                _ = try SharingContract.transferName(name)
+            } else {
+                try SharingContract.validateName(name)
+            }
             return nil
-        } catch { return .fileName(tooLong: name.utf8.count > maximumBytes) }
+        } catch {
+            let checked = direction == .send ? name.precomposedStringWithCanonicalMapping : name
+            return .fileName(tooLong: checked.utf8.count > maximumBytes)
+        }
     }
 }
 
@@ -283,10 +315,26 @@ enum FileTransferRowAction: Hashable {
 }
 
 @MainActor enum FileTransferRowText {
+    static func phoneNames(_ transfers: [FileReceiveTransfer], devices: [PairedDevice]) -> [String: String] {
+        guard Set(transfers.map(\.deviceID)).count > 1 else { return [:] }
+        return Dictionary(
+            devices.compactMap { device in device.deviceID.map { ($0, device.name) } },
+            uniquingKeysWith: { first, _ in first })
+    }
+
     static func detail(
         _ status: FileTransferRowStatus, direction: FileTransferDirection,
-        remainingSeconds: Int?
+        remainingSeconds: Int?, phone: String? = nil
     ) -> String {
+        if let phone {
+            switch (status, direction) {
+            case (.completed, .send): return L10n.render("\(phone)에 저장됨")
+            case (.checking, .send): return L10n.render("\(phone)에 저장됐는지 확인하는 중이에요")
+            case (.paused, .send): return L10n.render("\(phone)에 보내다가 멈춤")
+            case (.paused, .receive): return L10n.render("\(phone)에서 받다가 멈춤")
+            default: break
+            }
+        }
         switch status {
         case .preparing: return L10n.render("파일 준비 중")
         case .queued: return L10n.render("대기 중")
@@ -310,7 +358,7 @@ enum FileTransferRowAction: Hashable {
         case .cancelling: return L10n.render("취소 확인 중")
         case .completed: return direction == .receive ? L10n.render("Mac에 저장됨") : L10n.render("폰에 저장됨")
         case .cancelled: return L10n.render("취소됨")
-        case .failed(let issue): return issue.message(direction)
+        case .failed(let issue): return issue.message(direction, phone: phone)
         }
     }
 }

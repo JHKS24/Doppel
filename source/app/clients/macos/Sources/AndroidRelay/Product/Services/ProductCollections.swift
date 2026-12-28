@@ -73,7 +73,13 @@ import Foundation
     @ProductPublished private(set) var applicationReadRevision: UInt64 = 0
     private var prefetchedApplicationRevisions: [String: String] = [:]
     @ProductPublished private(set) var archivedNotificationRows: [ArchivedPhoneNotification] = []
-    func applyRetainedNotifications(_ rows: [ArchivedPhoneNotification]) {
+    func applyRetainedNotifications(_ rows: [ArchivedPhoneNotification], profile: NotificationPolicyTarget? = nil) {
+        if let profile, let id = profile.profileID, profile.deviceID == service.mainDeviceID,
+            notificationCustomizations.currentProfile(for: profile.deviceID) != id
+        {
+            notificationCustomizations.observeCurrentProfile(deviceID: profile.deviceID, profileID: id)
+            applyNotificationInventory(notificationInventory)
+        }
         let own = rows.filter { $0.deviceID == service.mainDeviceID }
         guard own != archivedNotificationRows else { return }
         let gone = Set(archivedNotificationRows.map(\.id)).subtracting(own.map(\.id))
@@ -91,7 +97,7 @@ import Foundation
         else { return false }
         guard service.sessionRole == .owner, !autoDismissRules.isEmpty else { return true }
         let posted = source.asPosted
-        return !autoDismissRules.contains { NotificationAutoDismissPolicy.matches($0, posted) }
+        return !autoDismissRules.contains { autoDismissMatches($0, posted) }
     }
     func permitsBanners() async -> Bool { await notificationCenter.permitsBanners() }
     func deliverRetainedNotification(_ row: ArchivedPhoneNotification, previousHash: String?, first: Bool) async
@@ -193,7 +199,7 @@ import Foundation
     private var iconData: [String: (bytes: Data, revision: String?)] = [:]
     private var unavailableProfileIcons: Set<String> = []
     private var lastApplicationRevision: Int64?
-    private var iconChecksPaused = false
+    private var pendingIconChecks: Set<String>?
     private var applicationContext: String {
         "\(service.mainDeviceID ?? "")/\(iconGeneration)/\(service.status?.applicationRevision ?? 0)"
     }
@@ -212,7 +218,7 @@ import Foundation
                 return first.generation == self.iconGeneration && self.service.status?.deviceID == first.device
                     && keys.contains { self.iconRevision($0.package) == $0.revision }
             }) {
-                await iconBatch(keys.map(\.package), target: first.device)
+                await iconBatch(keys.map(\.package), target: first.device) ?? []
             }
         }
     }
@@ -222,7 +228,9 @@ import Foundation
     @ProductPublished private(set) var iconGeneration = UUID()
     private var notificationBaselineEstablished = false
     private var lastNotificationRevisions: [String: String] = [:]
-    private var notificationInventory: [AndroidNotificationSnapshot] = []
+    private struct SentReply { let device: String, text: String, seen: String, sent: String }
+    private var sentReplies: [String: SentReply] = [:]
+    private(set) var notificationInventory: [AndroidNotificationSnapshot] = []
     private var visibleNoticePositions: [String: Int]?
     private var notificationInventoryByID: [String: AndroidNotificationSnapshot] = [:]
     private var notificationOrder = NotificationSnapshotOrder()
@@ -327,7 +335,7 @@ import Foundation
             guard let self else { return }
             self.pruneCustomNotificationIcons()
             self.notificationCenter.customizationsChanged()
-            self.applyNotificationInventory(self.notificationInventory)
+            self.applyNotificationInventory(self.notificationInventory, previewChanged: true)
             self.scheduleNotificationIcons()
         }
         notificationHealthChanges = notificationCenter.$authorization.sink { [weak self] in
@@ -476,7 +484,7 @@ import Foundation
         if notificationInventory.isEmpty {
             notificationViewingState.markViewed(at: cutoff)
         } else {
-            notificationViewingState.markViewed(sourceRows, at: cutoff)
+            notificationViewingState.markViewed(sourceRows, among: notificationInventory, at: cutoff)
         }
         notificationsLastViewed = notificationViewingState.lastViewed
         cachedUnseenNotificationCount = notificationViewingState.unseenCount(sourceRows)
@@ -496,8 +504,7 @@ import Foundation
         let revision = notificationPresentationRevision(notificationInventoryByID[item.id] ?? item)
         return operations.filter {
             $0.key.notificationID == item.id
-                && ($0.value.logicalRevision != nil
-                    ? $0.value.logicalRevision == item.fieldsV2?.logicalRevision : $0.value.sourceRevision == revision)
+                && ($0.value.logicalRevision.map(item.onlyRepliesFollow) ?? ($0.value.sourceRevision == revision))
         }
     }
     func notificationResponses(for item: AndroidNotificationSnapshot) -> [NotificationButtonResponses.Record] {
@@ -515,8 +522,7 @@ import Foundation
         return archivedNotificationRows.filter { row in
             guard let source = try? row.snapshot() else { return false }
             let custom = customization(for: source)
-            let shown = source.preview(custom.hideContent ? .hideContent : previewPolicy(for: source.packageName))
-                .applying(custom)
+            let shown = source.preview(previewPolicy(for: source.packageName), customization: custom)
             return query.isEmpty || !NotificationListSnapshot([shown], search: query).isEmpty
         }
     }
@@ -627,6 +633,7 @@ import Foundation
         appliedApplicationContext = nil
         lastApplicationRevision = nil
         prefetchedApplicationRevisions = [:]
+        pendingIconChecks = nil
         clearMedia()
         visibleNoticePositions = nil
         notifications = []
@@ -711,15 +718,17 @@ import Foundation
     }
 
     private func refreshChangedIcons() async {
-        guard let status = service.status, let revision = status.applicationRevision,
-            revision != lastApplicationRevision || (iconChecksPaused && !service.notificationUpdatesPaused),
-            service.isConnected
-        else { return }
+        guard let status = service.status, let revision = status.applicationRevision, service.isConnected else {
+            return
+        }
+        let changed = revision != lastApplicationRevision
+        guard changed || (!service.notificationUpdatesPaused && pendingIconChecks?.isEmpty != true) else { return }
+        let remaining = changed ? nil : pendingIconChecks
         lastApplicationRevision = revision
-        iconChecksPaused = service.notificationUpdatesPaused
+        pendingIconChecks = []
         let context = applicationContext
-        var displayed = Set(iconData.keys)
-        if appliedApplicationContext != nil, service.allows(.screen) {
+        var displayed = remaining ?? Set(iconData.keys)
+        if remaining == nil, appliedApplicationContext != nil, service.allows(.screen) {
             let prefetch = !prefetchedApplicationRevisions.isEmpty
             let result = await refreshApplications(loadIcons: prefetch)
             guard context == applicationContext else { return }
@@ -731,17 +740,24 @@ import Foundation
         }
         var others = displayed
         if appliedApplicationContext == context { others.subtract(applications.map(\.packageName)) }
-        if !service.notificationUpdatesPaused {
-            others.formUnion(unavailableProfileIcons)
+        if remaining == nil { others.formUnion(unavailableProfileIcons) }
+        if service.notificationUpdatesPaused {
+            pendingIconChecks = nil
+        } else {
+            var unchecked = others
             while !others.isEmpty {
                 let ids = Array(others.prefix(NotificationCollectionLimits.iconBatchSize))
                 others.subtract(ids)
                 let entries = await iconBatch(ids, target: status.deviceID, revisionOnly: true)
                 guard context == applicationContext else { return }
-                for entry in entries {
+                for entry in entries ?? [] {
                     if let version = entry.iconRevision { updateIconRevision(entry.id, version: version) }
+                    if entry.iconRevision != nil || (remaining != nil && entry.error != "timeout") {
+                        unchecked.remove(entry.id)
+                    }
                 }
             }
+            pendingIconChecks = unchecked
         }
         await fillIcons(displayed.filter { currentIconData($0) == nil && applicationIconRevisions[$0] != nil })
         scheduleNotificationIcons()
@@ -875,7 +891,8 @@ import Foundation
         await loadIcon(package)
         return currentIconData(package) != nil
     }
-    private func iconBatch(_ ids: [String], target: String, revisionOnly: Bool = false) async -> [ProductPreviewEntry] {
+    private func iconBatch(_ ids: [String], target: String, revisionOnly: Bool = false) async -> [ProductPreviewEntry]?
+    {
         guard !ids.isEmpty, let encoded = try? JSONEncoder().encode(ids),
             let value = String(data: encoded, encoding: .utf8)
         else { return [] }
@@ -886,7 +903,7 @@ import Foundation
                 try await service.request("icons", parameters: parameters, target: target)
             }
             return result.entries
-        } catch { return [] }
+        } catch { return nil }
     }
     func reconcileVisibility(_ status: ProductStatus?, policy: ProductPolicy? = nil) {
         let policy = policy ?? service.preferences.policy
@@ -911,6 +928,12 @@ import Foundation
     private func currentIconData(_ package: String) -> Data? {
         guard let cached = iconData[package], cached.revision != nil else { return nil }
         return cached.bytes
+    }
+
+    func loadVisibleAppIcon(_ package: String) async {
+        await ContentDownloadExecution.$userInitiated.withValue(true) {
+            _ = await fetchIcon(package, force: false)
+        }
     }
 
     func loadIcon(_ package: String) async {
@@ -1827,7 +1850,7 @@ import Foundation
         }
     }
     func clearDisplayedNotifications(_ displayed: [AndroidNotificationSnapshot], target: String? = nil) async {
-        guard !isClearingNotifications else { return }
+        guard !isClearingNotifications, target == nil || target == service.status?.deviceID else { return }
         var selected = displayed.uniqueIdentities().filter {
             !NotificationListSnapshot.isRetainedStatus($0) && !pendingNotificationActions.contains($0.id)
         }
@@ -1842,7 +1865,10 @@ import Foundation
         notificationActionIssue = nil
         notificationMessage = nil
         defer {
-            if generation == notificationGeneration { isClearingNotifications = false }
+            if generation == notificationGeneration {
+                isClearingNotifications = false
+                scheduleAutoDismiss(excluding: Set(selected.map(autoDismissKey)))
+            }
             pruneNotificationActionOperations()
         }
         let exact = notificationSourceEpoch != nil && selected.allSatisfy { $0.fieldsV2 != nil }
@@ -1966,9 +1992,9 @@ import Foundation
         }
         guard !pendingNotificationActions.contains(id) else { return }
         let generation = notificationGeneration
-        let opened = await performNotificationAction(id: id, actionID: actionID, target: target)
+        let requested = await performNotificationAction(id: id, actionID: actionID, target: target)
         guard generation == notificationGeneration, service.status?.deviceID == target else { return }
-        guard opened else { return announce(L10n.render("폰에서 알림을 열지 못했어요")) }
+        guard requested else { return announce(L10n.render("폰에서 알림을 열지 못했어요")) }
         openedNotificationTarget = notification
         openedNotificationPrefersPhone = preferPhone
         defer {
@@ -1995,7 +2021,10 @@ import Foundation
         if deliveryStore.previewPolicy(notification.packageName) == .showContent {
             parameters["allowSensitiveContent"] = "true"
         }
-        if let revision = notification.fieldsV2?.logicalRevision { parameters["logicalRevision"] = revision }
+        if let revision = notification.fieldsV2?.logicalRevision {
+            parameters["logicalRevision"] = revision
+            parameters["me"] = L10n.render("나")
+        }
         let detail: ProductNotificationDetail = try await service.request(
             "notificationDetail", parameters: parameters, feature: .notifications)
         guard detail.id == id, detail.png.count <= NotificationCollectionLimits.detailBytes,
@@ -2089,6 +2118,35 @@ import Foundation
         guard let notificationID else { return }
         notificationActionOperations[.init(notificationID: notificationID, requestID: id)] = nil
         removeReplyNotice(notificationID)
+    }
+    private func rememberSentReply(_ reply: NotificationReplyOperation, queryOnly: Bool) {
+        guard reply.deviceID == service.mainDeviceID, let sent = reply.logicalRevision, !reply.text.isEmpty,
+            let item = notificationInventoryByID[reply.notificationID], item.onlyRepliesFollow(sent)
+        else { return }
+        if queryOnly,
+            notificationReplies.contains(where: {
+                $0.notificationID == item.id && $0.deviceID == reply.deviceID && $0.state == .submitted
+                    && $0.createdAt > reply.createdAt && $0.logicalRevision.map(item.onlyRepliesFollow) == true
+            })
+        {
+            return
+        }
+        sentReplies[item.id] = .init(device: reply.deviceID, text: reply.text, seen: item.seenRevision, sent: sent)
+        applyNotificationInventory(notificationInventory)
+    }
+    private func withSentReply(_ item: AndroidNotificationSnapshot) -> AndroidNotificationSnapshot {
+        guard let reply = sentReplies[item.id], item.ownReply == nil || item.fieldsV2?.logicalRevision == reply.sent
+        else { return item }
+        let fields = item.fieldsV2
+        let legacyHidden =
+            fields?.visibility == .public
+            ? fields?.imageStatus == .restricted
+            : item.body.isEmpty
+                || (fields?.publicVersion?.title == item.title && fields?.publicVersion?.body == item.body)
+        guard item.hiddenByAndroid != true, !(item.contentHidden ?? legacyHidden) else { return item }
+        var item = item
+        item.ownReply = reply.text
+        return item
     }
     private func showReply(_ reply: NotificationReplyOperation) {
         guard let index = notificationReplies.firstIndex(where: { $0.id == reply.id }) else { return }
@@ -2348,7 +2406,10 @@ import Foundation
             service.report(error)
         }
         if !queryOnly { await replyStore.finishSubmission(operation.id) }
-        if operation.state == .submitted { operation.text = "" }
+        if operation.state == .submitted {
+            rememberSentReply(operation, queryOnly: queryOnly)
+            operation.text = ""
+        }
         guard !removedReplyDevices.contains(operation.deviceID) else { return false }
         showReply(operation)
         do { try await replyStore.put(operation, generation: storeGeneration) } catch {
@@ -2432,6 +2493,7 @@ import Foundation
         if var reply = notificationReplies.first(where: { $0.id == requestID }) {
             if result == .confirmed {
                 reply.state = .submitted
+                rememberSentReply(reply, queryOnly: true)
                 reply.text = ""
             } else if case .failed = result {
                 reply.state = .failed
@@ -2482,6 +2544,12 @@ import Foundation
         autoDismissRules.removeAll { $0.id == id }
         saveAutoDismissRules()
     }
+    private func autoDismissMatches(_ rule: NotificationAutoDismissRule, _ item: AndroidNotificationSnapshot) -> Bool {
+        let preview =
+            customization(for: item).hideContent
+            ? NotificationPreviewPolicy.hideContent : previewPolicy(for: item.packageName)
+        return NotificationAutoDismissPolicy.matches(rule, item, preview: preview)
+    }
     private var autoDismissRows: [AndroidNotificationSnapshot] {
         AndroidNotificationSnapshot.withoutRedundantSummaries(notificationInventory).filter {
             deliveryPolicy.allows(packageName: $0.packageName)
@@ -2490,7 +2558,7 @@ import Foundation
     func autoDismissMatches(_ rule: NotificationAutoDismissRule) -> Int {
         var rule = rule
         rule.isEnabled = true
-        return autoDismissRows.filter { NotificationAutoDismissPolicy.matches(rule, $0) }.count
+        return autoDismissRows.filter { autoDismissMatches(rule, $0) }.count
     }
     func refreshAutoDismissDay() {
         let day = Calendar.current.startOfDay(for: now())
@@ -2582,10 +2650,10 @@ import Foundation
         return autoDismissRows.filter { item in
             let key = autoDismissKey(item)
             return !autoDismissHandled.contains(key) && (autoDismissAttempts[key] ?? 0) < 3
-                && autoDismissRules.contains { NotificationAutoDismissPolicy.matches($0, item) }
+                && autoDismissRules.contains { autoDismissMatches($0, item) }
         }
     }
-    private func scheduleAutoDismiss() {
+    private func scheduleAutoDismiss(excluding cleared: Set<String> = []) {
         refreshAutoDismissDay()
         guard service.sessionRole == .owner, !autoDismissRules.isEmpty, let target = service.status?.deviceID else {
             return
@@ -2596,8 +2664,8 @@ import Foundation
             if !autoDismissCandidates().isEmpty { ProductDiagnostics.shared.recordAutoDismiss(code: 9_300_043) }
             return
         }
-        guard autoDismissTask == nil else { return }
-        let candidates = autoDismissCandidates()
+        guard !isClearingNotifications, autoDismissTask == nil else { return }
+        let candidates = autoDismissCandidates().filter { !cleared.contains(autoDismissKey($0)) }
         guard !candidates.isEmpty else { return }
         let initialRevision = autoDismissInventoryRevision
         let epoch = autoDismissEpoch
@@ -2613,7 +2681,7 @@ import Foundation
                     guard !pendingNotificationActions.contains(item.id), !isClearingNotifications,
                         let current = notificationInventoryByID[item.id],
                         deliveryPolicy.allows(packageName: current.packageName),
-                        autoDismissRules.contains(where: { NotificationAutoDismissPolicy.matches($0, current) })
+                        autoDismissRules.contains(where: { autoDismissMatches($0, current) })
                     else { continue }
                     guard current.seenRevision == item.seenRevision else { continue }
                     let itemKey = autoDismissKey(item)
@@ -2645,14 +2713,18 @@ import Foundation
             notificationInventoryByID = Dictionary(
                 values.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         }
+        if !sentReplies.isEmpty {
+            sentReplies = sentReplies.filter { id, reply in
+                reply.device == service.mainDeviceID && notificationInventoryByID[id]?.seenRevision == reply.seen
+            }
+        }
         let sourceRows = AndroidNotificationSnapshot.withoutRedundantSummaries(values).filter {
             deliveryPolicy.allows(packageName: $0.packageName)
         }
         let visible = sourceRows.map { value in
             let customization = customization(for: value)
-            return value.preview(
-                customization.hideContent ? .hideContent : deliveryStore.previewPolicy(value.packageName)
-            ).applying(customization)
+            return withSentReply(value).preview(
+                deliveryStore.previewPolicy(value.packageName), customization: customization)
         }
         if previewChanged || notifications != visible || inventoryChanged {
             if notifications != visible {

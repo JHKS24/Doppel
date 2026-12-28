@@ -1,4 +1,6 @@
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+#import <IOKit/hidsystem/IOLLEvent.h>
 #include <assert.h>
 #include "relay_unlock_input.h"
 #include "controller.h"
@@ -7,17 +9,35 @@ static id input_monitor;
 
 bool sc_relay_unlock_input_is_user(uint64_t type) {
     switch (type) {
-        case NSEventTypeLeftMouseDown: case NSEventTypeLeftMouseUp:
-        case NSEventTypeRightMouseDown: case NSEventTypeRightMouseUp:
-        case NSEventTypeOtherMouseDown: case NSEventTypeOtherMouseUp:
-        case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged:
-        case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged:
-        case NSEventTypeKeyDown: case NSEventTypeKeyUp: case NSEventTypeFlagsChanged:
+        case NSEventTypeLeftMouseDown: case NSEventTypeRightMouseDown: case NSEventTypeOtherMouseDown:
+        case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged:
+        case NSEventTypeKeyDown: case NSEventTypeFlagsChanged:
         case NSEventTypeScrollWheel: case NSEventTypeMagnify: case NSEventTypeSwipe:
-        case NSEventTypeRotate: case NSEventTypePressure:
+        case NSEventTypeRotate:
             return true;
         default: return false;
     }
+}
+
+bool sc_relay_unlock_input_is_modifier_press(uint16_t key, uint64_t flags) {
+    switch (key) {
+        case kVK_Control: return flags & NX_DEVICELCTLKEYMASK;
+        case kVK_RightControl: return flags & NX_DEVICERCTLKEYMASK;
+        case kVK_Shift: return flags & NX_DEVICELSHIFTKEYMASK;
+        case kVK_RightShift: return flags & NX_DEVICERSHIFTKEYMASK;
+        case kVK_Option: return flags & NX_DEVICELALTKEYMASK;
+        case kVK_RightOption: return flags & NX_DEVICERALTKEYMASK;
+        case kVK_Command: return flags & NX_DEVICELCMDKEYMASK;
+        case kVK_RightCommand: return flags & NX_DEVICERCMDKEYMASK;
+        case kVK_Function: return flags & NSEventModifierFlagFunction;
+        default: return key == kVK_CapsLock;
+    }
+}
+
+static bool is_press(NSEvent *event) {
+    if (event.type == NSEventTypeFlagsChanged)
+        return sc_relay_unlock_input_is_modifier_press(event.keyCode, event.modifierFlags);
+    return event.type != NSEventTypeScrollWheel || event.scrollingDeltaX || event.scrollingDeltaY;
 }
 
 bool sc_relay_unlock_input_start(struct sc_controller *controller) {
@@ -28,7 +48,7 @@ bool sc_relay_unlock_input_start(struct sc_controller *controller) {
     }
     input_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask
         handler:^NSEvent *(NSEvent *event) {
-            sc_controller_unlock_user_input(controller);
+            if (is_press(event)) sc_controller_unlock_user_input(controller);
             return event;
         }];
     return input_monitor != nil;

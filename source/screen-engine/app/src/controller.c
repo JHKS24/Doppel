@@ -13,11 +13,58 @@
 # include "util/relay_command.h"
 #endif
 
+#include <SDL3/SDL_keyboard.h>
+
+#include "hid/hid_keyboard.h"
 #include "util/log.h"
 #include "util/tick.h"
 
+static bool unlock_message(const struct sc_unlock_packet *p, struct sc_control_msg *msg) {
+    if (p->action == SC_UNLOCK_TEXT) {
+        *msg = (struct sc_control_msg){.type=SC_CONTROL_MSG_TYPE_INJECT_TEXT, .inject_text={.text=malloc(5)}};
+        if (!msg->inject_text.text) return false;
+        sc_unlock_utf8(p->x, msg->inject_text.text);
+    } else if (p->action >= SC_UNLOCK_KEY_DOWN) {
+        *msg = (struct sc_control_msg){.type=SC_CONTROL_MSG_TYPE_INJECT_KEYCODE,
+            .inject_keycode={.action=p->action==SC_UNLOCK_KEY_UP ? AKEY_EVENT_ACTION_UP : AKEY_EVENT_ACTION_DOWN,
+                .keycode=sc_unlock_keycode(p->x),.repeat=p->y >> 8,.metastate=sc_unlock_metastate(p->x, p->y & 0xff)}};
+    } else {
+        *msg = (struct sc_control_msg){.type=SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT,
+            .inject_touch_event={.action=p->action,.pointer_id=SC_POINTER_ID_GENERIC_FINGER,
+                .pressure=p->action==SC_UNLOCK_TOUCH_DOWN || p->action==SC_UNLOCK_TOUCH_MOVE ? 1.f : 0.f,
+                .position={.screen_size={p->width,p->height},.point={(int32_t)p->x,(int32_t)p->y}}}};
+    }
+    return true;
+}
 
 #ifdef __APPLE__
+static bool unlock_user_press(const struct sc_control_msg *msg) {
+    switch (msg->type) {
+        case SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT:
+            return msg->inject_touch_event.action != AMOTION_EVENT_ACTION_HOVER_MOVE
+                && msg->inject_touch_event.action != AMOTION_EVENT_ACTION_UP
+                && msg->inject_touch_event.action != AMOTION_EVENT_ACTION_CANCEL;
+        case SC_CONTROL_MSG_TYPE_INJECT_KEYCODE:
+            return msg->inject_keycode.action == AKEY_EVENT_ACTION_DOWN;
+        case SC_CONTROL_MSG_TYPE_BACK_OR_SCREEN_ON:
+            return msg->back_or_screen_on.action == AKEY_EVENT_ACTION_DOWN;
+        case SC_CONTROL_MSG_TYPE_UHID_INPUT:
+            return msg->uhid_input.id != SC_HID_ID_KEYBOARD
+                || (msg->uhid_input.key_usage && msg->uhid_input.key_down);
+        case SC_CONTROL_MSG_TYPE_UHID_CREATE:
+        case SC_CONTROL_MSG_TYPE_UHID_DESTROY:
+        case SC_CONTROL_MSG_TYPE_RESET_VIDEO:
+        case SC_CONTROL_MSG_TYPE_SET_VIDEO_PAUSED:
+        case SC_CONTROL_MSG_TYPE_UNLOCK_STEP:
+            return false;
+        default:
+            return true;
+    }
+}
+static bool unlock_hover(const struct sc_control_msg *msg) {
+    return msg->type == SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT
+        && msg->inject_touch_event.action == AMOTION_EVENT_ACTION_HOVER_MOVE;
+}
 static int unlock_output = -1;
 void sc_controller_private_output_init(void) {
     const char *owned=getenv("ANDROID_RELAY_COMMANDS");
@@ -58,44 +105,112 @@ static void unlock_flush_end(struct sc_controller *c) {
     if (c->unlock_pending_end.op && unlock_emit(c,c->unlock_pending_end))
         sc_unlock_wipe(&c->unlock_pending_end,sizeof(c->unlock_pending_end));
 }
+static void unlock_release(struct sc_controller *c, struct sc_unlock_packet p) {
+    p.op=SC_UNLOCK_END;
+    struct sc_control_msg msg={.type=SC_CONTROL_MSG_TYPE_UNLOCK_STEP,.unlock=p};
+    if (sc_control_msg_queue_push(&c->queue,&msg,false) != SC_CONTROL_ACCEPTED) c->stopped=true;
+    else ++c->unlock_releases;
+    sc_cond_signal(&c->msg_cond);
+    sc_unlock_wipe(&msg,sizeof(msg)); sc_unlock_wipe(&p,sizeof(p));
+}
 static void unlock_finish(struct sc_controller *c, uint8_t reason) {
     struct sc_unlock_state old = c->unlock;
     if (!old.mode) return;
     sc_unlock_wipe(&c->unlock, sizeof(c->unlock));
-    if (old.mode == SC_UNLOCK_REPLAY && old.sequence > 0 && (old.down || old.sent != old.sequence)) {
-        struct sc_control_msg cancel = {.type=SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT,
-            .inject_touch_event={.action=AMOTION_EVENT_ACTION_CANCEL,
-                .pointer_id=SC_POINTER_ID_GENERIC_FINGER,
-                .position={.screen_size={old.width,old.height},.point={(int32_t)old.x,(int32_t)old.y}}}};
-        if (sc_control_msg_queue_push(&c->queue,&cancel,false) != SC_CONTROL_ACCEPTED) c->stopped=true;
-        sc_cond_signal(&c->msg_cond);
-        sc_unlock_wipe(&cancel,sizeof(cancel));
-    }
+    if (old.mode == SC_UNLOCK_REPLAY && (old.down || old.sent < old.touch_sequence))
+        unlock_release(c,(struct sc_unlock_packet){.action=SC_UNLOCK_TOUCH_CANCEL,.width=old.width,.height=old.height,.x=old.x,.y=old.y});
+    for (unsigned i=0;old.mode==SC_UNLOCK_REPLAY && i<SC_UNLOCK_KEY_LIMIT;++i)
+        if (sc_unlock_key_held(old.keys,i) || sc_unlock_key_held(old.pressed,i))
+            unlock_release(c,(struct sc_unlock_packet){.action=SC_UNLOCK_KEY_UP,.x=sc_unlock_key_code(i)});
     unlock_emit(c,(struct sc_unlock_packet){.op=old.mode==SC_UNLOCK_RECORD ? SC_UNLOCK_RECORDED : SC_UNLOCK_ENDED,
         .token=old.token,.reason=reason,.sequence=old.sequence});
     sc_unlock_wipe(&old,sizeof(old));
 }
+static bool unlock_record_step(struct sc_controller *c, uint8_t action, uint32_t x, uint32_t y, struct sc_size size) {
+    uint64_t now=sc_tick_now();
+    if (sc_unlock_expired(&c->unlock,now)) {unlock_finish(c,SC_UNLOCK_TIMEOUT);return false;}
+    if (!c->unlock.sequence) c->unlock.first_input=now;
+    struct sc_unlock_packet packet={.op=SC_UNLOCK_EVENT,.token=c->unlock.token,
+        .sequence=c->unlock.sequence+1,.action=action,.width=size.width,.height=size.height,
+        .x=x,.y=y,.elapsed_us=now-c->unlock.first_input};
+    bool recorded=false;
+    if (!sc_unlock_step(&c->unlock,&packet)) unlock_finish(c,SC_UNLOCK_INVALID);
+    else if (!unlock_emit(c,packet)) unlock_finish(c,SC_UNLOCK_IO);
+    else recorded=true;
+    sc_unlock_wipe(&packet,sizeof(packet));
+    return recorded;
+}
+static bool unlock_command_held(void) { return SDL_GetModState() & SDL_KMOD_GUI; }
+static void unlock_record_key(struct sc_controller *c, uint32_t code, uint8_t modifiers, uint32_t repeat, bool down) {
+    const struct sc_size none={0,0};
+    if (code==SC_UNLOCK_CAPS_LOCK || code==SC_UNLOCK_NUM_LOCK || code==SC_UNLOCK_SCROLL_LOCK) return;
+    if (down && atomic_load(&c->unlock_shortcut)) return;
+    int index=sc_unlock_key_index(code);
+    if (index<0) {
+        if (down && !unlock_command_held()) unlock_finish(c,SC_UNLOCK_UNSUPPORTED);
+        return;
+    }
+    modifiers&=0x77;
+    bool held=sc_unlock_key_held(c->unlock.keys,index);
+    if (held && !(down && repeat) && !unlock_record_step(c,SC_UNLOCK_KEY_UP,code,modifiers,none)) return;
+    if (down && (held || !repeat))
+        unlock_record_step(c,SC_UNLOCK_KEY_DOWN,code,modifiers | (MIN(repeat,10000) << 8),none);
+}
+static void unlock_record_text(struct sc_controller *c, const char *text) {
+    while (*text && c->unlock.mode==SC_UNLOCK_RECORD) {
+        uint32_t value=sc_unlock_next_scalar(&text), code=0;
+        uint8_t modifiers=0;
+        if (!value) unlock_finish(c,SC_UNLOCK_INVALID);
+        else if (sc_unlock_ascii(value,&code,&modifiers) && !sc_unlock_key_held(c->unlock.keys,code)) {
+            unlock_record_key(c,code,modifiers,0,true);
+            if (c->unlock.mode==SC_UNLOCK_RECORD) unlock_record_key(c,code,modifiers,0,false);
+        } else unlock_record_step(c,SC_UNLOCK_TEXT,value,0,(struct sc_size){0,0});
+        sc_unlock_wipe(&value,sizeof(value)); sc_unlock_wipe(&code,sizeof(code));
+    }
+}
 static void unlock_record_event(struct sc_controller *c, const struct sc_control_msg *msg) {
     if (c->unlock.mode != SC_UNLOCK_RECORD) return;
-    if (msg->type != SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT) {
-        unlock_finish(c,SC_UNLOCK_UNSUPPORTED); return;
+    const struct sc_size none={0,0};
+    bool shortcut=atomic_load(&c->unlock_shortcut);
+    if (msg->type==SC_CONTROL_MSG_TYPE_UHID_INPUT && msg->uhid_input.id==SC_HID_ID_KEYBOARD) {
+        uint32_t code=msg->uhid_input.key_usage;
+        if (code) unlock_record_key(c,code,sc_unlock_caps(code,msg->uhid_input.data[0],msg->uhid_input.key_caps),
+            0,msg->uhid_input.key_down);
+        return;
+    }
+    if (msg->type==SC_CONTROL_MSG_TYPE_INJECT_KEYCODE) {
+        uint32_t code=sc_unlock_code(msg->inject_keycode.keycode), meta=msg->inject_keycode.metastate;
+        bool down=msg->inject_keycode.action==AKEY_EVENT_ACTION_DOWN;
+        if (!sc_unlock_is_tap(code)) unlock_record_key(c,code,
+            sc_unlock_caps(code,sc_unlock_modifiers(meta),meta & AMETA_CAPS_LOCK_ON),msg->inject_keycode.repeat,down);
+        else if (down && !shortcut && !unlock_command_held()) unlock_record_step(c,SC_UNLOCK_KEY_TAP,code,0,none);
+        return;
+    }
+    if (msg->type!=SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT) {
+        if (shortcut || !unlock_user_press(msg)) return;
+        if (msg->type==SC_CONTROL_MSG_TYPE_INJECT_TEXT) unlock_record_text(c,msg->inject_text.text);
+        else if (msg->type==SC_CONTROL_MSG_TYPE_BACK_OR_SCREEN_ON) unlock_record_step(c,SC_UNLOCK_KEY_TAP,SC_UNLOCK_BACK,0,none);
+        else if (msg->type==SC_CONTROL_MSG_TYPE_INJECT_SCROLL_EVENT || !unlock_command_held()) unlock_finish(c,SC_UNLOCK_UNSUPPORTED);
+        return;
     }
     const __typeof__(msg->inject_touch_event) *touch=&msg->inject_touch_event;
-    if (touch->action==AMOTION_EVENT_ACTION_HOVER_MOVE) return;
+    if (unlock_hover(msg)) return;
     if ((touch->pointer_id!=SC_POINTER_ID_MOUSE && touch->pointer_id!=SC_POINTER_ID_GENERIC_FINGER)
         || ((touch->buttons | touch->action_button) & ~AMOTION_EVENT_BUTTON_PRIMARY)) {
         unlock_finish(c,SC_UNLOCK_UNSUPPORTED); return;
     }
-    uint64_t now=sc_tick_now();
-    if (sc_unlock_expired(&c->unlock,now)) {unlock_finish(c,SC_UNLOCK_TIMEOUT);return;}
-    if (!c->unlock.sequence) c->unlock.first_input=now;
-    struct sc_unlock_packet packet={.op=SC_UNLOCK_EVENT,.token=c->unlock.token,
-        .sequence=c->unlock.sequence+1,.action=touch->action,
-        .width=touch->position.screen_size.width,.height=touch->position.screen_size.height,
-        .x=touch->position.point.x,.y=touch->position.point.y,.elapsed_us=now-c->unlock.first_input};
-    if (!sc_unlock_step(&c->unlock,&packet)) unlock_finish(c,SC_UNLOCK_INVALID);
-    else if (!unlock_emit(c,packet)) unlock_finish(c,SC_UNLOCK_IO);
-    sc_unlock_wipe(&packet,sizeof(packet));
+    if (!sc_unlock_same_size(&c->unlock,touch->position.screen_size.width,touch->position.screen_size.height)) {
+        unlock_finish(c,SC_UNLOCK_GEOMETRY); return;
+    }
+    for (unsigned i=0;touch->action==AMOTION_EVENT_ACTION_CANCEL && i<SC_UNLOCK_KEY_LIMIT;++i)
+        if (sc_unlock_key_held(c->unlock.keys,i)) unlock_record_key(c,sc_unlock_key_code(i),0,0,false);
+    if (c->unlock.mode==SC_UNLOCK_RECORD) unlock_record_step(c,touch->action,
+        touch->position.point.x,touch->position.point.y,touch->position.screen_size);
+}
+static bool unlock_press_queued(struct sc_controller *c) {
+    for (size_t i=0;i<c->queue.size;++i)
+        if (unlock_user_press(&c->queue.data[(c->queue.origin+i)%c->queue.cap])) return true;
+    return false;
 }
 #endif
 
@@ -151,7 +266,8 @@ void sc_controller_unlock_unavailable(struct sc_controller *c) {
 void sc_controller_unlock_geometry(struct sc_controller *c, struct sc_size size) {
 #ifdef __APPLE__
     sc_mutex_lock(&c->mutex);
-    if (c->unlock.mode && !sc_unlock_same_size(&c->unlock,size.width,size.height)) unlock_finish(c,SC_UNLOCK_GEOMETRY);
+    if (c->unlock.mode && c->unlock.width && (c->unlock.mode==SC_UNLOCK_REPLAY || c->unlock.touch_sequence)
+        && !sc_unlock_same_size(&c->unlock,size.width,size.height)) unlock_finish(c,SC_UNLOCK_GEOMETRY);
     sc_mutex_unlock(&c->mutex);
 #else
     (void)c;(void)size;
@@ -171,23 +287,24 @@ void sc_controller_unlock_command(struct sc_controller *c, const struct sc_unloc
         unlock_emit(c,(struct sc_unlock_packet){.op=SC_UNLOCK_READY,.token=p->token,.width=size.width,.height=size.height,.elapsed_us=c->user_input_epoch});
     } else if (p->op==SC_UNLOCK_RECORD || p->op==SC_UNLOCK_REPLAY) {
         sc_control_msg_protect_unlock();
-        if (p->width!=size.width || p->height!=size.height || size.width<2 || size.height<2) {
+        bool keys_only=p->op==SC_UNLOCK_REPLAY && !p->width && !p->height;
+        if (!keys_only && (p->width!=size.width || p->height!=size.height || size.width<2 || size.height<2)) {
             unlock_emit(c,(struct sc_unlock_packet){.op=SC_UNLOCK_ENDED,.token=p->token,.reason=SC_UNLOCK_GEOMETRY});
             goto end;
         }
         if (c->unlock.mode || c->user_touches || (p->op==SC_UNLOCK_REPLAY &&
-                (!sc_vecdeque_is_empty(&c->queue) || p->elapsed_us!=c->user_input_epoch))) {
+                (unlock_press_queued(c) || p->elapsed_us!=c->user_input_epoch))) {
             unlock_emit(c,(struct sc_unlock_packet){.op=SC_UNLOCK_ENDED,.token=p->token,.reason=SC_UNLOCK_USER});
             goto end;
         }
-        c->unlock=(struct sc_unlock_state){.token=p->token,.mode=p->op,.width=size.width,.height=size.height,.started=sc_tick_now()};
+        c->unlock=(struct sc_unlock_state){.token=p->token,.mode=p->op,.width=p->width,.height=p->height,.started=sc_tick_now()};
         if (!unlock_emit(c,(struct sc_unlock_packet){.op=p->op==SC_UNLOCK_RECORD?SC_UNLOCK_RECORDING:SC_UNLOCK_REPLAYING,
-            .token=p->token,.width=size.width,.height=size.height})) unlock_finish(c,SC_UNLOCK_IO);
+            .token=p->token,.width=p->width,.height=p->height})) unlock_finish(c,SC_UNLOCK_IO);
     } else if (p->token==c->unlock.token) {
         if (p->op==SC_UNLOCK_END || (p->op==SC_UNLOCK_STOP_RECORD && c->unlock.mode==SC_UNLOCK_RECORD)) {
             unlock_finish(c,p->op==SC_UNLOCK_END ? p->reason : SC_UNLOCK_OK);
         } else if (p->op==SC_UNLOCK_STEP && c->unlock.mode==SC_UNLOCK_REPLAY) {
-            if (!sc_unlock_same_size(&c->unlock,size.width,size.height) || !sc_unlock_step(&c->unlock,p)) {
+            if ((c->unlock.width && !sc_unlock_same_size(&c->unlock,size.width,size.height)) || !sc_unlock_step(&c->unlock,p)) {
                 unlock_finish(c,SC_UNLOCK_INVALID); goto end;
             }
             struct sc_control_msg msg={.type=SC_CONTROL_MSG_TYPE_UNLOCK_STEP,.unlock=*p};
@@ -261,6 +378,8 @@ sc_controller_init(struct sc_controller *controller, sc_socket control_socket,
     controller->unlock_output_failed = false;
     controller->user_touches = 0;
     controller->user_input_epoch = 0;
+    controller->unlock_releases = 0;
+    atomic_init(&controller->unlock_shortcut, false);
 
     controller->resize_display.width = 0;
     controller->resize_display.height = 0;
@@ -310,7 +429,13 @@ sc_controller_push_msg(struct sc_controller *controller,
         return false;
     }
 #ifdef __APPLE__
-    if (controller->unlock.mode == SC_UNLOCK_REPLAY) unlock_finish(controller, SC_UNLOCK_USER);
+    if (controller->unlock.mode == SC_UNLOCK_REPLAY) {
+        if (unlock_user_press(msg)) unlock_finish(controller, SC_UNLOCK_USER);
+        else if (unlock_hover(msg)) {
+            sc_mutex_unlock(&controller->mutex);
+            return true;
+        }
+    }
 #endif
     bool was_empty = sc_vecdeque_is_empty(&controller->queue);
     enum sc_control_queue_result result;
@@ -383,6 +508,32 @@ process_msg(struct sc_controller *controller,
     return true;
 }
 
+static void
+send_unlock_releases(struct sc_controller *controller) {
+    bool sent = true;
+    while (sent) {
+        sc_mutex_lock(&controller->mutex);
+        if (sc_vecdeque_is_empty(&controller->queue)) {
+            sc_mutex_unlock(&controller->mutex);
+            return;
+        }
+        struct sc_control_msg *slot = sc_vecdeque_popref(&controller->queue);
+        struct sc_control_msg msg = *slot;
+        sc_unlock_wipe(slot, sizeof(*slot));
+        sc_mutex_unlock(&controller->mutex);
+
+        if (msg.type == SC_CONTROL_MSG_TYPE_UNLOCK_STEP
+                && msg.unlock.op == SC_UNLOCK_END) {
+            struct sc_unlock_packet release = msg.unlock;
+            bool eos;
+            sent = unlock_message(&release, &msg)
+                && process_msg(controller, &msg, &eos);
+            sc_unlock_wipe(&release, sizeof(release));
+        }
+        sc_control_msg_destroy(&msg);
+    }
+}
+
 static int
 run_controller(void *data) {
     struct sc_controller *controller = data;
@@ -398,7 +549,9 @@ run_controller(void *data) {
         }
         if (controller->stopped) {
             // stop immediately, do not process further msgs
+            bool release = controller->unlock_releases;
             sc_mutex_unlock(&controller->mutex);
+            if (release) send_unlock_releases(controller);
             LOGD("Controller stopped");
             break;
         }
@@ -419,16 +572,21 @@ run_controller(void *data) {
             msg = *slot; sc_unlock_wipe(slot, sizeof(*slot));
         }
         struct sc_unlock_packet replay = {0};
+        bool release = false;
         if (msg.type == SC_CONTROL_MSG_TYPE_UNLOCK_STEP) {
             replay = msg.unlock;
-            if (controller->unlock.mode != SC_UNLOCK_REPLAY || replay.token != controller->unlock.token) {
+            release = replay.op == SC_UNLOCK_END;
+            if (!release && (controller->unlock.mode != SC_UNLOCK_REPLAY || replay.token != controller->unlock.token)) {
                 sc_control_msg_destroy(&msg); sc_unlock_wipe(&replay,sizeof(replay));
                 sc_mutex_unlock(&controller->mutex); continue;
             }
-            msg = (struct sc_control_msg){.type=SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT,
-                .inject_touch_event={.action=replay.action,.pointer_id=SC_POINTER_ID_GENERIC_FINGER,
-                    .pressure=replay.action==0 || replay.action==2 ? 1.f : 0.f,
-                    .position={.screen_size={replay.width,replay.height},.point={(int32_t)replay.x,(int32_t)replay.y}}}};
+            if (!unlock_message(&replay, &msg)) {
+#ifdef __APPLE__
+                unlock_finish(controller,SC_UNLOCK_IO);
+#endif
+                sc_unlock_wipe(&replay,sizeof(replay));
+                sc_mutex_unlock(&controller->mutex); continue;
+            }
         }
         sc_mutex_unlock(&controller->mutex);
 
@@ -438,12 +596,26 @@ run_controller(void *data) {
 
         bool eos;
         bool ok = process_msg(controller, &msg, &eos);
+        if (ok && replay.action == SC_UNLOCK_KEY_TAP) {
+            msg.inject_keycode.action = AKEY_EVENT_ACTION_UP;
+            ok = process_msg(controller, &msg, &eos);
+        }
         sc_control_msg_destroy(&msg);
+        if (release) {
+            sc_mutex_lock(&controller->mutex);
+            --controller->unlock_releases;
+            sc_cond_signal(&controller->msg_cond);
+            sc_mutex_unlock(&controller->mutex);
+        }
 #ifdef __APPLE__
         if (replay.token) {
             sc_mutex_lock(&controller->mutex);
             if (controller->unlock.token == replay.token) {
-                if (ok) controller->unlock.sent = replay.sequence;
+                if (ok) {
+                    controller->unlock.sent = replay.sequence;
+                    if (replay.action == SC_UNLOCK_KEY_UP)
+                        sc_unlock_key_set(controller->unlock.pressed, sc_unlock_key_index(replay.x), false);
+                }
                 if (!ok || !unlock_emit(controller,(struct sc_unlock_packet){.op=SC_UNLOCK_SENT,.token=replay.token,.sequence=replay.sequence}))
                     unlock_finish(controller,SC_UNLOCK_IO);
             }
@@ -459,6 +631,14 @@ run_controller(void *data) {
             break;
         }
     }
+
+    sc_mutex_lock(&controller->mutex);
+#ifdef __APPLE__
+    unlock_finish(controller, SC_UNLOCK_IO);
+#endif
+    controller->unlock_releases = 0;
+    sc_cond_signal(&controller->msg_cond);
+    sc_mutex_unlock(&controller->mutex);
 
     controller->cbs->on_ended(controller, error, controller->cbs_userdata);
 
@@ -595,6 +775,10 @@ sc_controller_stop(struct sc_controller *controller) {
 #endif
     controller->stopped = true;
     sc_cond_signal(&controller->msg_cond);
+    sc_tick deadline = sc_tick_now() + SC_TICK_FROM_MS(200);
+    while (controller->unlock_releases
+            && sc_cond_timedwait(&controller->msg_cond, &controller->mutex, deadline)) {
+    }
     sc_mutex_unlock(&controller->mutex);
 }
 

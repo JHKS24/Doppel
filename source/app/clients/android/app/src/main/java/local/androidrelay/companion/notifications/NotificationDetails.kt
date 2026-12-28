@@ -14,25 +14,42 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
 object NotificationDetails {
-    @Suppress("DEPRECATION") internal fun messages(notification: Notification): List<Notification.MessagingStyle.Message> =
+    @Suppress("DEPRECATION") internal fun messages(notification: Notification): List<NotificationMessageRevision.Message> =
         if (Build.VERSION.SDK_INT >= 30) {
+            val me = runCatching { notification.extras.getParcelable<android.app.Person>(Notification.EXTRA_MESSAGING_PERSON) }.getOrNull()
             runCatching { Notification.MessagingStyle.Message.getMessagesFromBundleArray(notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES)) }
-                .getOrNull().orEmpty().takeLast(20)
+                .getOrNull().orEmpty().takeLast(20).map {
+                    val sender = it.senderPerson
+                    NotificationMessageRevision.Message(it.text.toString(), it.timestamp, sender?.name?.toString(), sender?.key, sender?.uri,
+                        own = NotificationMessageRevision.own(sender?.name, sender?.key, sender?.uri, me?.key, me?.uri))
+                }
         } else emptyList()
 
-    private fun expandedBody(notification: Notification): String {
+    private fun expandedBody(notification: Notification, me: String? = null): String {
         val extras = notification.extras
-        val messages = messages(notification)
-        return NotificationMetadata.text(when {
-            messages.isNotEmpty() -> newest(messages.map { message ->
-                val sender = message.senderPerson?.name?.toString().orEmpty()
-                (if (sender.isEmpty()) "" else "$sender: ") + message.text.toString()
-            }, 20_000)
-            !extras.getCharSequence(Notification.EXTRA_BIG_TEXT).isNullOrBlank() -> extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
-            !extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).isNullOrEmpty() -> extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)!!.joinToString("\n")
-            else -> extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-        }, 20_000)
+        return expandedBody(extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty(), messages(notification),
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT), extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES), me)
     }
+
+    internal fun hasOther(messages: List<NotificationMessageRevision.Message>): Boolean = messages.any { !it.own }
+
+    internal fun ownReply(messages: List<NotificationMessageRevision.Message>, history: Array<out CharSequence?>?): String? =
+        (messages.lastOrNull()?.takeIf { it.own && hasOther(messages) }?.text ?: history?.firstOrNull { !it.isNullOrBlank() })
+            ?.let { NotificationMetadata.text(it, 4_096) }?.takeIf { it.isNotBlank() }
+
+    internal fun ownReply(notification: Notification): String? =
+        ownReply(messages(notification), notification.extras.getCharSequenceArray(Notification.EXTRA_REMOTE_INPUT_HISTORY))
+
+    internal fun expandedBody(body: String, messages: List<NotificationMessageRevision.Message>,
+        bigText: CharSequence?, lines: Array<out CharSequence?>?, me: String? = null): String = NotificationMetadata.text(when {
+        messages.isNotEmpty() -> newest(messages.map { message ->
+            val sender = me?.takeIf { it.isNotEmpty() && message.own && hasOther(messages) } ?: message.senderName.orEmpty()
+            (if (sender.isEmpty()) "" else "$sender: ") + message.text
+        }, 20_000)
+        !bigText.isNullOrBlank() -> bigText
+        !lines.isNullOrEmpty() -> lines.joinToString("\n")
+        else -> body
+    }, 20_000)
 
     internal fun newest(messages: List<String>, bytes: Int): String {
         var left = bytes + 1
@@ -55,7 +72,8 @@ object NotificationDetails {
         )
     }
 
-    @Suppress("DEPRECATION") fun read(context: Context, value: StatusBarNotification, fieldsV2: Boolean = false, allowSensitiveContent: Boolean = false): JSONObject {
+    @Suppress("DEPRECATION") fun read(context: Context, value: StatusBarNotification, fieldsV2: Boolean = false, allowSensitiveContent: Boolean = false,
+        me: String = ""): JSONObject {
         check(NotificationMetadata.eligible(value)) { "permission" }
         val visibility = when (value.notification.visibility) {
             Notification.VISIBILITY_PUBLIC -> local.androidrelay.companion.protocolv2.V2Visibility.PUBLIC
@@ -67,12 +85,12 @@ object NotificationDetails {
         val hide = NotificationPrivacySettings.hidden
         val forced = NotificationPrivacySettings.forcedHidden
         val publicBody = if (visibility == local.androidrelay.companion.protocolv2.V2Visibility.PRIVATE)
-            value.notification.publicVersion?.let { expandedBody(it) }.orEmpty() else ""
+            value.notification.publicVersion?.let { expandedBody(it, me) }.orEmpty() else ""
         if (!NotificationPrivacyPolicy.fullDetail(visibility, hide, allowSensitiveContent, forced)) {
             val public = value.notification.publicVersion
             return JSONObject().put("id", NotificationWireIdentity.encode(value.key)).put("body", when (visibility) {
-                local.androidrelay.companion.protocolv2.V2Visibility.PUBLIC -> expandedBody(value.notification)
-                local.androidrelay.companion.protocolv2.V2Visibility.PRIVATE -> public?.let { expandedBody(it) }.orEmpty()
+                local.androidrelay.companion.protocolv2.V2Visibility.PUBLIC -> expandedBody(value.notification, me)
+                local.androidrelay.companion.protocolv2.V2Visibility.PRIVATE -> public?.let { expandedBody(it, me) }.orEmpty()
                 else -> ""
             }).put("png", "").apply {
                     put("sourceVisibility", visibility?.wire ?: "unknown").put("publicBody", publicBody)
@@ -81,7 +99,7 @@ object NotificationDetails {
         }
         val notification = value.notification
         val extras = notification.extras
-        val body = expandedBody(notification)
+        val body = expandedBody(notification, me)
         val imageRead = runCatching {
             var bitmap = if (Build.VERSION.SDK_INT >= 33) extras.getParcelable(Notification.EXTRA_PICTURE, Bitmap::class.java)
                 else extras.getParcelable<Bitmap>(Notification.EXTRA_PICTURE)

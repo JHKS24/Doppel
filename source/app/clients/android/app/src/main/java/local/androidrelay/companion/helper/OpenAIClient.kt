@@ -211,7 +211,12 @@ internal class HelperRequestBuilder(private val rules: HelperRules, private val 
                 "subscription_sharing_unsupported_capability","subscription_sharing_route_not_supported" -> HelperError.REQUEST_INVALID to false
                 "subscription_sharing_invalid_user" -> HelperError.PLAN_SIGN_IN_REQUIRED to false
                 "subscription_sharing_usage_unavailable","subscription_sharing_user_unavailable" -> HelperError.SERVER_UNAVAILABLE to true
-                else -> when {status==401 -> HelperError.PLAN_SIGN_IN_REQUIRED to false;status==403 -> HelperError.FORBIDDEN to false;status in 500..599 -> HelperError.SERVER_UNAVAILABLE to true;else -> failure(status,error)}
+                else -> when {status==401 -> HelperError.PLAN_SIGN_IN_REQUIRED to false;status==403 -> HelperError.FORBIDDEN to false;status in 500..599 -> HelperError.SERVER_UNAVAILABLE to true
+                    else -> {
+                        val result=failure(status,error)
+                        val namesCredit=code in setOf("credit_balance_exhausted","insufficient_quota") || error.optJSONObject("error")?.optString("type")=="insufficient_quota"
+                        if(result.first==HelperError.CREDIT_EXHAUSTED && !namesCredit) HelperError.RATE_LIMITED to false else result
+                    }}
             }
         }
         fun failure(status: Int, error: JSONObject): Pair<HelperError, Boolean> {

@@ -34,6 +34,7 @@ import UniformTypeIdentifiers
     ) async throws -> ClipboardHistoryPage {
         guard rules.macToPhone else { throw MacControlErrorCode.sharingOff }
         if history.loadState == .loading { await history.waitForPendingOperations() }
+        if [.locked, .failed].contains(history.loadState) { try? await history.reload() }
         switch history.loadState {
         case .ready, .partial: break
         case .loading, .locked, .failed: throw MacControlErrorCode.executionFailed

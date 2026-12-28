@@ -2,6 +2,11 @@ import Foundation
 
 public actor DeviceRemovalCoordinator: V2DeviceCleanupRegistration {
     public enum Failure: String, Codable, Sendable { case missingOwners, quiesce, erase, storage, busy }
+    public struct Identity: Codable, Sendable, Equatable {
+        public let request: V2CleanupRequest
+        public let deviceID: String?
+        public let pairingID: String
+    }
     public struct Record: Codable, Sendable, Equatable {
         public let request: V2CleanupRequest
         public var profileID: String
@@ -10,6 +15,10 @@ public actor DeviceRemovalCoordinator: V2DeviceCleanupRegistration {
         public var receipts: [V2CleanupReceipt] = []
         public var failure: Failure?
         public var remoteRevocationConfirmed = false
+        public var replaced: [Identity]?
+        public var identities: [Identity] {
+            [Identity(request: request, deviceID: deviceID, pairingID: pairingID)] + (replaced ?? [])
+        }
         public var complete: Bool {
             failure == nil
                 && Set(receipts.filter { $0.result == .complete }.map(\.owner))
@@ -43,7 +52,10 @@ public actor DeviceRemovalCoordinator: V2DeviceCleanupRegistration {
         revoke = attempt
     }
 
-    public func prepare(profileID: String, deviceID: String?, pairingID: String) throws -> V2CleanupRequest {
+    public func prepare(
+        profileID: String, deviceID: String?, pairingID: String,
+        replaced: [PairedDevice.Identity] = []
+    ) throws -> V2CleanupRequest {
         try load()
         if let old = records.first(where: { $0.profileID == profileID && $0.pairingID == pairingID }) {
             return old.request
@@ -53,11 +65,17 @@ public actor DeviceRemovalCoordinator: V2DeviceCleanupRegistration {
             records.removeAll { $0.complete }
         }
         guard records.count < 4096, profileID.utf8.count <= 256, (deviceID?.utf8.count ?? 0) <= 256,
-            UUID(uuidString: pairingID) != nil
+            UUID(uuidString: pairingID) != nil,
+            replaced.allSatisfy({ $0.deviceID.utf8.count <= 256 && UUID(uuidString: $0.pairingID) != nil })
         else { throw V2Error.invalid }
-        let namespace = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        let request = try V2CleanupRequest(deviceNamespace: namespace, generation: UUID().uuidString.lowercased())
-        records.append(Record(request: request, profileID: profileID, deviceID: deviceID, pairingID: pairingID))
+        let request = try Self.newRequest()
+        let identities = try replaced.map {
+            Identity(request: try Self.newRequest(), deviceID: $0.deviceID, pairingID: $0.pairingID)
+        }
+        records.append(
+            Record(
+                request: request, profileID: profileID, deviceID: deviceID, pairingID: pairingID,
+                replaced: identities.isEmpty ? nil : identities))
         do { try persist() } catch {
             records.removeLast()
             throw error
@@ -67,6 +85,11 @@ public actor DeviceRemovalCoordinator: V2DeviceCleanupRegistration {
     public func snapshot() throws -> [Record] {
         try load()
         return records
+    }
+    private static func newRequest() throws -> V2CleanupRequest {
+        try V2CleanupRequest(
+            deviceNamespace: UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+            generation: UUID().uuidString.lowercased())
     }
 
     public func removeDevice(_ request: V2CleanupRequest) async -> [V2CleanupReceipt] {
@@ -88,32 +111,46 @@ public actor DeviceRemovalCoordinator: V2DeviceCleanupRegistration {
                 }) == true
         }
         let ordered = Self.requiredOwners.sorted { $0.rawValue < $1.rawValue }
+        let requests = records[index].identities.map(\.request)
         for owner in ordered {
-            let key = request.deviceNamespace + owner.rawValue
-            guard inFlight.insert(key).inserted else { return fail(.busy, at: index) }
             let participant = participants[owner]!
-            do {
-                try await withOperationDeadline(timeout: quiesceTimeout, onExit: { await self.finished(key) }) {
-                    try await participant.quiesce(request)
-                }
-            } catch { return fail(.quiesce, at: index) }
+            for part in requests {
+                let key = part.deviceNamespace + owner.rawValue
+                guard inFlight.insert(key).inserted else { return fail(.busy, at: index) }
+                do {
+                    try await withOperationDeadline(timeout: quiesceTimeout, onExit: { await self.finished(key) }) {
+                        try await participant.quiesce(part)
+                    }
+                } catch { return fail(.quiesce, at: index) }
+            }
         }
         let eraseOrder = ordered.filter { $0 != .credentials } + [.credentials]
         for owner in eraseOrder
         where !records[index].receipts.contains(where: { $0.owner == owner && $0.result == .complete }) {
-            let key = request.deviceNamespace + owner.rawValue
-            guard inFlight.insert(key).inserted else { return fail(.busy, at: index) }
             let participant = participants[owner]!
+            var result = V2CleanupResult.complete
+            var removed: Int64 = 0
+            for part in requests.reversed() {
+                let key = part.deviceNamespace + owner.rawValue
+                guard inFlight.insert(key).inserted else { return fail(.busy, at: index) }
+                do {
+                    let receipt = try await withOperationDeadline(
+                        timeout: eraseTimeout, onExit: { await self.finished(key) }
+                    ) {
+                        try await participant.removeDerivedData(part)
+                    }
+                    try receipt.validate()
+                    guard receipt.owner == owner, receipt.generation == part.generation else { throw V2Error.invalid }
+                    if receipt.result != .complete { result = receipt.result }
+                    removed += receipt.removedCount
+                } catch { return fail(.erase, at: index) }
+            }
             do {
-                let receipt = try await withOperationDeadline(
-                    timeout: eraseTimeout, onExit: { await self.finished(key) }
-                ) {
-                    try await participant.removeDerivedData(request)
-                }
-                try receipt.validate()
-                guard receipt.owner == owner, receipt.generation == request.generation else { throw V2Error.invalid }
                 records[index].receipts.removeAll { $0.owner == owner }
-                records[index].receipts.append(receipt)
+                records[index].receipts.append(
+                    try V2CleanupReceipt(
+                        generation: request.generation, owner: owner,
+                        result: result, removedCount: min(removed, 1_000_000)))
                 try persist()
             } catch { return fail(.erase, at: index) }
         }
@@ -125,6 +162,7 @@ public actor DeviceRemovalCoordinator: V2DeviceCleanupRegistration {
             records[index].profileID = ""
             records[index].deviceID = nil
             records[index].pairingID = ""
+            records[index].replaced = nil
         }
         do { try persist() } catch {
             records[index] = completed

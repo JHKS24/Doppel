@@ -23,7 +23,7 @@ internal class PhoneMediaLeaseStore(private val onActivity: () -> Unit = {}, pri
     fun open(owner: String, source: PhoneMediaSource, id: String = UUID.randomUUID().toString(), authorized: () -> Boolean): Lease {
         sweep()
         try {
-            require(UUID.fromString(id).toString() == id.lowercase() && owner.isNotEmpty() && source.size in 1..MAXIMUM_SIZE && source.mime.matches(Regex("(audio|video)/[a-zA-Z0-9.+-]{1,64}")) &&
+            require(UUID.fromString(id).toString() == id.lowercase() && owner.isNotEmpty() && source.size > 0 && source.mime.matches(Regex("(audio|video)/[a-zA-Z0-9.+-]{1,64}")) &&
                 source.revision.matches(Regex("[0-9a-f]{64}"))) { "unsupported" }
             check(authorized() && source.current()) { "permission" }
             val lease = Lease(id, source.size, source.mime, source.revision)
@@ -92,5 +92,5 @@ internal class PhoneMediaLeaseStore(private val onActivity: () -> Unit = {}, pri
         onActivity()
     }
     private fun dispose(entry: Entry) { runCatching { entry.source.close() }; runCatching { entry.unregister?.invoke() } }
-    companion object { const val MAXIMUM_READ = 32_768; const val MAXIMUM_SIZE = 8_589_934_592L }
+    companion object { const val MAXIMUM_READ = 32_768 }
 }

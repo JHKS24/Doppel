@@ -8,7 +8,7 @@ internal enum class CallCapability(val key: String) {
 }
 
 internal object CallCapabilityPresentation {
-    val optional = setOf(CallCapability.CONTACTS)
+    val optional = setOf(CallCapability.CONTACTS, CallCapability.HEADSET)
 
     fun ready(snapshot: JSONObject): Map<CallCapability, Boolean> =
         CallCapability.values().associateWith { snapshot.optBoolean(it.key, false) }

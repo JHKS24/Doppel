@@ -45,15 +45,14 @@ internal object V4Songs {
 }
 
 internal class V4Jump {
-    var total = 0
-        private set
+    private var total = 0.0
 
-    fun press(seconds: Int): Int {
+    fun press(seconds: Double): Int {
         total += seconds
-        return total
+        return total.roundToInt()
     }
 
-    fun rest() { total = 0 }
+    fun rest() { total = 0.0 }
 
     companion object {
         const val STEP = 10
@@ -138,18 +137,13 @@ internal data class V4CoverSize(val wide: Float, val tall: Float) {
 
     companion object {
         const val FULL = 318f
-        private const val SMALL = 200f
         private const val FILM = 342f
-        private const val SHARP = 300
         private const val LONG = 1.3f
         private const val SCREEN = 16f / 9f
 
-        fun of(width: Int, height: Int, room: Float, coming: Boolean = false): V4CoverSize {
-            if (width <= 0 || height <= 0) return V4CoverSize(room, room)
-            val small = min(room, SMALL)
-            val sharp = coming || max(width, height) >= SHARP
-            if (width < height * LONG) return if (sharp) V4CoverSize(room, room) else V4CoverSize(small, small)
-            val wide = if (sharp) room * FILM / FULL else small
+        fun of(width: Int, height: Int, room: Float): V4CoverSize {
+            if (height <= 0 || width < height * LONG) return V4CoverSize(room, room)
+            val wide = room * FILM / FULL
             return V4CoverSize(wide, wide / SCREEN)
         }
     }

@@ -24,6 +24,7 @@ import java.util.concurrent.Executors
 internal object AccessibilityUpdateRecovery {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "accessibility-update-recovery") }
     private var pending: CompletableFuture<Unit>? = null
+    private var reported = emptySet<String>()
     private var application: Context? = null
     private var history: AccessibilityGrantHistory? = null
     private val historyLock = Any()
@@ -130,13 +131,17 @@ internal object AccessibilityUpdateRecovery {
         return ExitEvidence(exit.timestamp, AccessibilityExitRecovery.confirmed(exit.reason, forcedStart, Build.VERSION.SDK_INT))
     }
 
+    @Synchronized private fun takeReported(): Set<String> = reported.also { reported = emptySet() }
+
     @Synchronized fun ensure(context: Context, failed: Set<String> = emptySet()): CompletableFuture<Unit> {
         val app = context.applicationContext
         if (Application.getProcessName() != app.packageName) return CompletableFuture.completedFuture(Unit)
-        pending?.takeIf { !it.isDone }?.let { return it }
+        pending?.takeIf { !it.isDone }?.let { reported = reported + failed; return it }
+        reported = failed
         val result = CompletableFuture<Unit>().also { pending = it }
         worker.execute {
             var changed = false
+            var repaired = emptySet<String>()
             try {
                 val preferences = prefs(app)
                 fun read() = read(app)
@@ -177,9 +182,9 @@ internal object AccessibilityUpdateRecovery {
                     }
                     throw GuardProviderRefusal("accessibility_required")
                 }
-                fun repairBinding(expected: Set<String> = emptySet()) {
+                fun repairBinding(expected: Set<String> = emptySet(), failures: Set<String> = takeReported()) {
                     val plan = AccessibilityRebindPlan.waitForSystemBind({ observe(app); read() }, { bound(app) },
-                        Settings.Secure.getInt(app.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1, failed)
+                        Settings.Secure.getInt(app.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1, failures)
                     if (plan != null) {
                         synchronized(historyLock) {
                             observe(app)
@@ -188,6 +193,7 @@ internal object AccessibilityUpdateRecovery {
                         }
                         plan.run(::read, ::write) { Thread.sleep(350) }
                         awaitBound(plan.targets)
+                        repaired = repaired + plan.targets.map(AccessibilityRebindPlan::canonical)
                         clearReceipt(app)
                     } else if (expected.isNotEmpty()) awaitBound(expected)
                     else observe(app, bound(app))
@@ -230,6 +236,8 @@ internal object AccessibilityUpdateRecovery {
                         recoverReceipt()
                     } else repairBinding()
                 }
+                val late = takeReported() - repaired
+                if (late.isNotEmpty()) repairBinding(failures = late)
                 result.complete(Unit)
             } catch (error: Exception) {
                 val reason = when {

@@ -20,7 +20,10 @@ enum MirrorScreenOffState: Equatable {
     }
 }
 
-enum MirrorDisplayState: String, Sendable { case on = "ON", off = "OFF", doze = "DOZE", dozeSuspend = "DOZE_SUSPEND" }
+enum MirrorDisplayState: String, Sendable {
+    case on = "ON", off = "OFF", doze = "DOZE", dozeSuspend = "DOZE_SUSPEND"
+    var asleep: Bool { self != .on }
+}
 
 enum MirrorScreenPower {
     static func read(adbURL: URL, serial: String) async throws -> MirrorDisplayState? {

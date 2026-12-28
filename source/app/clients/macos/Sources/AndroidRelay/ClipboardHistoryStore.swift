@@ -323,10 +323,19 @@ private struct ClipboardHistorySnapshot: Sendable {
         return try await enqueue { try $0.deleteAllKeepingPinned() }.value
     }
 
-    func clearCurrent() {
+    var itemsIncludingCurrentText: [ClipboardHistoryItem] {
+        guard let item = current?.item, item.kind == .text, !items.contains(where: { $0.id == item.id }) else {
+            return items
+        }
+        return [item] + items
+    }
+
+    func clearCurrent() { setCurrent(nil) }
+
+    func setCurrent(_ copy: ClipboardCurrentItem?) {
         currentGeneration &+= 1
-        current = nil
-        _ = enqueue(reportsOperation: false) { $0.clearCurrent() }
+        current = copy
+        _ = enqueue(reportsOperation: false) { $0.setCurrent(copy) }
     }
     func markSentToPhone(id: String) {
         let isCurrent = current?.item.id == id
@@ -374,7 +383,9 @@ private struct ClipboardHistorySnapshot: Sendable {
         _ item: ClipboardHistoryItem, to writer: any ClipboardHistoryWriting, fromPhone: Bool = false
     ) async -> Bool {
         guard acceptingWork,
-            let stored = items.first(where: { $0.id == item.id && $0.fingerprint == item.fingerprint }),
+            let stored = itemsIncludingCurrentText.first(where: {
+                $0.id == item.id && $0.fingerprint == item.fingerprint
+            }),
             stored.kind == .text, let text = stored.text, await writer.writeText(text)
         else { return false }
         if fromPhone, let count = writer.changeCount { automation.baseline(changeCount: count) }
@@ -699,7 +710,7 @@ private final class ClipboardHistoryDisk: @unchecked Sendable {
         return deleted
     }
 
-    func clearCurrent() { if current != nil { current = nil } }
+    func setCurrent(_ copy: ClipboardCurrentItem?) { current = copy }
 
     func removeAllOwned() throws -> Int {
         guard fileManager.fileExists(atPath: directory.path) else {
@@ -823,7 +834,8 @@ private final class ClipboardHistoryDisk: @unchecked Sendable {
         guard items.filter(\.isPinned).count < ClipboardHistoryStore.maximumItems else {
             throw ClipboardHistoryStoreError.historyFull
         }
-        let retainedBytes = items.reduce(Int64(0)) { $0 + Int64($1.byteCount) }
+        let evicted = trimCandidates(adding: 1).reduce(Int64(0)) { $0 + Int64($1.byteCount) }
+        let retainedBytes = items.reduce(Int64(0)) { $0 + Int64($1.byteCount) } - evicted
         guard retainedBytes <= payloadLimitBytes, Int64(byteCount) <= payloadLimitBytes - retainedBytes else {
             throw ClipboardHistoryStoreError.historyFull
         }
@@ -1037,11 +1049,14 @@ private final class ClipboardHistoryDisk: @unchecked Sendable {
         }
     }
 
-    private func trimIfNeeded() throws {
+    private func trimCandidates(adding count: Int) -> ArraySlice<ClipboardHistoryItem> {
         let unpinned = items.filter { !$0.isPinned && !deletingIDs.contains($0.id) }
-        let count = max(unpinned.count - retentionLimit, items.count - ClipboardHistoryStore.maximumItems)
-        guard count > 0 else { return }
-        for item in unpinned.suffix(count) {
+        let excess = max(unpinned.count - retentionLimit, items.count - ClipboardHistoryStore.maximumItems) + count
+        return unpinned.suffix(max(0, excess))
+    }
+
+    private func trimIfNeeded() throws {
+        for item in trimCandidates(adding: 0) {
             guard let bundle = ownedBundleURL(id: item.id), try isRegularOwnedDirectory(bundle) else {
                 throw ClipboardHistoryStoreError.invalidItem
             }

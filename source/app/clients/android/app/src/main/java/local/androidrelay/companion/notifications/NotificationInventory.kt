@@ -9,7 +9,7 @@ internal class NotificationInventory {
     data class Entry(val preview: NotificationPreview, val dismissal: NotificationDismissals.Item,
                      val actions: String, val progress: Boolean = false, val progressTargets: List<NotificationActions.Target>? = null) {
         var iconOrigin: IconOrigin? = null
-        val estimatedBytes = actions.toByteArray().size + (preview.title.length + preview.body.length) * 3L + 1024
+        val estimatedBytes = actions.toByteArray().size + (preview.title.length + preview.body.length + preview.ownReply.orEmpty().length) * 3L + 1024
     }
     private var totalBytes = 0L
     var whole = false
@@ -32,6 +32,11 @@ internal class NotificationInventory {
     }
 
     @Synchronized fun contains(key: String): Boolean = key in entries
+    @Synchronized fun mediaPackage(key: String) = entries[key]?.preview?.takeIf { it.hasMediaSession }?.appPackage
+    @Synchronized fun mediaKeys(packageName: String): Array<String> = entries.values.mapNotNull { entry ->
+        entry.preview.takeIf { it.hasMediaSession && it.appPackage == packageName }?.key
+    }.toTypedArray()
+
     @Synchronized fun requiresImmediatePublish(value: Entry): Boolean {
         val previous = entries[value.preview.key] ?: return true
         val changed = if (value.progressTargets == null) previous.actions != value.actions else previous.progressTargets != value.progressTargets

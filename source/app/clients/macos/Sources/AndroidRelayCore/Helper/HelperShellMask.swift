@@ -169,8 +169,18 @@ public struct HelperShellMask: Sendable {
         return result
     }
 
-    private func secrets(_ tokens: [HelperShellMaskToken], patterns: [(String, Bool)]) -> [HelperShellMaskToken] {
-        let compiled = patterns.map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
+    private static let secretPatterns: [(NSRegularExpression, Bool)] = [
+        (#"authorization[ \t]*:[ \t]*bearer[ \t]+[^\x09-\x0D \"'<>]+"#, true),
+        (
+            #"(?<![a-z0-9_])(?:authorizationtoken|encryptionkey|pairingkey|pairingtoken)(?![a-z0-9_])[ \t]*[\"']?[ \t]*[:=][ \t]*[\"']?[^\x09-\x0D \"',}\]]+"#,
+            true
+        ),
+        (#"sk-[a-z0-9_-]{8,}"#, true),
+        (HelperRedactor.opaqueSecret, false),
+        (#"(?s)-----BEGIN ([A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE))-----.*?-----END \1-----"#, false),
+    ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
+
+    private func secrets(_ tokens: [HelperShellMaskToken]) -> [HelperShellMaskToken] {
         return Self.coalesce(
             tokens.flatMap { token -> [HelperShellMaskToken] in
                 if token.atomic { return [token] }
@@ -178,7 +188,7 @@ public struct HelperShellMask: Sendable {
                 let folded = Self.asciiFold(token.text)
                 var ranges = [NSRange]()
                 let wholeRange = NSRange(location: 0, length: original.length)
-                for (regex, fold) in compiled {
+                for (regex, fold) in Self.secretPatterns {
                     let searched = fold ? folded : token.text
                     for match in regex.matches(in: searched, range: wholeRange) { ranges.append(match.range) }
                 }
@@ -285,17 +295,7 @@ public struct HelperShellMask: Sendable {
         tokens = replace(
             tokens, pattern: Self.labels.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
         ) { text, _ in [.init(text, atomic: true)] }
-        let secrets: [(String, Bool)] = [
-            (#"authorization[ \t]*:[ \t]*bearer[ \t]+[^\x09-\x0D \"'<>]+"#, true),
-            (
-                #"(?<![a-z0-9_])(?:authorizationtoken|encryptionkey|pairingkey|pairingtoken)(?![a-z0-9_])[ \t]*[\"']?[ \t]*[:=][ \t]*[\"']?[^\x09-\x0D \"',}\]]+"#,
-                true
-            ),
-            (#"sk-[a-z0-9_-]{8,}"#, true),
-            (#"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{33,}={0,2}(?![A-Za-z0-9+/_=-])"#, false),
-            (#"(?s)-----BEGIN ([A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE))-----.*?-----END \1-----"#, false),
-        ]
-        tokens = self.secrets(tokens, patterns: secrets)
+        tokens = secrets(tokens)
         for literal in known {
             tokens = replace(
                 tokens, pattern: NSRegularExpression.escapedPattern(for: Self.asciiFold(literal.value)), fold: true

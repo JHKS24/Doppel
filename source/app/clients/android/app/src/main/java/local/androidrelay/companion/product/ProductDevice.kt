@@ -23,7 +23,6 @@ import local.androidrelay.companion.relay.RelayDeviceIdentity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.net.Inet4Address
 import local.androidrelay.companion.relay.RelayConfigurationStore
 
 object ProductDevice {
@@ -52,7 +51,7 @@ object ProductDevice {
         }
         val appInfo = ProductStatusTiming.measure(ProductStatusTiming.Phase.PACKAGE) { context.packageManager.getPackageInfo(context.packageName, 0) }
         val cm = context.getSystemService(ConnectivityManager::class.java)
-        val caps = ProductStatusTiming.measure(ProductStatusTiming.Phase.NETWORK) { cm.getNetworkCapabilities(cm.activeNetwork) }
+        val caps = ProductStatusTiming.measure(ProductStatusTiming.Phase.NETWORK) { PhoneNetwork.active(context, cm) }
         val relayConfigured = ProductStatusTiming.measure(ProductStatusTiming.Phase.CONFIGURATION) { synchronized(RelayConfigurationStore) {
             val configuration = RelayConfigurationStore.load(context)
             if (RelayConfigurationStore.readFailure == null) configuration != null && !configuration.localOnly else null
@@ -88,13 +87,17 @@ object ProductDevice {
             .put("applicationRevision", ProductSignals.applicationRevision())
             .put("mediaRevision", ProductSignals.mediaRevision())
             .put("outgoingRevision", ProductSignals.outgoingRevision())
+            .put("photoLibraryRevision", if (settings.allows("photos")) ProductSignals.photoLibraryRevision() else JSONObject.NULL)
+            .put("fileLibraryRevision", if (settings.allows("files")) ProductSignals.fileLibraryRevision() else JSONObject.NULL)
             .put("clipboardRevision", if (settings.allows("clipboard")) local.androidrelay.companion.bridge.ClipboardBridgeStore.revision(context) else JSONObject.NULL)
             .put("clipboardImageRevision", if (settings.allows("clipboard")) ProductSignals.clipboardImageRevision() else JSONObject.NULL)
             .put("eventDrivenUpdates", local.androidrelay.companion.relay.RelayObserverHealth.registrations.let {
                 it.isNotEmpty() && it.values.all { registration -> registration.status == local.androidrelay.companion.relay.RelayObserverStatus.REGISTERED }
             })
+            .put("messagesAnnounced", local.androidrelay.companion.relay.RelayObserverHealth.providerHealthy(
+                local.androidrelay.companion.protocolv2.V2Domain.MESSAGES))
             .put("callsAnnounced", local.androidrelay.companion.relay.RelayObserverHealth.announcesCalls())
-            .put("phoneFeatureEnableSupported", true).put("phoneFilePickerRequestsSupported", true).put("requestNoticesReady", MacRequestNotice.allowed(context)).put("phoneFoldersSupported", true).put("filePreparationSupported", true).put("groupMMSRepliesSupported", true).put("appPackage", context.packageName)
+            .put("phoneFeatureEnableSupported", true).put("phoneFilePickerRequestsSupported", true).put("phoneSettingsRequestsSupported", true).put("requestNoticesReady", MacRequestNotice.allowed(context)).put("phoneFoldersSupported", true).put("filePreparationSupported", true).put("groupMMSRepliesSupported", true).put("appPackage", context.packageName)
             .put("appUserId", installationUserId())
             .put("appVersionCode", appInfo.longVersionCode)
             .put("appVersionName", appInfo.versionName)
@@ -109,7 +112,7 @@ object ProductDevice {
             .put("isCharging",battery.isCharging).put("network",network ?: JSONObject.NULL).put("policy",settings.policy(recipient))
             .put("phoneHotspotAddresses", NativeLANRuntime.hotspotAddresses?.let { JSONArray(it) } ?: JSONObject.NULL)
             .put("localAppEndpoints", JSONArray(NativeLANRuntime.reportedEndpoints))
-            .put("localADBEndpoint", ProductStatusTiming.measure(ProductStatusTiming.Phase.LOCAL_ADB) { localADBEndpoint(context, cm, readiness) } ?: JSONObject.NULL)
+            .put("localADBEndpoint", ProductStatusTiming.measure(ProductStatusTiming.Phase.LOCAL_ADB) { localADBEndpoint(context, readiness) } ?: JSONObject.NULL)
             .put("debuggingFollowsConnection", true)
             .put("usbDebuggingEnabled", local.androidrelay.companion.adb.ConnectionDebugging.usbEnabled(context))
             .put("wirelessDebuggingEnabled", android.provider.Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1)
@@ -123,10 +126,13 @@ object ProductDevice {
             .put("screenPreparation", local.androidrelay.companion.adb.OnDeviceAdb.screenPreparation(context, readiness.ready))
             .put("notificationsReady",RelayNotificationListenerService.isConnected())
             .put("photosReady", ProductPermissions.hasPhotoAccess(context))
+            .put("photosLimited", ProductPermissions.hasPartialPhotoAccess(context))
             .put("featureAccess", local.androidrelay.companion.product.v4.V4FeatureAccess(context, settings).report(readiness.ready))
             .put("pauseNotificationsOnCellular", settings.pauseNotificationsOnCellular)
             .put("allowMacResume", settings.allowMacResume)
             .put("notificationUpdatesPaused", settings.notificationUpdatesPaused)
+            .put("chats", if (settings.allows("messages")) local.androidrelay.companion.messages.ChatVisibility.read(context)?.wire ?: JSONObject.NULL else JSONObject.NULL)
+            .put("messageReads", if (settings.allows("messages")) (if (local.androidrelay.companion.messages.MessageReadMark.allowed(context)) "allowed" else "off") else JSONObject.NULL)
             .put("messagesReady",ProductStatusTiming.measure(ProductStatusTiming.Phase.MESSAGE_PERMISSIONS) { granted(context,Manifest.permission.READ_SMS) }).put("sendReady",ProductStatusTiming.measure(ProductStatusTiming.Phase.MESSAGE_PERMISSIONS) { granted(context,Manifest.permission.SEND_SMS) })
             .put("bluetoothAudio", if (includeBluetooth && settings.allows("calls")) ProductStatusTiming.measure(ProductStatusTiming.Phase.BLUETOOTH) { ProductBluetoothAudio.status(context) }
                 else JSONObject().put("available", false).put("devices", JSONArray()))
@@ -144,17 +150,12 @@ object ProductDevice {
             .put("clipboardBackground", ProductStatusTiming.measure(ProductStatusTiming.Phase.CLIPBOARD) { local.androidrelay.companion.clipboard.BackgroundClipboard.diagnostics() })
     }
 
-    private fun localADBEndpoint(context: Context, cm: ConnectivityManager, readiness: ProductReadinessSnapshot): String? {
+    private fun localADBEndpoint(context: Context, readiness: ProductReadinessSnapshot): String? {
         val configuration = RelayConfigurationStore.load(context) ?: return null
         val address = NativeLANRuntime.clientIPv4 ?: run {
-            val network = cm.activeNetwork ?: return null
-            val capabilities = cm.getNetworkCapabilities(network) ?: return null
-            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
-                !(capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                  capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) return null
-            cm.getLinkProperties(network)?.linkAddresses?.firstOrNull {
-                it.address is Inet4Address && it.address.isSiteLocalAddress
-            }?.address?.hostAddress ?: return null
+            local.androidrelay.companion.bridge.lanIPv4(PhoneNetwork.clientLinks(context, includeEthernet = true).flatMap { link ->
+                link.linkAddresses.map { it.address }
+            }) ?: return null
         }
         val wireless = android.provider.Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
         val tlsPort = local.androidrelay.companion.relay.RelayAdbRoute.wirelessPort(context)

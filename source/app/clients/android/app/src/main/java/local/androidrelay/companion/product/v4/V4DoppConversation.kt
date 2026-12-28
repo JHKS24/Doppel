@@ -10,6 +10,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import local.androidrelay.companion.UiText
 import local.androidrelay.companion.maccontrol.DoppChatLine
 import local.androidrelay.companion.maccontrol.DoppChatPage
@@ -19,6 +20,7 @@ import local.androidrelay.companion.maccontrol.MacControlReply
 import local.androidrelay.companion.maccontrol.MacControlRemoteError
 import local.androidrelay.companion.maccontrol.readDoppChat
 import local.androidrelay.companion.product.ProductComponents
+import local.androidrelay.companion.product.ProductDraftLayout
 import local.androidrelay.companion.product.ProductPage
 import local.androidrelay.companion.product.place
 import local.androidrelay.companion.product.startAt
@@ -63,7 +65,7 @@ internal class V4DoppChat(
     }
 
     val canSend get() = cursor != null && !working && waiting == null && !delivery.sending
-    val note get() = refused ?: problem ?: if (working) UiText.text("답변을 기다리는 중") else null
+    val note get() = refused ?: problem ?: if (working && lines?.lastOrNull()?.speaker != "status") UiText.text("답변을 기다리는 중") else null
 
     fun send(question: String) {
         if (!canSend) return
@@ -78,6 +80,11 @@ internal class V4DoppChat(
 
     fun read() { if (!reading) request(null) }
 
+    fun undo(id: String) {
+        if (!canSend || lines?.lastOrNull()?.undo != id) return
+        if (reading) waiting = DoppChatQuery(cursor, undo = id) else request(null, id)
+    }
+
     fun typed() { if (refused != null) { refused = null; changed() } }
 
     fun close() {
@@ -87,7 +94,7 @@ internal class V4DoppChat(
 
     fun last(): DoppChatPage? = lines?.let { shown -> cursor?.let { DoppChatPage(it, provider, working, shown) } }
 
-    private fun request(question: String?) {
+    private fun request(question: String?, undo: String? = null) {
         if (closed) return
         val away = unavailable()
         if (away != null) {
@@ -97,12 +104,12 @@ internal class V4DoppChat(
             return
         }
         reading = true
-        if (question != null) delivery.sending = true
+        if (question != null || undo != null) delivery.sending = true
         changed()
         var unconfirmed = question
-        readDoppChat(DoppChatQuery(cursor, question), { received(unconfirmed, it) }) { request, receive ->
+        readDoppChat(DoppChatQuery(cursor, question, undo = undo), { received(unconfirmed, it) }) { request, receive ->
             ask(request) { response ->
-                if (request.question != null) {
+                if (request.question != null || request.undo != null) {
                     delivery.sending = false
                     val taken = request.question.takeIf { response?.dopp != null }
                     if (taken != null) {
@@ -139,7 +146,7 @@ internal class V4DoppChat(
             else if (next.cursor != cursor) refused = words(MacControlRemoteError.STALE, true)
         }
         changed()
-        if (next != null && !working && next.cursor == cursor) request(next.question)
+        if (next != null && !working && next.cursor == cursor) request(next.question, next.undo)
         else again(if (working) WORKING_MS else IDLE_MS)
     }
 
@@ -206,14 +213,33 @@ internal class V4MacChat(activity: Activity, ui: ProductComponents, start: Int, 
     init {
         HelperScreenModel.macWaiting = null
         page.body.addView(messages, LinearLayout.LayoutParams(-1, -2))
-        page.addView(footer(ui.column().apply {
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            addView(note, LinearLayout.LayoutParams(-1, -2))
-            addView(input, LinearLayout.LayoutParams(-1, -2))
-        }), LinearLayout.LayoutParams(-1, -2))
+        page.addView(footer(composer()), LinearLayout.LayoutParams(-1, -2))
         page.scroll.startAt(start) { placing = false }
         draw()
         chat.read()
+    }
+
+    private fun composer() = object : LinearLayout(activity) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val limit = V4ComposerHeight.limit(MeasureSpec.getSize(heightMeasureSpec))
+            super.onMeasure(widthMeasureSpec, if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) heightMeasureSpec
+                else MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+        }
+    }.apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        addView(object : ScrollView(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val line = maxOf(input.minimumHeight, ProductDraftLayout.oneLineHeight(field))
+                val space = V4ComposerHeight.noteSpace(MeasureSpec.getSize(heightMeasureSpec), line)
+                super.onMeasure(widthMeasureSpec, if (input.visibility == GONE || MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) heightMeasureSpec
+                    else MeasureSpec.makeMeasureSpec(space, MeasureSpec.AT_MOST))
+            }
+        }.apply {
+            isNestedScrollingEnabled = true
+            addView(note)
+        }, LinearLayout.LayoutParams(-1, -2))
+        addView(input, LinearLayout.LayoutParams(-1, -2))
     }
 
     override fun save() = Bundle()
@@ -264,7 +290,7 @@ internal class V4MacChat(activity: Activity, ui: ProductComponents, start: Int, 
             val shown = when (row.speaker) {
                 "user" -> ui.ownWords(row.text).selectable()
                 "summary" -> group(UiText.text("이전 대화 요약"), gap = 4) { add(small(row.text).selectable()) }
-                "status" -> small(row.text).selectable()
+                "status" -> small(if (row.needsDecision) UiText.text("Mac에서 계속할지 골라 주세요") else row.text).selectable()
                 else -> words(row.text).selectable()
             }
             messages.addView(shown, LinearLayout.LayoutParams(-2, -2).apply {
@@ -273,6 +299,10 @@ internal class V4MacChat(activity: Activity, ui: ProductComponents, start: Int, 
                 marginStart = dp(if (own) 32 else 8)
                 marginEnd = dp(if (own) 0 else 8)
             })
+            row.undo?.let { id ->
+                messages.addView(ui.link(UiText.text("되돌리기")) { chat.undo(id) },
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            }
         }
         if (follow && !placing) page.scroll.post { page.scroll.fullScroll(View.FOCUS_DOWN) }
     }

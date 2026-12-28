@@ -82,7 +82,10 @@ internal class ReverseScreenPointerEngine(private val sink: ReverseScreenPointer
                     sink.pointer("move", cursorX, cursorY)
                 }
             }
-            ReverseScreenTouchKind.POINTER_UP -> { if (gesture.scrolling) { endTouch(); ignored = true } }
+            ReverseScreenTouchKind.POINTER_UP -> if (gesture.scrolling) {
+                if (frame.points.size >= 2) scrollBy(frame.points)
+                endTouch(); ignored = true
+            }
             ReverseScreenTouchKind.UP -> {
                 if (touchButton >= 0) sink.pointer("up", cursorX, cursorY, touchButton)
                 endTouch()
@@ -103,30 +106,33 @@ internal class ReverseScreenPointerEngine(private val sink: ReverseScreenPointer
                 twoFinger = true
                 centroid(frame.points).let { scrollX = it.first; scrollY = it.second; startX = it.first; startY = it.second }
             }
-            ReverseScreenTouchKind.MOVE -> {
-                if (twoFinger) {
-                    if (frame.points.size < 2) return
-                    val c = centroid(frame.points)
-                    if (!scrolled && hypot(c.first - startX, c.second - startY) <= slop) return
-                    scrolled = true; scrollBy(frame.points)
-                } else {
-                    val p = frame.points.firstOrNull { it.id == gesture.pointerID } ?: return
-                    if (!moved && hypot(p.x - startX, p.y - startY) <= slop) return
-                    moved = true
-                    val unit = TRACKPAD_GAIN * 1_000_000.0 / maxOf(area.width, area.height, 1)
-                    setCursor(cursorX + ((p.x - lastX) * unit).toLong(), cursorY + ((p.y - lastY) * unit).toLong())
-                    lastX = p.x; lastY = p.y
-                    sink.pointer("move", cursorX, cursorY)
-                }
-            }
-            ReverseScreenTouchKind.POINTER_UP -> Unit
+            ReverseScreenTouchKind.MOVE, ReverseScreenTouchKind.POINTER_UP -> moveTrackpad(frame, area)
             ReverseScreenTouchKind.UP -> {
+                if (!twoFinger) moveTrackpad(frame, area)
                 val quick = downAt >= 0 && frame.time - downAt <= TAP_MILLIS
                 if (quick && !twoFinger && !moved) click(0)
                 else if (quick && twoFinger && !scrolled) click(1)
                 endTouch()
             }
             ReverseScreenTouchKind.CANCEL -> Unit
+        }
+    }
+
+    private fun moveTrackpad(frame: ReverseScreenTouchFrame, area: ReverseScreenTouchArea) {
+        if (twoFinger) {
+            if (frame.points.size < 2) return
+            val c = centroid(frame.points)
+            if (!scrolled && hypot(c.first - startX, c.second - startY) <= slop) return
+            scrolled = true; scrollBy(frame.points)
+        } else {
+            val p = frame.points.firstOrNull { it.id == gesture.pointerID } ?: return
+            if (!moved && hypot(p.x - startX, p.y - startY) <= slop) return
+            if (p.x == lastX && p.y == lastY) return
+            moved = true
+            val unit = TRACKPAD_GAIN * 1_000_000.0 / maxOf(area.width, area.height, 1)
+            setCursor(cursorX + ((p.x - lastX) * unit).toLong(), cursorY + ((p.y - lastY) * unit).toLong())
+            lastX = p.x; lastY = p.y
+            sink.pointer("move", cursorX, cursorY)
         }
     }
 

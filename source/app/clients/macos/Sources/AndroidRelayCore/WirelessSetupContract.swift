@@ -2,17 +2,6 @@ import Foundation
 
 public enum WirelessSetupContract {
     public static func endpoint(_ text: String) -> NetworkEndpoint? {
-        guard let endpoint = explicitEndpoint(text) else { return nil }
-        let octets = endpoint.host.split(separator: ".").compactMap { UInt8($0) }
-        guard
-            octets[0] == 10 || (octets[0] == 172 && (16...31).contains(octets[1]))
-                || (octets[0] == 192 && octets[1] == 168)
-                || (octets[0] == 169 && octets[1] == 254)
-        else { return nil }
-        return endpoint
-    }
-
-    public static func explicitEndpoint(_ text: String) -> NetworkEndpoint? {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard value.filter({ $0 == ":" }).count == 1,
             let endpoint = NetworkEndpoint.parse(value),
@@ -31,7 +20,7 @@ public enum WirelessSetupContract {
         return endpoint
     }
 
-    public static func typedAddress(_ text: String, allowRoutedAddress: Bool = false) -> String? {
+    public static func typedAddress(_ text: String) -> String? {
         var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let colon = value.firstIndex(of: ":"), value.filter({ $0 == ":" }).count == 1 {
             value =
@@ -43,7 +32,7 @@ public enum WirelessSetupContract {
                 value = groups.prefix(4).joined(separator: ".") + ":" + groups[4]
             }
         }
-        guard let endpoint = allowRoutedAddress ? explicitEndpoint(value) : endpoint(value) else { return nil }
+        guard let endpoint = endpoint(value) else { return nil }
         return endpoint.description
     }
 

@@ -219,12 +219,16 @@ internal class MacFindSheet(
         val owner = state.findPairingID ?: return
         val library = state.findReport?.library ?: return
         preview.stop()
-        if (id == (selection ?: library.selected)) return
+        if (selection == null && id == library.selected) return
         selection = id
         render()
         if (!state.connected) return
         command(owner, MacFindInput(Operation.SELECT, id)) { updated ->
-            if (sheet === shown && selection == id && updated == null && state.connected) changeError()
+            if (sheet === shown && selection == id && updated == null && state.connected) {
+                selection = null
+                render()
+                changeError()
+            }
         }
     }
 

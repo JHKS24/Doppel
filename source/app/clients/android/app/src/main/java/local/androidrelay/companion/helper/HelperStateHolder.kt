@@ -12,8 +12,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.time.Instant
@@ -26,14 +27,6 @@ internal enum class HelperKeySaveResult { SAVED_CHECKED, SAVED_UNCHECKED, REJECT
 internal enum class HelperQuestionUndoOutcome { REVERTED, FAILED }
 internal data class HelperQuestionUndoItem(val operationID:String,val receipt:JSONObject?=null,val errorCode:String?=null) {
     val outcome get()=if(receipt?.optString("state")=="reverted") HelperQuestionUndoOutcome.REVERTED else HelperQuestionUndoOutcome.FAILED
-}
-internal suspend fun StateFlow<List<JSONObject>>.undoResult(initial:JSONObject):JSONObject {
-    fun pending(row:JSONObject?)=row?.optString("state") in listOf("accepted","prepared","applying")
-    if(!pending(initial)) return initial
-    val id=initial.getString("operationID")
-    val row=map {rows->rows.firstOrNull {it.optString("operationID")==id}}.first { !pending(it) }
-        ?: return initial.copy().put("state","unknown")
-    return row.optJSONObject("receipt") ?: row
 }
 internal data class HelperQuestionUndoResult(val questionID:String,val items:List<HelperQuestionUndoItem>) {
     val revertedCount get()=items.count {it.outcome==HelperQuestionUndoOutcome.REVERTED}
@@ -111,15 +104,23 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
         val opening=Opening(screenID,trigger,errorCode,newConversation,conversationID)
         val working=phaseMutable.value is HelperPhase.Collecting || phaseMutable.value is HelperPhase.Working
         return scope.launch {
-            try { if (!working) applyOpening(opening) else reload() } catch (e:Exception) {fail(e)}
+            try {
+                if (!working) applyOpening(opening)
+                else {
+                    if (!newConversation && conversationID==null) invocation=invocationFor(opening)
+                    reload()
+                }
+            } catch (e:Exception) {fail(e)}
         }
     }
     suspend fun clearConversation(attachmentWork:Job?) {
         attachmentWork?.join()
         applyOpening(Opening("phone.helper","newConversation",null,true,null),clear=true)
     }
+    private suspend fun invocationFor(opening:Opening)=
+        HelperInvocation(opening.screenID, opening.trigger, opening.errorCode, System.currentTimeMillis().toString(), target())
     private suspend fun applyOpening(opening:Opening,clear:Boolean=false) {
-            val nextInvocation=HelperInvocation(opening.screenID, opening.trigger, opening.errorCode, System.currentTimeMillis().toString(), target())
+            val nextInvocation=invocationFor(opening)
             if (opening.newConversation) {
                 val c=components()
                 val next=c.store.conversationID(new=true)
@@ -182,12 +183,12 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
         try { components().backend.noteAction(id, System.currentTimeMillis()) }
         catch (_:Exception) { }
     }
-    private suspend fun makeQuestion(): HelperQuestion {
+    private suspend fun makeQuestion(preview: Boolean = false, asked: HelperInvocation? = null): HelperQuestion {
         if (purpose.value !in HELPER_PURPOSES) throw HelperFailure(HelperError.INVALID)
         val c = components(); val defaults = c.store.setting("defaultModelEffort") as JSONObject
         return HelperQuestion(conversationID = conversationID, purpose=purpose.value, text = draft.value, model = selectedModel.value ?: defaults.getString("model"), effort = selectedEffort.value ?: defaults.getString("effort"),
-            invocation = invocation ?: throw HelperFailure(HelperError.INVALID), capNanoUSD = questionCap.value ?: c.store.setting("perQuestionCap") as String, excludedContext = excludedContext.value,
-            attachmentIDs=attachmentsMutable.value.map {it.id})
+            invocation = (invocation ?: throw HelperFailure(HelperError.INVALID)).let {asked?.copy(target=it.target) ?: it}, capNanoUSD = questionCap.value ?: c.store.setting("perQuestionCap") as String, excludedContext = excludedContext.value,
+            attachmentIDs=if (preview && attachmentTurnID == lastSentAttachmentTurnID) emptyList() else attachmentsMutable.value.map {it.id})
     }
     fun startAttachmentTurn():Job=scope.launch {try {discardAttachmentTurn();preparedQuestion=null} catch(e:Exception) {fail(e)}}
     private fun resetAttachmentTurn() {attachmentTurnID=UUID.randomUUID().toString();attachmentsMutable.value=emptyList()}
@@ -206,7 +207,7 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
         val addition=store.addURI(uri,conversationID,attachmentTurnID,HelperRedactor(c.store.correspondence(conversationID),source="폰"))
         try {c.store.saveCorrespondence(conversationID,addition.redactor.correspondence)}
         catch(e:Exception) {runCatching {store.remove(conversationID,addition.attachment.id)};throw e}
-        attachmentsMutable.value=attachmentsMutable.value+addition.attachment;preparedQuestion=null;return addition.attachment
+        attachmentsMutable.update {it+addition.attachment};preparedQuestion=null;return addition.attachment
     }
     suspend fun addAttachmentImage(data:ByteArray,name:String="pasted-image.png"):HelperAttachmentDescriptor {
         if(phaseMutable.value is HelperPhase.Collecting || phaseMutable.value is HelperPhase.Working) throw HelperFailure(HelperError.UNAVAILABLE)
@@ -215,15 +216,15 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
         val defaults=c.store.setting("defaultModelEffort") as JSONObject
         HelperAttachmentSupport.validate(selectedModel.value ?: defaults.getString("model"))
         val addition=store.addImageBytes(data,name,conversationID,attachmentTurnID)
-        attachmentsMutable.value=attachmentsMutable.value+addition.attachment;preparedQuestion=null;return addition.attachment
+        attachmentsMutable.update {it+addition.attachment};preparedQuestion=null;return addition.attachment
     }
     suspend fun removeAttachment(id:String) {
         if(phaseMutable.value is HelperPhase.Collecting || phaseMutable.value is HelperPhase.Working || attachmentsMutable.value.none {it.id==id})
             throw HelperAttachmentFailure.NOT_FOUND
         val store=components().attachmentStore ?: throw HelperFailure(HelperError.UNAVAILABLE)
-        store.remove(conversationID,id);attachmentsMutable.value=attachmentsMutable.value.filterNot {it.id==id};preparedQuestion=null
+        store.remove(conversationID,id);attachmentsMutable.update {files->files.filterNot {it.id==id}};preparedQuestion=null
     }
-    fun preparePreview() = scope.launch { try { val q = makeQuestion(); preparedQuestion=q; previewMutable.value = components().engine.preview(q,budgetMutable.value?.optString("budgetMode")=="shared") } catch (e: Exception) { fail(e) } }
+    fun preparePreview() = scope.launch { try { val q = makeQuestion(preview=true); preparedQuestion=q; previewMutable.value = components().engine.preview(q,budgetMutable.value?.optString("budgetMode")=="shared") } catch (e: Exception) { fail(e) } }
     @Synchronized fun send(reusingQuestion: Boolean = false):Job = enqueue(reusingQuestion)
     @Synchronized private fun enqueue(reusingQuestion:Boolean=false,fresh:Boolean=false,text:String?=null):Job {
         waiting?.takeIf {it.isActive}?.let {return it}
@@ -234,12 +235,13 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
             try {
                 previous?.join();currentCoroutineContext().ensureActive()
                 synchronized(this@HelperStateHolder) { waiting=null;consumer=launched }
+                val asked=if(fresh && text==null) question?.takeIf {it.text==draft.value}?.invocation else null
                 if (fresh) {
                     question=null;preparedQuestion=null
                     if(text!=null && attachmentTurnID==lastSentAttachmentTurnID) resetAttachmentTurn()
                 }
                 if (text!=null) draft.value=text
-                val candidate = makeQuestion()
+                val candidate = makeQuestion(asked=asked)
                 currentCoroutineContext().ensureActive()
                 val q = (if (reusingQuestion) question?.takeIf {it.purpose==candidate.purpose} else preparedQuestion?.takeIf {it.copy(id=candidate.id)==candidate}) ?: candidate
                 if(!reusingQuestion) lastSentAttachmentTurnID=attachmentTurnID
@@ -296,8 +298,8 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
     suspend fun retryOperation(id: String):JSONObject = action { components().sync.retryOperation(id).also { operationChanged(it) } }
     suspend fun undo(id: String, reviewedCurrent: SettingBundle):JSONObject = action {
         val receipt=components().engine.revert(id,reviewedCurrent)
-        operationChanged(receipt);reload()
-        journal.undoResult(receipt)
+        operationChanged(receipt)
+        receipt
     }
     suspend fun undoQuestionChanges():HelperQuestionUndoResult {
         val c=components();val questionID=displayedQuestionID() ?: throw HelperFailure(HelperError.NOT_FOUND)
@@ -307,24 +309,13 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
             try {
                 val current=c.sync.reviewUndo(operationID);val receipt=c.engine.revert(operationID,current)
                 operationChanged(receipt);items+=HelperQuestionUndoItem(operationID,receipt.copy())
-            } catch(error:Exception) {
+            } catch(error:CancellationException) {throw error} catch(error:Exception) {
                 items+=HelperQuestionUndoItem(operationID,
                     errorCode=(error as? HelperFailure)?.code?.wireCode ?: HelperError.UNAVAILABLE.wireCode)
             }
         }
         reload()
-        return HelperQuestionUndoResult(questionID,items.map {item->
-            if(item.receipt==null) item else item.copy(receipt=journal.undoResult(item.receipt))
-        })
-    }
-    fun observeOperation(id: String) = scope.launch {
-        val end = android.os.SystemClock.elapsedRealtime() + 30_000
-        do {
-            val receipt = runCatching { components().sync.refreshOperation(id) }.getOrNull() ?: break
-            operationChanged(receipt); if (receipt.getString("state") !in setOf("accepted", "prepared", "applying")) break
-            kotlinx.coroutines.delay(1000)
-        } while (android.os.SystemClock.elapsedRealtime() < end)
-        reload()
+        return HelperQuestionUndoResult(questionID,items)
     }
     suspend fun requestShellApproval(prompt:HelperShellApprovalPrompt):AuthorizationUse = shellApprovalController.authorize(prompt)
     fun shellApprovalRecord(authorizationID:String)=shellApprovalController.approvalRecord(authorizationID)
@@ -367,10 +358,7 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
     }
     suspend fun setJudge(model:String?,effort:String?)=action {
         cancelShellWork();val c=components()
-        if(model!=null) {
-            val value=c.catalog.model(model)
-            if(effort!=null && effort !in value.efforts) throw HelperFailure(HelperError.MODEL_UNAVAILABLE)
-        }
+        if(model!=null) c.catalog.validateJudge(model,effort)
         c.store.setJudge(model,effort);c.engine.authorityChanged(true);reload()
     }
     suspend fun revokeStandingGrant(id:String)=action {
@@ -390,7 +378,7 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
             try {it.store.authorityEvent(HelperAuthorityEvent.SIGN_OUT);it.engine.authorityChanged(true)} catch (_:Exception) {authorityFailed=true}
             it.planProvider?.signOutChatGPT() ?: HelperSignOutResult.UNCONFIRMED
         }} catch (_:Exception) {HelperSignOutResult.UNCONFIRMED}
-        reload();if(authorityFailed) phaseMutable.value=HelperPhase.Blocked(HelperError.STORE_ERROR);return result
+        reload();scope.launch {components().sync.settleExchange();peerChanged()};if(authorityFailed) phaseMutable.value=HelperPhase.Blocked(HelperError.STORE_ERROR);return result
     }
     suspend fun acknowledgePlanNotice() {components().planProvider?.acknowledgePlanNotice()}
     private suspend fun <T> validatingKey(block:suspend (HelperInferenceWorkers.Work)->T):T = coroutineScope {
@@ -411,7 +399,7 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
             c.store.authorityEvent(HelperAuthorityEvent.KEY_SET);c.engine.authorityChanged();work.check()
             keys.save(key,if (count==null) null else System.currentTimeMillis().toString(),count,work=work)
             work.check();offers.clear();work.check()
-            if (count!=null) try {c.catalog.refresh(true)} catch (_:Exception) {work.check()}
+            if (count!=null) try {c.catalog.refreshAfterKeyChange()} catch (_:Exception) {work.check()}
             work.check();reload();work.check()
             if (count==null) HelperKeySaveResult.SAVED_UNCHECKED else HelperKeySaveResult.SAVED_CHECKED
         } catch (e:CancellationException) {throw e}
@@ -447,7 +435,7 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
             work.check()
             if (code=="rejected") keys.rejected(work)
             work.check()
-            if (code=="savedChecked") try {c.catalog.refresh(true)} catch (_:Exception) {work.check()}
+            if (code=="savedChecked") try {c.catalog.refreshAfterKeyChange()} catch (_:Exception) {work.check()}
             work.check();reload();work.check()
             when(code) {"savedChecked"->HelperKeySaveResult.SAVED_CHECKED;"savedUnchecked"->HelperKeySaveResult.SAVED_UNCHECKED;
                 "rejected"->HelperKeySaveResult.REJECTED;else->HelperKeySaveResult.REFUSED}
@@ -481,7 +469,11 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
             "preview" -> previewMutable.value=event.value as JSONObject?
             "partial" -> partialMutable.value=event.value as String
             "readResult" -> readResultsMutable.value+=event.value as JSONObject
-            "cost" -> {val value=event.value as JSONObject;spendMutable.value=value.getString("spentNanoUSD");reservedMutable.value=value.getString("reservedNanoUSD");certaintyMutable.value=value.getString("certainty")}
+            "cost" -> {
+                val value=event.value as JSONObject
+                spendMutable.value=value.getString("spentNanoUSD");reservedMutable.value=value.getString("reservedNanoUSD")
+                certaintyMutable.value=value.getString("certainty");phaseMutable.value=HelperPhase.Working
+            }
             "retrying" -> {retryingMutable.value=event.value as JSONObject;if (!event.value.isNull("route")) partialMutable.value="";refreshCredentials()}
             "answerMeta" -> metaMutable.value=event.value as JSONObject
             "answer" -> {presentAnswer(event.value as JSONObject);phaseMutable.value=HelperPhase.Answered}
@@ -516,12 +508,15 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
                 !row.isNull("receipt")->row.getJSONObject("receipt")
                 else->actions.receipt(row)
             }
-            HelperRunStep.operation(operation,receipt)
+            HelperRunStep.operation(operation,receipt,closing=run.state=="closing")
         }
     }
     private var credentialInputs:Job?=null
     @Synchronized private fun observeCredentialInputs() {
-        if (credentialInputs==null) credentialInputs=scope.launch {kotlinx.coroutines.flow.combine(selectedModel,selectedEffort,questionCap) {_,_,_->Unit}.collect {refreshCredentials()}}
+        if (credentialInputs==null) credentialInputs=scope.launch {
+            val files=attachments.map {list->list.map {it.id}}.distinctUntilChanged()
+            kotlinx.coroutines.flow.combine(selectedModel,selectedEffort,questionCap,files) {_,_,_,_->Unit}.collect {refreshCredentials()}
+        }
     }
     private var planInputs:Job?=null
     private var catalogInputs:Job?=null
@@ -540,15 +535,15 @@ internal class HelperStateHolder(private val scope: CoroutineScope, private val 
         defaultModelMutable.value=c.store.defaultModelSelection()
         val current=invocation ?: HelperInvocation("helper.settings","settings",null,"0",HelperTarget(c.store.installationID,"phone",""))
         val q=HelperQuestion(conversationID=conversationID,purpose=purpose.value,text=draft.value,model=selectedModel.value ?: defaults.getString("model"),effort=selectedEffort.value ?: defaults.getString("effort"),invocation=current,capNanoUSD=questionCap.value ?: c.store.setting("perQuestionCap") as String)
-            .copy(attachmentIDs=attachmentsMutable.value.map {it.id})
+            .copy(attachmentIDs=if(attachmentTurnID==lastSentAttachmentTurnID) emptyList() else attachmentsMutable.value.map {it.id})
         credentialsMutable.value=c.engine.credentials(q,budgetMutable.value?.optString("budgetMode")=="shared")
         modelAccountsMutable.value=c.engine.inference.credentials.accounts()
         val modelAvailability=HelperAttachmentSupport.availability(q.model)
         val peer=credentialsMutable.value?.optJSONObject("peer")
-        val oldPeerOnly=attachmentsMutable.value.isNotEmpty() && credentialsMutable.value?.isNull("next")==true &&
+        val oldPeerOnly=q.attachmentIDs.isNotEmpty() && credentialsMutable.value?.isNull("next")==true &&
             peer?.optBoolean("enabled")==true && peer.optBoolean("connected") && peer.optBoolean("accepts") && !peer.optBoolean("attachments")
         val availability=if(oldPeerOnly) HelperAttachmentAvailability(false,HelperAttachmentFailure.PEER.code,HelperAttachmentFailure.PEER.reason) else modelAvailability
-        attachmentsMutable.value=attachmentsMutable.value.map {it.withAvailability(availability)}
+        attachmentsMutable.update {files->files.map {it.withAvailability(availability)}}
         keyMutable.value=when(credentialsMutable.value?.getJSONObject("apiKey")?.getString("state")) {"available","rejected"->HelperKeyStatus.AVAILABLE;"unreadable"->HelperKeyStatus.INACCESSIBLE;else->HelperKeyStatus.MISSING}
     }
     internal suspend fun reload() {

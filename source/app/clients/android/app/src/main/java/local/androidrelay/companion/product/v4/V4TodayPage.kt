@@ -23,9 +23,9 @@ import local.androidrelay.companion.relay.DoppPhoneFailure
 
 internal fun DoppReminderBook.atClock(now: Long): List<Any> {
     val byEntry = records.filter { it.entry != null }.associateBy { it.entry }
-    return listOf(DoppReminderRules.dayEnd(now),
+    return listOf(DoppReminderRules.dayEnd(now), recent.count { it.endedAt != null && now - it.endedAt < DoppReminderRules.RETENTION },
         visible.map { Triple(it.id, it.due < now, DoppLevel.of(it, byEntry[it.id], now)) },
-        records.map { listOf(it.id, it.date >= now - 7L * 86_400_000L, (it.due ?: 0) > now, it.level(now)) })
+        records.map { listOf(it.id, it.date >= now - 7L * 86_400_000L, (it.due ?: 0) > now, it.forDisplay(now).meetAt, it.level(now)) })
 }
 
 internal class V4TodayPage(
@@ -42,12 +42,14 @@ internal class V4TodayPage(
     private var tab = if (saved?.getBoolean("sorted") == true) Tab.SORTED else Tab.TASKS
     private var week = saved?.getBoolean("week") == true
     private var past = saved?.getBoolean("past") == true
+    private var ended = saved?.getBoolean("ended") == true
     private val whole = saved?.getStringArrayList("whole").orEmpty().toHashSet()
 
     fun save(out: Bundle) {
         out.putBoolean("sorted", tab == Tab.SORTED)
         out.putBoolean("week", week)
         out.putBoolean("past", past)
+        out.putBoolean("ended", ended)
         out.putStringArrayList("whole", ArrayList(whole))
     }
 
@@ -57,7 +59,7 @@ internal class V4TodayPage(
         val book = DoppReminders.book(activity)
         val choice = DoppAlert.choice(activity)
         return listOf(book, book.atClock(System.currentTimeMillis()), choice, DoppAlert.blocked(activity) == null,
-            DoppReminders.exactAllowed(activity), rows.twentyFour)
+            DoppReminders.exactAllowed(activity), rows.twentyFour, sheets.leaving)
     }
 
     fun fill(page: ProductPage) {
@@ -65,6 +67,7 @@ internal class V4TodayPage(
             page.beside(V4NoticeWords.day(System.currentTimeMillis(), UiText.language == "ko"))
             draw(it)
         }.apply { byMinute = true }
+        sheets.redraw = list::draw
         page.bleed(ui.tabs(Tab.entries.map { UiText.text(it.label) }, tab.ordinal) {
             tab = Tab.entries[it]
             page.scroll.scrollTo(0, 0)
@@ -76,8 +79,9 @@ internal class V4TodayPage(
     fun fillGroup(page: ProductPage, group: String) {
         page.bleed(V4Following(activity, ::state) { list ->
             val now = System.currentTimeMillis()
-            val records = grouped(DoppReminders.book(activity), now).firstOrNull { it.first == group }?.second.orEmpty()
-            if (records.isEmpty()) list.addView(ui.empty(UiText.text("알림이 오면 여기에 종류별로 모여요.")))
+            val book = DoppReminders.book(activity)
+            val records = grouped(book, now).firstOrNull { it.first == group }?.second.orEmpty()
+            if (records.isEmpty()) list.addView(ui.empty(V4NoticeWords.todayHint(book, sorted = true) ?: UiText.text("알림이 오면 여기에 종류별로 모여요.")))
             else list.addView(notices(records, now).apply { showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE })
         }.apply { byMinute = true }.fillEdge(theme.dp(ProductTheme.GUTTER)))
     }
@@ -85,8 +89,8 @@ internal class V4TodayPage(
     private fun draw(list: LinearLayout) {
         val book = DoppReminders.book(activity)
         val now = System.currentTimeMillis()
-        if (!book.enabled) {
-            list.addView(words(UiText.text("Mac에서 ‘알림 알아서 챙기기’와 ‘폰에서도 알리기’를 켜면 여기에 보여요.")))
+        V4NoticeWords.todayHint(book, sorted = tab == Tab.SORTED)?.let {
+            list.addView(words(it))
             return
         }
         if (book.queue.isNotEmpty()) list.addView(words(UiText.text("Mac에 연결되면 반영돼요.")))
@@ -99,7 +103,8 @@ internal class V4TodayPage(
         val records = book.records
         val byEntry = records.filter { it.entry != null }.associateBy { it.entry }
         val level = { item: DoppReminderItem -> DoppLevel.of(item, byEntry[item.id], now) }
-        val shown = DoppLevel.order(book.visible, now, level, { it.due },
+        val leaving = sheets.leaving
+        val shown = DoppLevel.order(book.visible.filter { it.id !in leaving }, now, level, { it.due },
             { byEntry[it.id]?.effectiveWeight ?: it.weight ?: 0 }, { it.date ?: it.due })
         fun lines(items: List<DoppReminderItem>) = ui.lines(*items.map { rows.thing(it, level(it), byEntry[it.id], book, now) }.toTypedArray())
         val (missed, kept) = shown.partition { it.id in book.missed }
@@ -107,17 +112,18 @@ internal class V4TodayPage(
             list.addView(caption(UiText.text("놓친 미리 알림")))
             list.addView(lines(missed))
         }
-        val mine = DoppSortedGroups.findsMeToday(records, book.visible, now, DoppReminderRules.dayStart(now))
+        val mine = DoppSortedGroups.findsMeToday(records, book.visible, now, DoppReminderRules.dayStart(now)).filter { it.id !in leaving }
         if (mine.isNotEmpty()) {
             list.addView(caption(UiText.text("나를 찾는 알림") + " " + mine.size))
             list.addView(ui.lines(*mine.map { rows.notice(it, now, waiting = true) }.toTypedArray()))
         }
-        if (shown.isEmpty() && mine.isEmpty()) {
+        val recent = book.recoverable(now)
+        if (shown.isEmpty() && mine.isEmpty() && recent.isEmpty()) {
             list.addView(words(UiText.text("Mac의 Dopp이 챙긴 일이 여기에 보여요.")))
             return
         }
-        val (today, other) = kept.partition { DoppReminderRules.today(it.due, now) }
-        val (old, later) = other.partition { it.due < now }
+        val (today, other) = kept.partition { !it.restoredPast && DoppReminderRules.today(it.due, now) }
+        val (old, later) = other.partition { it.due <= now }
         val first = today.firstOrNull()
         val heading = V4NoticeWords.todayHeading(mine, today)
         if (first != null) {
@@ -138,6 +144,14 @@ internal class V4TodayPage(
                 (list as V4Following).draw()
             }))
             if (past) list.addView(lines(old))
+        }
+        if (recent.isNotEmpty()) {
+            list.addView(ui.space(16))
+            list.addView(ui.lines(ui.foldRow(UiText.format("지우거나 끝낸 일 {0}개", recent.size), ended) {
+                ended = !ended
+                (list as V4Following).draw()
+            }))
+            if (ended) list.addView(lines(recent))
         }
     }
 

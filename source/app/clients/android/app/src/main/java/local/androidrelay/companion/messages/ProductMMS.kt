@@ -51,10 +51,9 @@ object ProductMMS {
         val assetID = p.optString("attachmentID").takeIf { it.isNotEmpty() }
         val attachment = assetID?.let { MmsTransferStore.prepared(c, it) }
         require(attachment != null || body.isNotBlank()) { "invalid" }
-        val config = manager.carrierConfigValues
-        val carrierLimit = config.getInt(SmsManager.MMS_CONFIG_MAX_MESSAGE_SIZE, 300 * 1024)
-        val data = preparePdu(c, id, number, body, attachment?.first?.mime ?: "text/plain", attachment?.second?.readBytes() ?: ByteArray(0), subscription, carrierLimit.coerceAtLeast(1),
-            config.containsKey(SmsManager.MMS_CONFIG_MAX_MESSAGE_SIZE) && carrierLimit > 0, attachment?.first?.name)
+        val carrierLimit = manager.carrierConfigValues.getInt(SmsManager.MMS_CONFIG_MAX_MESSAGE_SIZE)
+        val data = preparePdu(c, id, number, body, attachment?.first?.mime ?: "text/plain",
+            attachment?.second?.readBytes() ?: ByteArray(0), subscription, carrierLimit, carrierLimit > 0, attachment?.first?.name)
         reconcile(c)
         java.io.FileOutputStream(file(c, id)).use { it.write(data); it.fd.sync() }
         val queued = JSONObject().put("id", id).put("offset", 0).put("state", "queued").put("mms", true).apply { assetID?.let { put("attachmentID", it) } }.put("actualSubscriptionID", subscription).put("parts", 1)
@@ -77,35 +76,39 @@ object ProductMMS {
         val data = compose(c, id, number, body, mime, bytes, name)
         if (data.size > MmsTransferStore.MAX_BYTES)
             throw MessageSizeFailure(MessageSizeSource.APP_MESSAGE, MmsTransferStore.MAX_BYTES.toLong(), data.size.toLong())
-        if (data.size > carrierLimit) throw MessageSizeFailure(MessageSizeSource.CARRIER_MESSAGE, carrierLimit.toLong(), data.size.toLong(), subscription, known)
+        if (known && data.size > carrierLimit) throw MessageSizeFailure(MessageSizeSource.CARRIER_MESSAGE, carrierLimit.toLong(), data.size.toLong(), subscription, known)
         return data
     }
     fun compose(c: Context, id: String, number: String, text: String, mime: String, bytes: ByteArray, name: String? = null): ByteArray {
         SafeTransferStore.validID(id)
         val numbers = number.split(',').map(MessageReplyRecipients::normalized)
         require(numbers.size in 1..20)
-        require((bytes.size in 1..MmsTransferStore.MAX_BYTES || (bytes.isEmpty() && mime == "text/plain" && text.isNotBlank())) && text.length <= 10_000)
-        val extension = when (mime) {
+        val mediaType = messageMediaType(mime)
+        require((bytes.size in 1..MmsTransferStore.MAX_BYTES || (bytes.isEmpty() && mediaType == "text/plain" && text.isNotBlank())) && text.length <= 10_000)
+        val extension = when (mediaType) {
             "image/jpeg" -> "jpg"
             "image/gif" -> "gif"
             "text/plain" -> "txt"
-            else -> android.webkit.MimeTypeMap.getSingleton()?.getExtensionFromMimeType(mime) ?: "bin"
+            else -> android.webkit.MimeTypeMap.getSingleton()?.getExtensionFromMimeType(mediaType) ?: "bin"
         }
         val stem = name?.substringBeforeLast('.')?.takeIf { it.matches(Regex("[a-zA-Z0-9_-]{1,48}")) && it != "text" && it != "smil" }
         val filename = "${stem ?: "attachment"}.$extension"
-        val tag = when { mime.startsWith("image/") -> "img"; mime.startsWith("video/") -> "video"; mime.startsWith("audio/") -> "audio"; else -> "ref" }
+        val tag = when { mediaType.startsWith("image/") -> "img"; mediaType.startsWith("video/") -> "video"; mediaType.startsWith("audio/") -> "audio"; else -> "ref" }
         val mediaElement = if (bytes.isNotEmpty()) "<$tag src=\"$filename\" region=\"Image\"/>" else ""
-        val smil = "<smil><head><layout><root-layout/><region id=\"Image\" width=\"100%\" height=\"75%\"/><region id=\"Text\" top=\"75%\" width=\"100%\" height=\"25%\"/></layout></head><body><par dur=\"8000ms\">$mediaElement<text src=\"text.txt\" region=\"Text\"/></par></body></smil>"
+        val hasText = text.isNotEmpty()
+        val textRegion = if (hasText) "<region id=\"Text\" top=\"75%\" width=\"100%\" height=\"25%\"/>" else ""
+        val textElement = if (hasText) "<text src=\"text.txt\" region=\"Text\"/>" else ""
+        val smil = "<smil><head><layout><root-layout/><region id=\"Image\" width=\"100%\" height=\"75%\"/>$textRegion</layout></head><body><par dur=\"8000ms\">$mediaElement$textElement</par></body></smil>"
         fun part(name: String, type: String, data: ByteArray): PduPart = PduPart().apply {
             contentType = type.toByteArray(Charsets.US_ASCII)
             contentLocation = name.toByteArray(Charsets.US_ASCII)
             contentId = name.substringBefore('.').toByteArray(Charsets.US_ASCII)
-            if (type == "text/plain") charset = CharacterSets.UTF_8
+            if (messageMediaType(type) == "text/plain") charset = CharacterSets.UTF_8
             setData(data)
         }
         val body = PduBody().apply {
             addPart(part("smil.xml", "application/smil", smil.toByteArray(Charsets.UTF_8)))
-            addPart(part("text.txt", "text/plain", text.toByteArray(Charsets.UTF_8)))
+            if (hasText) addPart(part("text.txt", "text/plain", text.toByteArray(Charsets.UTF_8)))
             if (bytes.isNotEmpty()) addPart(part(filename, mime, bytes))
         }
         val request = SendReq().apply {

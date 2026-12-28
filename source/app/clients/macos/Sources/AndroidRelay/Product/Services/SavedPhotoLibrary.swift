@@ -15,7 +15,7 @@ struct SavedPhoto: Codable, Identifiable, Equatable, Sendable {
     let mime: String
     var deviceID: String? = nil
 
-    var isVideo: Bool { mime.hasPrefix("video/") }
+    var isVideo: Bool { mime.baseMIMEType.hasPrefix("video/") }
     func currentSize(_ availability: SavedMediaAvailability?) -> Int64 {
         if case .available(let version) = availability { return Int64(clamping: version.bytes) }
         return size
@@ -63,13 +63,19 @@ private struct SavedPhotoIndex: Sendable {
             writable = true
             return items
         } catch {
-            writable =
-                (error as? CocoaError)?.code == .fileReadNoSuchFile
-                || error is DecodingError
+            let directory = url.deletingLastPathComponent()
+            if (error as? CocoaError)?.code == .fileReadNoSuchFile {
+                writable = true
+                if !FileManager.default.fileExists(atPath: directory.path) { return [] }
+            } else {
+                writable =
+                    error is DecodingError
                     && (try? FileManager.default.moveItem(
                         at: url,
-                        to: url.deletingLastPathComponent()
+                        to:
+                            directory
                             .appendingPathComponent("photos-damaged-\(UUID().uuidString).json"))) != nil
+            }
             throw error
         }
     }
@@ -129,7 +135,24 @@ private struct SavedPhotoIndex: Sendable {
         }
     }
     private(set) var contentRevision: UInt64 = 0
-    @Published private(set) var problem: String?
+    private enum Problem {
+        case missingIndex, damagedIndex, registration, copy
+
+        static func reading(_ error: Error) -> Self {
+            (error as? CocoaError)?.code == .fileReadNoSuchFile ? .missingIndex : .damagedIndex
+        }
+
+        var message: String {
+            switch self {
+            case .missingIndex: L10n.render("사진 저장함 색인을 찾지 못했어요. 새 파일을 저장하면 다시 만들어요.")
+            case .damagedIndex: L10n.render("사진 저장함 색인이 손상되어 불러오지 못했어요.")
+            case .registration: L10n.render("파일은 저장됐지만 사진 저장함에 추가하지 못했어요.")
+            case .copy: L10n.render("이미지를 복사할 수 없어요. 파일과 이미지 크기를 확인해 주세요.")
+            }
+        }
+    }
+    @Published private var issue: Problem?
+    var problem: String? { issue?.message }
     @Published private(set) var isLoading = false
     private var pendingDiskOperations = 0
     @Published private(set) var availability: [UUID: SavedMediaAvailability] = [:]
@@ -174,9 +197,9 @@ private struct SavedPhotoIndex: Sendable {
                     try await diskStore.register(url, mime: nil, deviceID: nil)
                 }
             } else {
-                let prior = (problem, failure)
+                let prior = (issue, failure)
                 record(url)
-                if finish(failure), failure != nil { (problem, failure) = prior }
+                if finish(failure), failure != nil { (issue, failure) = prior }
             }
         }
     }
@@ -189,13 +212,10 @@ private struct SavedPhotoIndex: Sendable {
         }
         do {
             items = try index.load()
-            problem = nil
+            issue = nil
         } catch {
             items = []
-            problem =
-                (error as? CocoaError)?.code == .fileReadNoSuchFile
-                ? L10n.render("사진 저장함 색인을 찾지 못했어요. 새 파일을 저장하면 다시 만들어요.")
-                : L10n.render("사진 저장함 색인이 손상되어 불러오지 못했어요.")
+            issue = .reading(error)
         }
     }
     func record(_ url: URL) { record(url, mime: nil) }
@@ -214,7 +234,7 @@ private struct SavedPhotoIndex: Sendable {
             try registerMedia(url, mime: declaredMime, deviceID: deviceID)
         } catch {
             failure = (error as? SavedMediaFailure) ?? .storage
-            problem = L10n.render("파일은 저장됐지만 사진 저장함에 추가하지 못했어요.")
+            issue = .registration
         }
     }
     func registerMedia(_ url: URL, mime declaredMime: String?, deviceID: String? = nil) throws {
@@ -228,11 +248,11 @@ private struct SavedPhotoIndex: Sendable {
         do {
             let item = try Self.prepareMedia(url, mime: declaredMime, deviceID: deviceID)
             try index.register(item, in: &items)
-            problem = nil
+            issue = nil
             failure = nil
         } catch {
             failure = (error as? SavedMediaFailure) ?? .storage
-            problem = L10n.render("파일은 저장됐지만 사진 저장함에 추가하지 못했어요.")
+            issue = .registration
             throw error
         }
     }
@@ -269,7 +289,7 @@ private struct SavedPhotoIndex: Sendable {
                 let next = try await operation()
                 items = next
                 failure = nil
-                problem = nil
+                issue = nil
                 invalidateMediaCaches()
                 failures = failures.filter { !itemIDs.contains($0.key) }
             } catch {
@@ -302,7 +322,7 @@ private struct SavedPhotoIndex: Sendable {
                 _ = cameraReceipt?(nil)
                 guard let self else { return }
                 self.items = next
-                self.problem = nil
+                self.issue = nil
                 self.failure = nil
                 if !recording { self.invalidateMediaCaches() }
             } catch {
@@ -311,13 +331,10 @@ private struct SavedPhotoIndex: Sendable {
                 if cameraReceipt?(reason) == true { return }
                 self.failure = reason
                 if recording {
-                    self.problem = L10n.render("파일은 저장됐지만 사진 저장함에 추가하지 못했어요.")
+                    self.issue = .registration
                 } else {
                     self.items = []
-                    self.problem =
-                        (error as? CocoaError)?.code == .fileReadNoSuchFile
-                        ? L10n.render("사진 저장함 색인을 찾지 못했어요. 새 파일을 저장하면 다시 만들어요.")
-                        : L10n.render("사진 저장함 색인이 손상되어 불러오지 못했어요.")
+                    self.issue = .reading(error)
                 }
             }
         }
@@ -343,12 +360,13 @@ private struct SavedPhotoIndex: Sendable {
             declaredMime ?? UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
             ?? (["mp4": "video/mp4", "mov": "video/quicktime", "m4v": "video/x-m4v", "webm": "video/webm"][
                 url.pathExtension.lowercased()] ?? "image/jpeg")
-        if mime.hasPrefix("video/") {
-            guard ["video/mp4", "video/quicktime", "video/x-m4v", "video/webm"].contains(mime),
+        let type = mime.baseMIMEType
+        if type.hasPrefix("video/") {
+            guard ["video/mp4", "video/quicktime", "video/x-m4v", "video/webm"].contains(type),
                 AVURLAsset(url: url).isPlayable, !AVURLAsset(url: url).tracks(withMediaType: .video).isEmpty
             else { throw SavedMediaFailure.unsupportedMedia }
         } else {
-            guard mime.hasPrefix("image/"),
+            guard type.hasPrefix("image/"),
                 let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                 CGImageSourceGetCount(source) > 0
             else { throw SavedMediaFailure.unsupportedMedia }
@@ -402,7 +420,7 @@ private struct SavedPhotoIndex: Sendable {
                 request.matches(changeCount: pasteboard.changeCount)
             else { return }
             guard let bytes else {
-                problem = L10n.render("이미지를 복사할 수 없어요. 파일과 이미지 크기를 확인해 주세요.")
+                issue = .copy
                 return
             }
             _ = await PasteboardReplacement.write(

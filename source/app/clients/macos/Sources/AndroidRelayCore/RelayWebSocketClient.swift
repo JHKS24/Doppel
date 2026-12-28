@@ -696,10 +696,7 @@ public actor RelayWebSocketClient {
             try? await retirePeer()
         } else {
             relayCarrierConnected = false
-            if let task {
-                task.close()
-                signallingFailed(task, error: RelayWebSocketError.notConnected)
-            }
+            task?.close()
         }
     }
     private func sendCarrier(

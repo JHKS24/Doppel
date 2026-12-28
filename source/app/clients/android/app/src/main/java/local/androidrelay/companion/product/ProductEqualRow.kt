@@ -4,7 +4,7 @@ import android.content.Context
 import android.view.View
 import android.view.ViewGroup
 
-internal class ProductEqualRow(
+internal open class ProductEqualRow(
     context: Context,
     private val gap: Int,
     private val lineGap: Int,

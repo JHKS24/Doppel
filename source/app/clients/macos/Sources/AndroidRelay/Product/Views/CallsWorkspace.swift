@@ -23,7 +23,22 @@ struct CallsWorkspace: View {
     @Kept private var search: String
     @Kept private var keypadChoice: Bool?
     @State private var keypadTakesKeyboard = false
-    private var keypad: Bool { keypadChoice ?? (toolbarWidth >= 720 && selection == nil && !showingContacts) }
+    private static let splitWidth: CGFloat = 720
+    private var keypad: Bool {
+        keypadChoice ?? (toolbarWidth >= Self.splitWidth && selection == nil && !showingContacts)
+    }
+    private var directorySearch: Binding<String> {
+        Binding(
+            get: { search },
+            set: { text in
+                guard text != search else { return }
+                search = text
+                if toolbarWidth < Self.splitWidth {
+                    selection = nil
+                    keypadChoice = nil
+                }
+            })
+    }
     @State private var audioSettings = false
     @State private var commandShown = false
     @State private var passingRoom: CGFloat = 0
@@ -61,7 +76,7 @@ struct CallsWorkspace: View {
             }
             .modifier(
                 WorkspaceToolbar(
-                    title: L10n.render("전화"), text: $search, prompt: L10n.render("이름 또는 전화번호"),
+                    title: L10n.render("전화"), text: directorySearch, prompt: L10n.render("이름 또는 전화번호"),
                     minimumWidth: 780
                 ) { compact in
                     if compact {
@@ -97,8 +112,11 @@ struct CallsWorkspace: View {
                 keypadChoice = nil
                 search = ""
                 revealCaller()
+                revealContact()
             }
             .onChange(of: model.revealedCaller, initial: true) { _, _ in revealCaller() }
+            .onChange(of: model.revealedContact, initial: true) { _, _ in revealContact() }
+            .onChange(of: model.contactsLoadState) { _, _ in revealContact() }
             .onChange(of: model.revealsMissedCalls, initial: true) { _, _ in revealMissed() }
             .onChange(of: service.identityEpoch) { _, _ in
                 selection = nil
@@ -106,12 +124,18 @@ struct CallsWorkspace: View {
                 search = ""
                 model.contactEditorHint = nil
             }
-            .onDisappear { model.contactEditorHint = nil }
+            .onDisappear {
+                model.contactEditorHint = nil
+                model.revealedContact = nil
+            }
             .onChange(of: kind) { _, _ in
                 selection = nil
                 revealCaller()
             }
-            .onChange(of: category) { _, _ in selection = nil }
+            .onChange(of: category) { _, _ in
+                selection = nil
+                revealContact()
+            }
             .task(id: showingContacts) {
                 if showingContacts { await model.refreshContacts() }
                 guard !Task.isCancelled else { return }
@@ -163,6 +187,26 @@ struct CallsWorkspace: View {
             model.dialNumber = number
             openKeypad()
         }
+    }
+
+    private func revealContact() {
+        guard let number = model.revealedContact else { return }
+        guard showingContacts else {
+            callsTab = "contacts"
+            return
+        }
+        guard category == .all else {
+            category = .all
+            return
+        }
+        guard let contact = model.contact(for: number) else {
+            if model.contactsLoadState == .loaded { model.revealedContact = nil }
+            return
+        }
+        model.revealedContact = nil
+        search = ""
+        keypadChoice = nil
+        selection = contact.id
     }
 
     private func revealMissed() {
@@ -308,7 +352,7 @@ struct CallsWorkspace: View {
         let contact = selection.flatMap { id in contacts.first { $0.id == id } }
         let live = model.callState.isRinging || model.callState.state == .active
         return GeometryReader { bounds in
-            let split = bounds.size.width >= 720
+            let split = bounds.size.width >= Self.splitWidth
             let detail = live || keypad || group != nil || contact != nil
             HStack(spacing: 0) {
                 if split || !detail {
@@ -460,14 +504,14 @@ struct CallsWorkspace: View {
             .fixedSize()
     }
     private var incomingPresentation: IncomingCallPresentation {
-        IncomingCallPresentation(
+        let moveAudio = root?.willMoveIncomingCallAudio == true
+        return IncomingCallPresentation(
             route: .incoming(
                 decision: bluetooth.panelConnectionDecision,
-                macAvailable: overlay.listenOnMac && bluetooth.panelMacAudioAvailable,
+                macAvailable: moveAudio && bluetooth.panelMacAudioAvailable,
                 phoneHasHeadset: root?.connectedExternalPhoneHeadset == true),
             callsAllowed: service.allows(.calls), controlReady: model.callState.controlReady,
-            listenOnMac: overlay.listenOnMac, preparingAudio: model.preparingMacAudio,
-            actionPending: model.callActionPending)
+            listenOnMac: moveAudio, preparingAudio: model.preparingMacAudio, actionPending: model.callActionPending)
     }
     private var callBar: some View {
         VStack(spacing: RelayMetrics.Spacing.xxxl) {
@@ -552,10 +596,14 @@ struct CallsWorkspace: View {
             if model.preparingMacAudio { ProgressView().controlSize(.small) }
             if model.callState.isRinging {
                 if !control.hidesControls {
-                    Button(incomingPresentation.route.answerLabel) { Task { await model.answerIncomingCall() } }
-                        .buttonStyle(RelayActionButtonStyle(prominent: true)).disabled(!incomingPresentation.canAnswer)
-                    Button(L10n.render("거절"), role: .destructive) { Task { await model.rejectIncomingCall() } }
-                        .disabled(!incomingPresentation.canReject)
+                    Button(incomingPresentation.route.answerLabel) {
+                        model.onSamePhone { await model.answerIncomingCall() }
+                    }
+                    .buttonStyle(RelayActionButtonStyle(prominent: true)).disabled(!incomingPresentation.canAnswer)
+                    Button(L10n.render("거절"), role: .destructive) {
+                        model.onSamePhone { await model.rejectIncomingCall() }
+                    }
+                    .disabled(!incomingPresentation.canReject)
                 }
             } else {
                 if let root, model.callState.state == .active {
@@ -566,12 +614,12 @@ struct CallsWorkspace: View {
                         bluetooth.quarantineReason == nil,
                         activeAudio != .returningToPhone
                     {
-                        Button(L10n.render("Mac으로 오디오 이동")) { Task { await root.moveCallAudioToMac() } }
+                        Button(L10n.render("Mac으로 오디오 이동")) { model.onSamePhone { await root.moveCallAudioToMac() } }
                             .disabled(model.callActionPending)
                     }
                 }
                 if !control.hidesControls {
-                    Button(L10n.render("통화 종료"), role: .destructive) { Task { await model.endCall() } }
+                    Button(L10n.render("통화 종료"), role: .destructive) { model.onSamePhone { await model.endCall() } }
                         .disabled(!model.callState.controlReady || model.callActionPending)
                 }
             }
@@ -729,7 +777,7 @@ private struct RecentRecordRow: View {
                     PhoneRowMenu(model: model, number: group.number)
                     if model.canAddContact(group.number) {
                         Button(L10n.render("연락처 추가"), systemImage: "plus") {
-                            Task { await model.addContact(group.number) }
+                            model.onSamePhone { await model.addContact(group.number) }
                         }
                     }
                 }
@@ -853,7 +901,7 @@ private struct CallDetails: View {
     @ViewBuilder private var actions: some View {
         if dialable != nil {
             Button {
-                Task { await model.dial(number: number) }
+                model.onSamePhone { await model.dial(number: number) }
             } label: {
                 Label(L10n.render("전화 걸기"), systemImage: "phone")
             }.buttonStyle(RelayActionButtonStyle(prominent: model.callState.canDial))
@@ -982,7 +1030,7 @@ private struct AddContactButton: View {
     let number: String
     var body: some View {
         Button {
-            Task { await model.addContact(number) }
+            model.onSamePhone { await model.addContact(number) }
         } label: {
             Label(L10n.render("연락처 추가"), systemImage: "plus")
         }.buttonStyle(RelayActionButtonStyle()).help(L10n.render("폰에서 1분 안에 도플 알림을 눌러 연락처를 저장해 주세요."))
@@ -993,7 +1041,7 @@ private struct PhoneRowMenu: View {
     @ObservedObject var model: ProductPhoneModel
     let number: String
     var body: some View {
-        Button(L10n.render("전화 걸기")) { Task { await model.dial(number: number) } }
+        Button(L10n.render("전화 걸기")) { model.onSamePhone { await model.dial(number: number) } }
             .disabled(
                 !model.callState.canDial || model.callActionPending
                     || PhoneRecipient.validated(number, forMessage: false) == nil)
@@ -1137,7 +1185,7 @@ struct CallKeypad: View {
             return
         }
         guard model.callState.canDial, !model.callActionPending else { return }
-        Task { await model.dial(number: number) }
+        model.onSamePhone { await model.dial(number: number) }
     }
 }
 

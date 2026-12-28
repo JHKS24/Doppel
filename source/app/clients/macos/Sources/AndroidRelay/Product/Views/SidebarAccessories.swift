@@ -5,12 +5,12 @@ import SwiftUI
 extension SidebarNowPlaying {
     static func make(
         collection: ProductCollections, service: ProductService, audio: AudioSharingController,
-        phoneControl: PhoneControlCoordinator, preferences: ProductPreferences,
+        phoneControl: PhoneControlCoordinator, controls: RelayControlSurfaceModel, preferences: ProductPreferences,
         toggleAudio: @escaping () -> Void
     ) -> Self {
         SidebarNowPlaying(
             collection: collection, service: service, audio: audio, phoneControl: phoneControl,
-            toggleAudio: toggleAudio,
+            controls: controls, toggleAudio: toggleAudio,
             audioMode: preferences.policy.audioCaptureMode, canChangeAudio: preferences.isAuthority,
             selectAudio: preferences.setAudioCaptureMode)
     }
@@ -20,8 +20,7 @@ extension ProductRoot {
     func nowPlayingCard() -> SidebarNowPlaying {
         .make(
             collection: collections, service: service, audio: audio, phoneControl: phoneControl,
-            preferences: preferences,
-            toggleAudio: toggleAudio)
+            controls: uiControls.controls, preferences: preferences, toggleAudio: toggleAudio)
     }
 }
 
@@ -30,6 +29,7 @@ struct SidebarNowPlaying: View {
     @ObservedObject var service: ProductService
     @ObservedObject var audio: AudioSharingController
     @ObservedObject var phoneControl: PhoneControlCoordinator
+    let controls: RelayControlSurfaceModel
     let toggleAudio: () -> Void
     var audioMode: AudioCaptureMode = .compatible
     var canChangeAudio = false
@@ -75,7 +75,7 @@ struct SidebarNowPlaying: View {
     }
     private func hiddenCardRow(_ item: ProductMedia?, activity: Bool) -> some View {
         VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
-            MediaCardHiddenRow(title: item.map { title($0) } ?? L10n.render("미디어 카드")) {
+            MediaCardHiddenRow(title: item?.playbackTitle ?? L10n.render("미디어 카드")) {
                 settingsMenu(light: false)
             }
             if activity {
@@ -98,7 +98,8 @@ struct SidebarNowPlaying: View {
     }
     private func settingsMenu(light: Bool) -> some View {
         PlaybackSettingsMenu(
-            label: L10n.render("재생 카드 설정"), light: light, card: cardState, audioMode: audioMode,
+            label: L10n.render("재생 카드 설정"), light: light, card: cardState,
+            audioMode: audio.effectiveCaptureMode(audioMode),
             canChangeAudio: canChangeAudio, cardAction: cardAction, selectAudio: selectAudio,
             audio: PlaybackAudioMenuAction(
                 requested: audio.isRequested,
@@ -123,9 +124,7 @@ struct SidebarNowPlaying: View {
                     HStack(alignment: .firstTextBaseline, spacing: RelayMetrics.Spacing.xs) {
                         Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary).accessibilityHidden(
                             true)
-                        Text(AudioSharePresentation.failureDetail(audio.gatewayFailure, mode: audio.captureMode)).font(
-                            .caption
-                        ).foregroundStyle(.secondary)
+                        Text(audio.failureDetail).font(.caption).foregroundStyle(.secondary)
                             .lineLimit(2)
                         Button(L10n.render("출력 및 설정")) { showsOutput = true }.buttonStyle(RelayActionButtonStyle())
                     }.padding(.horizontal, RelayMetrics.Spacing.l)
@@ -194,7 +193,6 @@ struct SidebarNowPlaying: View {
             routeAvailable: service.playbackRoute != nil)
     }
 
-    private func title(_ item: ProductMedia) -> String { item.title.isEmpty ? L10n.render("재생 중") : item.title }
     private func staleIcon() -> some View {
         let stale = MediaStalePresentation.line(collection.mediaReadFailure)
         return Image(systemName: "exclamationmark.circle").font(.caption).foregroundStyle(.secondary)
@@ -202,7 +200,7 @@ struct SidebarNowPlaying: View {
     }
     private func mediaCard(_ item: ProductMedia) -> some View {
         MediaCardView(
-            item: item, title: title(item),
+            item: item, title: item.playbackTitle,
             artwork: MediaCardPreference.backdrop(collection.mediaArtwork(for: item), state: cardState),
             stale: collection.mediaIsStale, staleLine: MediaStalePresentation.line(collection.mediaReadFailure),
             controllable: service.allows(.notifications), large: isLarge,
@@ -225,7 +223,7 @@ struct SidebarNowPlaying: View {
                     artwork(item, edge: RelayMetrics.Size.avatar)
                     VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xxs) {
                         HStack(spacing: RelayMetrics.Spacing.xs) {
-                            Text(title(item)).font(.callout.weight(.medium)).lineLimit(1)
+                            Text(item.playbackTitle).font(.callout.weight(.medium)).lineLimit(1)
                             if collection.mediaIsStale { staleIcon() }
                         }
                         if !item.artist.isEmpty {
@@ -254,7 +252,7 @@ struct SidebarNowPlaying: View {
         MediaOutputPopover(
             service: service, audio: audio, output: output,
             audioMode: audioMode, canChangeAudio: canChangeAudio, selectAudio: selectAudio,
-            toggleAudio: toggleAudio, phoneControl: phoneControl)
+            toggleAudio: toggleAudio, phoneControl: phoneControl, controls: controls)
     }
 
     private var audioOnlyRow: some View {
@@ -276,9 +274,7 @@ struct SidebarNowPlaying: View {
                     .popover(isPresented: $showsOutput) { outputPopover }
                 }
                 if audioFailed {
-                    Text(AudioSharePresentation.failureDetail(audio.gatewayFailure, mode: audio.captureMode)).font(
-                        .caption
-                    ).foregroundStyle(.secondary)
+                    Text(audio.failureDetail).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             })
@@ -304,7 +300,7 @@ struct SidebarNowPlaying: View {
             Picker(
                 L10n.render("소리 가져오기 방식"),
                 selection: Binding(
-                    get: { audioMode },
+                    get: { audio.effectiveCaptureMode(audioMode) },
                     set: { mode in
                         if canChangeAudio { selectAudio(mode) }
                     })
@@ -392,9 +388,9 @@ struct SidebarNowPlaying: View {
             HStack(spacing: RelayMetrics.Spacing.xl) {
                 artwork(item, edge: RelayMetrics.Size.mediaPopoverArtwork)
                 VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
-                    Text(title(item)).font(.headline).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    Text(item.playbackTitle).font(.headline).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     if !item.artist.isEmpty { Text(item.artist).foregroundStyle(.secondary).lineLimit(1) }
-                    if let app = item.appName, !app.isEmpty {
+                    if let app = item.playbackAppDetail {
                         Text(app).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -404,9 +400,9 @@ struct SidebarNowPlaying: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             commandFeedback(for: item)
-            if let duration = item.durationMilliseconds, duration > 0 {
+            if item.hasPlaybackTime {
                 NativeMediaTimeline(
-                    trackKey: item.trackKey, duration: Double(duration),
+                    trackKey: item.trackKey, duration: Double(item.durationMilliseconds ?? 0),
                     playing: item.playing && !collection.mediaIsStale,
                     canSeek: service.allows(.notifications) && item.actions & 256 != 0,
                     compact: false, advancesDuringSeek: true, accessibilityLabel: L10n.render("재생 위치"),
@@ -439,7 +435,7 @@ struct SidebarNowPlaying: View {
                 }
                 macOutputFailure
                 if audioFailed {
-                    Text(AudioSharePresentation.failureDetail(audio.gatewayFailure, mode: audio.captureMode))
+                    Text(audio.failureDetail)
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -497,8 +493,7 @@ enum MediaCardControls {
         case .previous: return actions & 16 != 0
         case .next: return actions & 32 != 0
         case .playPause: return MediaActionMask.permits(playing ? "pause" : "play", actions: actions)
-        case .back10: return actions & seekAction != 0
-        case .forward10: return actions & seekAction != 0 && (duration ?? 0) > 0
+        case .back10, .forward10: return actions & seekAction != 0
         }
     }
 
@@ -695,6 +690,23 @@ struct MediaCardView<Settings: View, Output: View>: View {
             _ = seek(
                 MediaCardControls.seekTarget(position: position(), delta: delta, duration: item.durationMilliseconds))
         }
+    }
+}
+
+extension ProductMedia {
+    var hasPlaybackTime: Bool { positionMilliseconds != nil || (durationMilliseconds ?? 0) > 0 }
+
+    var playbackTitle: String {
+        if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return title }
+        let app = appName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return app.isEmpty ? L10n.render("미디어") : app
+    }
+
+    var playbackAppDetail: String? {
+        guard let app = appName?.trimmingCharacters(in: .whitespacesAndNewlines), !app.isEmpty,
+            app != playbackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        else { return nil }
+        return app
     }
 }
 

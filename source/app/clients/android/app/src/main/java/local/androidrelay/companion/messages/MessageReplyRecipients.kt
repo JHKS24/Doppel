@@ -3,7 +3,7 @@ package local.androidrelay.companion.messages
 internal object MessageReplyRecipients {
     fun normalized(value: String): String {
         return PhoneNumberFormatting.withoutDisplayFormatting(value).also {
-            require(it.matches(Regex("\\+?[0-9]{3,20}"))) { "invalid" }
+            require(it.matches(Regex("[+#]?[0-9]{3,20}"))) { "invalid" }
         }
     }
     fun validate(number: String, participants: List<String>?, mms: Boolean, countryISO: String? = null,

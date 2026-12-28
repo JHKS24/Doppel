@@ -32,18 +32,23 @@ internal object ProductConnectSteps {
         step < LAST -> step + 1
         else -> LAST
     }
+
+    fun followsRequests(step: Int, checking: Boolean) = step > LAST && !checking
 }
 
 class ProductConnectGuideActivity : LocalizedActivity() {
     private lateinit var ui: ProductComponents
     private lateinit var flow: ProductFlow
     private lateinit var permissions: ProductPermissions
+    private val permissionFront = PermissionRequestFront(this)
     private lateinit var debugging: View
     private lateinit var waiting: android.widget.TextView
     private val another get() = intent.getBooleanExtra(ANOTHER, false)
     private var step = 1
     private var before: Set<String>? = null
     private var cable = false
+    private var inFront = false
+    private var following = false
     private val usb = object : BroadcastReceiver() {
         override fun onReceive(context: Context, state: Intent) {
             cable = state.getBooleanExtra("connected", false)
@@ -92,7 +97,14 @@ class ProductConnectGuideActivity : LocalizedActivity() {
     override fun onResume() {
         super.onResume()
         permissions.resume()
+        inFront = true
         draw()
+    }
+
+    override fun onPause() {
+        inFront = false
+        followRequests()
+        super.onPause()
     }
 
     override fun onSaveInstanceState(out: Bundle) {
@@ -131,8 +143,16 @@ class ProductConnectGuideActivity : LocalizedActivity() {
         draw()
     }
 
+    private fun followRequests() {
+        val follows = inFront && ProductConnectSteps.followsRequests(step, permissions.inProgress)
+        if (follows == following) return
+        following = follows
+        if (follows) permissionFront.resume() else permissionFront.pause()
+    }
+
     private fun draw() {
         if (step >= 2 && added()) step = ProductConnectSteps.LAST + 1
+        followRequests()
         flow.picture.connected = step > 2 || step == 2 && cable
         val steps = ProductConnectSteps.of(another)
         val now = steps.getOrNull(step - 1)
@@ -152,7 +172,7 @@ class ProductConnectGuideActivity : LocalizedActivity() {
             flow.buttons(ui.mainButton(UiText.text("완료")) { finish() })
         } else {
             flow.show(0, 0, UiText.format("{0}, 연결했어요", name), UiText.text("이제 Mac에서 쓸 기능의 권한을 차례로 허용해 주세요."))
-            flow.buttons(ui.mainButton(UiText.text("권한 확인")) { permissions.begin() }, ui.ghostButton(UiText.text("나중에")) { finish() })
+            flow.buttons(ui.mainButton(UiText.text("권한 확인")) { permissions.begin(); followRequests() }, ui.ghostButton(UiText.text("나중에")) { finish() })
         }
     }
 

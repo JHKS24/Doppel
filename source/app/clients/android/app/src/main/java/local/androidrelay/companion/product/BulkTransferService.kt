@@ -26,7 +26,7 @@ class BulkTransferService(
     private val cancelSource: (String) -> Unit = retireSource,
     private val readWindow: (String, ((Long, Int) -> ByteArray) -> List<ByteArray>) -> List<ByteArray> =
         { id, consume -> consume { offset, length -> read(id, offset, length) } },
-    private val checkDestination: (FileManifest) -> Unit = {},
+    private val checkDestination: (FileManifest) -> Boolean = { true },
 ) : RelayBulkRouter.Handler {
     private fun failure(error: Exception) =
         if (error.isStorageFull()) V2ErrorCode.SPACE else V2RefusalNames.shared(error.message)
@@ -190,7 +190,7 @@ class BulkTransferService(
                     if (message.purpose == V2TransferPurpose.COMPANIONUPDATE && message.size !in 1..(256 * 1024 * 1024)) throw TransferFailure("size")
                     if (!permitted(pairingID, message, false, session, route)) throw TransferFailure("permission")
                     val offered = store.offer(message) {
-                        if (message.purpose == V2TransferPurpose.FILE) checkDestination(message.fileManifest())
+                        message.purpose != V2TransferPurpose.FILE || checkDestination(message.fileManifest())
                     }
                     if (BulkTransferStore.terminal(offered.state)) offered
                     else bind(message.size, message.sha256, message.transport, false)
@@ -345,7 +345,7 @@ class BulkTransferService(
                 outgoingPairingAllowed = { owner -> local.androidrelay.companion.relay.RelayConfigurationStore.primaryPairingID(app) == owner },
                 withOutgoingAuthority = { owner, action -> local.androidrelay.companion.relay.RelayConfigurationStore.withCurrentPairing(app, owner, action) },
                 cancelSource = outbox::cancel,
-                checkDestination = downloads::checkDestination,
+                checkDestination = downloads::checkFolder,
                 readWindow = { id, consume -> outbox.readWindow(id, consume) },
                 companionRouteAllowed = { session, route ->
                     val owner = session as? local.androidrelay.companion.relay.RelayPhoneSession

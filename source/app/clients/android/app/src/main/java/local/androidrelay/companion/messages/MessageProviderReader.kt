@@ -4,10 +4,23 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import local.androidrelay.companion.UiText
 import local.androidrelay.companion.product.ProductSignals
 import local.androidrelay.companion.protocolv2.*
 import local.androidrelay.companion.relay.*
 import org.json.JSONObject
+
+internal data class MessagePreview(val text: String, val kind: String = "text") {
+    companion object {
+        fun generated(label: String) = MessagePreview(label, when (label) {
+            UiText.text("사진") -> "photo"
+            UiText.text("동영상") -> "video"
+            UiText.text("오디오") -> "audio"
+            UiText.text("파일") -> "file"
+            else -> "message"
+        })
+    }
+}
 
 object MessageProviderReader {
     private var registered = false
@@ -21,23 +34,29 @@ object MessageProviderReader {
                 if (action == "messages") numeric(query["id"] as? String ?: error("invalid"))
                 if (action == "search") check((query["text"] as? String)?.length in 1..200) { "invalid" }
             }
-            override fun freeze(context: Context, query: Map<String, Any?>, read: RelayPageRead): List<Map<String, Any?>> {
-                val revision = ProductSignals.messageRevision()
+            override fun freeze(context: Context, query: Map<String, Any?>, read: RelayPageRead) = freezeRows(action) {
                 val result = if (action == "threads") threads(context, read) else messages(context, query["id"] as? String, query["text"] as? String, read)
                 if (action == "search") authorize(context, query)
-                else check(revision == ProductSignals.messageRevision()) { "source_changed" }
-                return result.map { V2JSON.parse(it.toString().toByteArray(Charsets.UTF_8)) }
+                result
             }
         })
         registered = true
     }
-    private fun numeric(value: String) { require(value.matches(Regex("[0-9]{1,18}"))) { "invalid" } }
+    internal inline fun freezeRows(action: String, load: () -> List<JSONObject>): List<Map<String, Any?>> {
+        val revision = if (action == "threads") ProductSignals.messageRevision() else null
+        val result = load()
+        if (revision != null) check(revision == ProductSignals.messageRevision()) { "source_changed" }
+        return result.map { V2JSON.parse(it.toString().toByteArray(Charsets.UTF_8)) }
+    }
+    private val threadNumber = Regex("[0-9]{1,18}")
+    private fun numeric(value: String) { require(value.matches(threadNumber)) { "invalid" } }
     fun participants(context: Context, thread: String, read: RelayPageRead? = null): List<String> {
         numeric(thread)
         val recipientIDs = context.contentResolver.query(Uri.parse("content://mms-sms/conversations?simple=true"),
             arrayOf("recipient_ids"), "_id = ?", arrayOf(thread), null, read?.cancellation)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        } ?: error("unavailable")
+            if (it.moveToFirst()) it.getString(0)?.takeIf(String::isNotBlank) else null
+        } ?: MessageProviderQuery.from(context).let { if (it.chats()) ChatStoreReader.recipients(thread, read, it) else null }
+            ?: error("unavailable")
         return addresses(context, recipientIDs, read)
     }
     private fun addresses(context: Context, ids: String, read: RelayPageRead?,
@@ -109,39 +128,82 @@ object MessageProviderReader {
             val canonical = MessageParticipantResolution.Batch(read, provider, ::checkRead)
             val result = mutableListOf<JSONObject>(); var bytes = 0L
             data class Candidate(val id: String, val recipients: String, val state: MessageThreadInventoryReader.Thread)
+            var inventoryComplete = true
+            val chats = if (provider.chats()) ChatStoreReader.inventory(provider, read, ::checkRead) { inventoryComplete = false } else emptyMap()
+            val waiting = ArrayDeque(chats.values.sortedByDescending { it.latest!!.date })
+            val listed = mutableSetOf<String>()
             failureStage = MessageProviderDiagnostics.Stage.CONVERSATIONS
             checkRead()
             provider.query("content://mms-sms/conversations?simple=true",
                 arrayOf("_id", "date", "recipient_ids"), null, null, "date DESC, _id DESC", read)?.use { c ->
                 var ended = false
+                var ahead: Triple<String, String, Long>? = null
+                fun conversation(): Triple<String, String, Long>? {
+                    while (true) {
+                        val found = c.moveToNext(); checkRead()
+                        if (!found) return null
+                        val rawID = c.getLong(0)
+                        if (rawID !in 0..999_999_999_999_999_999L) continue
+                        val id = MessageThreadInventoryReader.id(rawID)
+                        if (id !in listed) return Triple(id, c.getString(2).orEmpty(), if (chats.isEmpty()) 0 else c.getLong(1))
+                    }
+                }
+                fun next(): Pair<String, String>? {
+                    if (ahead?.first in listed) ahead = null
+                    val row = ahead ?: conversation().also { ahead = it }
+                    while (waiting.firstOrNull()?.id in listed) waiting.removeFirst()
+                    val chat = waiting.firstOrNull()?.takeIf { row == null || it.latest!!.date > row.third }
+                    if (chat != null) {
+                        waiting.removeFirst()
+                        listed += chat.id
+                        return chat.id to chat.recipients.ifBlank {
+                            when {
+                                row == null -> ""
+                                row.first == chat.id -> row.second
+                                else -> MessageParticipantResolution.conversationRecipients(chat.id, read, provider).orEmpty()
+                            }
+                        }
+                    }
+                    ahead = null
+                    if (row != null && row.first in chats) listed += row.first
+                    return row?.let { it.first to it.second.ifBlank { chats[it.first]?.recipients.orEmpty() } }
+                }
                 while (!ended && (limit == null || result.size < limit)) {
                     val candidates = mutableListOf<Pair<String, String>>()
                     val count = minOf(MessageThreadInventoryReader.BATCH_SIZE, limit?.minus(result.size) ?: MessageThreadInventoryReader.BATCH_SIZE)
                     while (candidates.size < count) {
-                        val found = c.moveToNext(); checkRead()
-                        if (!found) { ended = true; break }
-                        val rawID = c.getLong(0)
-                        if (rawID !in 0..999_999_999_999_999_999L) continue
-                        candidates += MessageThreadInventoryReader.id(rawID) to c.getString(2).orEmpty()
+                        val row = next()
+                        if (row == null) { ended = true; break }
+                        candidates += row
                     }
                     val inventory = MessageThreadInventoryReader.metadata(provider, read, ::checkRead, candidates.map { it.first }) { failureStage = it }
-                    val window = candidates.mapNotNull { (id, recipients) -> inventory[id]?.let { Candidate(id, recipients, it) } }
+                    val window = candidates.mapNotNull { (id, recipients) ->
+                        val chat = chats[id]
+                        (inventory[id] ?: chat?.let { MessageThreadInventoryReader.Thread() })?.let { state ->
+                            chat?.let(state::add)
+                            Candidate(id, recipients, state)
+                        }
+                    }
                     if (window.isEmpty()) continue
                     failureStage = MessageProviderDiagnostics.Stage.SMS_PREVIEW
                     val previews = MessageThreadInventoryReader.smsPreviews(window.filter { it.state.smsWins }.map { it.state.sms!!.id },
                         provider, read, ::checkRead)
+                    val chatPreviews = ChatStoreReader.previews(window.filter { it.state.chatWins }.map { it.state.chat!! }, provider, read, ::checkRead)
                     failureStage = MessageProviderDiagnostics.Stage.CANONICAL_ADDRESS
                     canonical.prepare(window.map { it.recipients })
                     for (candidate in window) {
                         checkRead(); previewThreads++
                         val state = candidate.state
-                        candidateRows += (if (state.sms != null) 1 else 0) + (if (state.mms != null) 1 else 0)
+                        candidateRows += (if (state.sms != null) 1 else 0) + (if (state.mms != null) 1 else 0) + (if (state.chat != null) 1 else 0)
                         failureStage = MessageProviderDiagnostics.Stage.MMS_PARTS
                         val sms = if (state.smsWins) previews.getValue(checkNotNull(state.sms).id) else null
-                        val latest = if (sms == null) {
+                        val latest = if (state.chatWins) {
+                            val chat = checkNotNull(state.chat)
+                            chat.date to chatPreviews.getValue(chat)
+                        } else if (sms == null) {
                             val mms = checkNotNull(state.mms)
                             mms.date to MmsStoreReader.preview(context, MmsStoreReader.Latest(mms.id, mms.date, mms.subject), read, provider) { partRows++ }
-                        } else state.sms!!.date to sms.text.ifBlank { local.androidrelay.companion.UiText.text("메시지") }
+                        } else state.sms!!.date to if (sms.text.isBlank()) MessagePreview.generated(UiText.text("메시지")) else MessagePreview(sms.text)
                         failureStage = MessageProviderDiagnostics.Stage.CANONICAL_ADDRESS
                         val people = canonical.resolve(candidate.recipients)
                         val address = people?.joinToString(", ").orEmpty()
@@ -153,12 +215,13 @@ object MessageProviderReader {
                         }
                         failureStage = MessageProviderDiagnostics.Stage.THREAD_ENCODING
                         val item = JSONObject().put("id", candidate.id).put("displayName", displayName)
-                            .put("address", address).put("lastMessage", latest.second)
+                            .put("address", address).put("lastMessage", latest.second.text).put("lastMessageKind", latest.second.kind)
                             .put("updatedAtEpochMilliseconds", latest.first).put("unreadCount", state.unread)
                             .put("newestIncomingAtEpochMilliseconds", state.incoming)
                         if (state.outgoing > 0) item.put("newestOutgoingAtEpochMilliseconds", state.outgoing)
-                        val box = if (state.smsWins) state.sms!!.box else state.mms!!.box
+                        val box = if (state.chatWins) state.chat!!.box else if (state.smsWins) state.sms!!.box else state.mms!!.box
                         metadata(item, box.takeIf { people != null || it in 3..6 } ?: 0, -1, "thread-${candidate.id}", null, people, !state.smsWins)
+                        if (!inventoryComplete && limit == null && result.isEmpty()) item.put("inventoryComplete", false)
                         val itemBytes = item.toString().toByteArray(Charsets.UTF_8).size
                         checkRead()
                         if (previewBudget != null && bytes + itemBytes > previewBudget) { ended = true; break }
@@ -170,6 +233,7 @@ object MessageProviderReader {
                 checkRead()
             } ?: error("unavailable")
             checkRead()
+            if (!inventoryComplete && limit == null && result.isEmpty()) error("unavailable")
             return result
         } catch (error: Exception) {
             val failure = try { read.check(); error } catch (cancelled: Exception) { cancelled }
@@ -187,15 +251,12 @@ object MessageProviderReader {
 
     internal fun messages(context: Context, thread: String?, text: String?, read: RelayPageRead,
                           provider: MessageProviderQuery,
-                          mmsMessages: ((MmsStoreReader.Row, JSONObject) -> Unit) -> Unit = { consume ->
-                              MmsStoreReader.forEachRow(context, thread, limit = null, read = read) { row ->
-                                  consume(row, MmsStoreReader.message(context, row, read, search = text))
-                              }
-                          }): List<JSONObject> {
+                          mmsMessages: (((MmsStoreReader.Row, JSONObject) -> Unit) -> Unit)? = null): List<JSONObject> {
         thread?.let(::numeric)
         val result = mutableListOf<JSONObject>(); val participants = mutableMapOf<String, List<String>?>()
         fun people(threadID: String): List<String>? {
-            if (!participants.containsKey(threadID)) participants[threadID] = MessageParticipantResolution.thread(threadID, read, provider)
+            if (!participants.containsKey(threadID)) participants[threadID] =
+                if (threadID.matches(threadNumber)) MessageParticipantResolution.thread(threadID, read, provider) else null
             return participants[threadID]
         }
         var bytes = 0
@@ -205,26 +266,39 @@ object MessageProviderReader {
         }
         val selection = listOfNotNull(thread?.let { "thread_id = ?" }, text?.let { "body LIKE ? ESCAPE '\\'" }).joinToString(" AND ")
         val args = listOfNotNull(thread, text?.let { "%" + it.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" })
-        provider.query("content://sms", arrayOf("_id", "thread_id", "address", "body", "date", "type", "status", "sub_id"),
+        provider.query("content://sms", arrayOf("_id", "thread_id", "address", "body", "date", "type", "status", "sub_id", "read"),
             selection.ifBlank { null }, args.takeIf { it.isNotEmpty() }?.toTypedArray(), "date ASC, _id ASC", read)?.use { c ->
             while (c.moveToNext()) {
                 read.check(); val id = c.getLong(0).toString(); val tid = c.getLong(1).toString()
                 val resolved = people(tid)
                 val value = JSONObject().put("id", id).put("threadID", tid).put("address", c.getString(2).orEmpty())
                     .put("body", c.getString(3).orEmpty()).put("sentAtEpochMilliseconds", c.getLong(4)).put("isOutgoing", c.getInt(5) != 1)
+                    .put("isUnread", c.getInt(5) == 1 && c.getInt(8) == 0)
                 val subscription = if (c.isNull(7)) null else c.getInt(7)
                 append(metadata(value, c.getInt(5), c.getInt(6), id, subscription, resolved))
             }
         } ?: error("unavailable")
-        mmsMessages { row, value ->
+        fun appendMms(row: MmsStoreReader.Row, value: JSONObject) {
             read.check()
-            if (text == null || value.getString("body").contains(text, ignoreCase = true)) {
-                metadata(value, row.box, -1, "mms-${row.id}", row.subscription, people(row.thread), true)
-                append(value)
-            }
+            metadata(value, row.box, -1, "mms-${row.id}", row.subscription, people(row.thread), true)
+            append(value)
         }
-        return result.sortedWith(compareBy<JSONObject> { it.getLong("sentAtEpochMilliseconds") }
-            .thenByDescending { it.getString("id").startsWith("mms-") }
-            .thenBy { it.getString("id").length }.thenBy { it.getString("id") })
+        if (mmsMessages == null) MmsStoreReader.forEachMessage(context, thread, text, read, provider, ::people, ::appendMms)
+        else mmsMessages { row, value ->
+            read.check()
+            if (text == null || value.getString("body").contains(text, ignoreCase = true)) appendMms(row, value)
+        }
+        val unavailableRCS = if (provider.chats()) {
+            ChatStoreReader.forEach(provider, thread, text, read) { id, tid, box, subscription, value ->
+                append(metadata(value, box, -1, id, subscription, people(tid), true))
+            }
+        } else emptyList()
+        result.sortWith(compareBy<JSONObject> { it.getLong("sentAtEpochMilliseconds") }
+            .thenBy(MessageThreadInventoryReader.messageIDOrder) { it.getString("id") })
+        if (thread != null && unavailableRCS.isNotEmpty()) {
+            check(result.isNotEmpty()) { "unavailable" }
+            result.first().put("unavailableRCS", org.json.JSONArray(unavailableRCS))
+        }
+        return result
     }
 }

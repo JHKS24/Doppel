@@ -225,7 +225,7 @@ object MacControlReplyParser {
         val brightness = bounded(value.brightness) ?: return null
         val volume = bounded(value.volume) ?: return null
         val outputs = value.audioOutputs.value
-        if (value.audioOutputs.present && (outputs == null || outputs.size > 16 || outputs.map { it.id }.toSet().size != outputs.size ||
+        if (value.audioOutputs.present && (outputs == null || outputs.map { it.id }.toSet().size != outputs.size ||
                 outputs.any { !it.id.matches(Regex("[0-9a-f]{32}")) || it.name.isEmpty() || it.name.toByteArray(Charsets.UTF_8).size > 96 })) return null
         if (value.selectedOutputID.present && value.selectedOutputID.value?.matches(Regex("[0-9a-f]{32}")) != true) return null
         if (outputs != null && value.selectedOutputID.value != null && outputs.none { it.id == value.selectedOutputID.value }) return null
@@ -280,6 +280,7 @@ class MacControlReplyGate {
 
 class MacControlValueCoalescer {
     private val values = mutableMapOf<MacControlAction, Double>()
+    private var lastVolume: Double? = null
 
     fun stage(action: MacControlAction, value: Double): Double? {
         if (action !in setOf(MacControlAction.SET_BRIGHTNESS, MacControlAction.SET_VOLUME)) return null
@@ -289,5 +290,11 @@ class MacControlValueCoalescer {
     }
 
     fun drain(action: MacControlAction): Double? = values.remove(action)
-    fun clear() = values.clear()
+    fun drainVolume(finished: Boolean): Double? {
+        val value = drain(MacControlAction.SET_VOLUME)
+        if (!finished && value == lastVolume) return null
+        lastVolume = if (finished) null else value
+        return value
+    }
+    fun clear() { values.clear(); lastVolume = null }
 }

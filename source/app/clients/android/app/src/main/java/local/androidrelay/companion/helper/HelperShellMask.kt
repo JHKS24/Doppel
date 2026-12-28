@@ -49,12 +49,11 @@ internal class HelperShellMask(private val hiddenRanges:List<IntRange>,known:Lis
         })
     }
     private data class IPv6Candidate(val range:IntRange,val body:String,val suffix:String,val bytes:List<Int>)
-    private fun secrets(tokens:List<HelperShellMaskToken>,patterns:List<Pair<String,Boolean>>):List<HelperShellMaskToken> {
-        val compiled=patterns.map {(pattern,fold)->Regex(pattern) to fold}
+    private fun secrets(tokens:List<HelperShellMaskToken>):List<HelperShellMaskToken> {
         return coalesce(tokens.flatMap {token->
             if(token.atomic) listOf(token) else {
                 val folded=asciiFold(token.text)
-                val ranges=compiled.flatMap {(regex,fold)->regex.findAll(if(fold) folded else token.text).map {it.range}.toList()}.sortedWith(compareBy<IntRange> {it.first}.thenByDescending {it.last})
+                val ranges=secretPatterns.flatMap {(regex,fold)->regex.findAll(if(fold) folded else token.text).map {it.range}.toList()}.sortedWith(compareBy<IntRange> {it.first}.thenByDescending {it.last})
                 val merged=mutableListOf<IntRange>()
                 for(range in ranges) {
                     val last=merged.lastOrNull()
@@ -111,14 +110,7 @@ internal class HelperShellMask(private val hiddenRanges:List<IntRange>,known:Lis
         val normalized=buildString {input.codePoints().forEach {appendCodePoint(if(it in 0xd800..0xdfff) 0xfffd else it)}}
         var tokens=listOf(HelperShellMaskToken(normalized))
         tokens=replace(tokens,labels.joinToString("|") {Regex.escape(it)}) {text,_->listOf(HelperShellMaskToken(text,true))}
-        val secrets=listOf(
-            """authorization[ \t]*:[ \t]*bearer[ \t]+[^\x09-\x0D \"'<>]+""" to true,
-            """(?<![a-z0-9_])(?:authorizationtoken|encryptionkey|pairingkey|pairingtoken)(?![a-z0-9_])[ \t]*[\"']?[ \t]*[:=][ \t]*[\"']?[^\x09-\x0D \"',}\]]+""" to true,
-            """sk-[a-z0-9_-]{8,}""" to true,
-            """(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{33,}={0,2}(?![A-Za-z0-9+/_=-])""" to false,
-            """(?s)-----BEGIN ([A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE))-----.*?-----END \1-----""" to false
-        )
-        tokens=this.secrets(tokens,secrets)
+        tokens=secrets(tokens)
         for(literal in known) tokens=replace(tokens,Regex.escape(asciiFold(literal.value)),true) {_,_->listOf(HelperShellMaskToken(literal.kind.label,true))}
         tokens=replace(tokens,"""(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,2}:){5}[0-9A-Fa-f]{1,2}(?![0-9A-Fa-f:])""") {_,_->listOf(HelperShellMaskToken("[MAC]",true))}
         tokens=replace(tokens,"""(?<![0-9])(?:\+82[ -]?10|010)[ -]?[0-9]{4}[ -]?[0-9]{4}(?![0-9])""") {_,_->listOf(HelperShellMaskToken("[전화]",true))}
@@ -163,6 +155,13 @@ internal class HelperShellMask(private val hiddenRanges:List<IntRange>,known:Lis
         return protectEscapes(tokens)
     }
     companion object {
+        private val secretPatterns=listOf(
+            """authorization[ \t]*:[ \t]*bearer[ \t]+[^\x09-\x0D \"'<>]+""" to true,
+            """(?<![a-z0-9_])(?:authorizationtoken|encryptionkey|pairingkey|pairingtoken)(?![a-z0-9_])[ \t]*[\"']?[ \t]*[:=][ \t]*[\"']?[^\x09-\x0D \"',}\]]+""" to true,
+            """sk-[a-z0-9_-]{8,}""" to true,
+            HelperRedactor.OPAQUE_SECRET to false,
+            """(?s)-----BEGIN ([A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE))-----.*?-----END \1-----""" to false
+        ).map { (pattern,fold) -> Regex(pattern) to fold }
         internal val labels=listOf("[비밀값 지움]","[기기 이름]","[계정]","[사용자 이름]","[기기 ID]","[MAC]","[전화]","[이메일]","[공인IP]","[IPv6 링크]","[IPv6 사설]","[앱]")
         internal fun asciiFold(text:String)=buildString {for(char in text) append(if(char in 'A'..'Z') char+32 else char)}
         fun decodeUTF8(bytes:ByteArray):String {

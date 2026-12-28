@@ -11,14 +11,15 @@ internal object MacLockPresentation {
     fun locked(): String = UiText.text("Mac을 잠갔어요")
 
     fun ready(state: MacControlUiState): Boolean =
-        state.connected && state.supported && state.lockSupported == true && MacControlAction.LOCK !in state.busy
+        MacControlAction.LOCK !in state.busy && (!state.connected || state.supported && state.lockSupported != false)
+
+    fun waiting(state: MacControlUiState): String? = UiText.text("Mac이 답하면 바로 잠가요")
+        .takeIf { MacControlAction.LOCK in state.busy && (!state.connected || state.lockSupported == null) }
 
     fun subtitle(state: MacControlUiState): String = when {
+        MacControlAction.LOCK in state.busy -> waiting(state) ?: UiText.text("잠그는 중")
         !state.connected -> UiText.text("Mac 연결 필요")
-        !state.supported -> UiText.text("지원 안 됨")
-        MacControlAction.LOCK in state.busy -> UiText.text("잠그는 중")
-        state.lockSupported == false -> UiText.text("지원 안 됨")
-        state.lockSupported == null -> UiText.text("확인 중")
+        !state.supported || state.lockSupported == false -> UiText.text("지원 안 됨")
         else -> UiText.text("Mac 화면을 잠가요")
     }
 }

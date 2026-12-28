@@ -48,6 +48,9 @@ internal object V4PhotoLook {
     private const val START = 24f
     private const val TURN = 400f
 
+    fun fitsBars(headBottom: Int, toolsTop: Int, gap: Float, target: Int) =
+        toolsTop - gap - headBottom >= target
+
     fun upright(y: Float, speed: Float) = when {
         y < -UP || speed < -FAST && y < -START -> End.SEND
         y > FAR || speed > FAST && y > START -> End.CLOSE
@@ -61,6 +64,24 @@ internal object V4PhotoLook {
     }
 }
 
+internal class V4PhotoUpdates(private val reload: Runnable, private val viewing: () -> Boolean) {
+    private var pending: Runnable? = null
+
+    fun defer(task: Runnable = reload): Boolean {
+        if (!viewing()) return false
+        if (pending !== reload) pending = task
+        return true
+    }
+
+    fun clear() { pending = null }
+
+    fun closed() {
+        val task = pending
+        clear()
+        task?.run()
+    }
+}
+
 @SuppressLint("ViewConstructor")
 internal class V4PhotoViewer(
     private val activity: Activity,
@@ -69,7 +90,9 @@ internal class V4PhotoViewer(
     private val scene: ProductSendScene,
     private val pictures: PictureLoader<PhotoItem>,
     private val strip: V4PhotoStrip,
+    reload: Runnable,
 ) : FrameLayout(activity) {
+    val updates = V4PhotoUpdates(reload) { parent != null }
     private enum class Way { UNKNOWN, SIDE, UPRIGHT, PAN, DONE }
 
     private val theme = ui.theme
@@ -170,7 +193,6 @@ internal class V4PhotoViewer(
     fun show(next: PhotoItem) {
         if (open || desk.stage == null) return
         photo = next
-        bars = true
         zoom = 1f
         big.shift = 0f
         decor.addView(this, ViewGroup.LayoutParams(-1, -1))
@@ -182,7 +204,7 @@ internal class V4PhotoViewer(
         low.setPadding(edges?.left ?: 0, 0, edges?.right ?: 0, (edges?.bottom ?: 0) + theme.dp(16))
         for (view in listOf(head, low)) {
             view.animate().cancel()
-            view.visibility = VISIBLE
+            view.visibility = INVISIBLE
             view.alpha = 0f
         }
         film.show(strip.photos, next)
@@ -192,9 +214,6 @@ internal class V4PhotoViewer(
         big.place = from
         draw()
         fade(dark, 1f, DARK_MS)
-        fade(head, 1f, BARS_MS)
-        fade(low, 1f, BARS_MS)
-        settled { slide(fitted(), OPEN_MS, 0f) }
     }
 
     fun back(): Boolean {
@@ -204,6 +223,7 @@ internal class V4PhotoViewer(
     }
 
     fun stop() {
+        updates.clear()
         if (!open) return
         stopRun()
         peek(false)
@@ -224,8 +244,6 @@ internal class V4PhotoViewer(
     }
 
     private fun refit() { if (open && !sliding && way == Way.UNKNOWN && zoom == 1f) big.place = fitted() }
-
-    private fun settled(run: () -> Unit) { if (isLaidOut && width > 0) run() else post { if (open) run() } }
 
     private fun place() = photo?.let { strip.placeOf(it.uri) } ?: -1
 
@@ -278,10 +296,12 @@ internal class V4PhotoViewer(
         return spot.apply { offset(at.x, at.y) }
     }
 
-    private fun fitted(): RectF {
-        val shape = big.shape
-        val top = if (bars) head.bottom.toFloat() else 0f
-        val room = (if (bars) low.top.toFloat() - theme.px(12f) else height.toFloat()) - top
+    private val fitsBars get() = V4PhotoLook.fitsBars(head.bottom, low.top, theme.px(12f), theme.dp(ProductTheme.MIN_TARGET_DP))
+
+    private fun fitted(shape: Float = big.shape): RectF {
+        val inset = bars && fitsBars
+        val top = if (inset) head.bottom.toFloat() else 0f
+        val room = (if (inset) low.top - theme.px(12f) else height.toFloat()) - top
         val wide = minOf(width.toFloat(), room * shape)
         val tall = wide / shape
         val x = width / 2f
@@ -361,7 +381,12 @@ internal class V4PhotoViewer(
         val stage = desk.stage ?: return false
         val picture = picture(now)
         val from = RectF(big.place).apply { offset(big.shift, 0f) }
-        if (!desk.send(listOf(now.uri))) return false
+        val shareable = desk.mayShare()
+        if (!desk.send(listOf(now.uri))) {
+            if (shareable) return false
+            shut()
+            return true
+        }
         stopRun()
         desk.showStage()
         peeking = false
@@ -400,6 +425,7 @@ internal class V4PhotoViewer(
         scene.bars.free(this)
         behind(true)
         decor.removeView(this)
+        updates.closed()
     }
 
     private fun behind(on: Boolean) {
@@ -517,9 +543,21 @@ internal class V4PhotoViewer(
         way = Way.UNKNOWN
     }
 
-    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
-        super.onSizeChanged(width, height, oldWidth, oldHeight)
-        if (oldWidth > 0 && open) post { if (open) { zoom = 1f; big.place = fitted() } }
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (!open) return
+        if (!isLaidOut) {
+            bars = fitsBars
+            if (bars) showBars(true)
+            slide(fitted(), OPEN_MS)
+        } else if (changed) {
+            zoom = 1f
+            if (bars && !fitsBars) {
+                bars = false
+                showBars(false)
+            }
+            big.place = fitted()
+        }
     }
 
     private fun slide(to: RectF, ms: Long, round: Float = 0f, done: () -> Unit = {}) {
@@ -596,10 +634,7 @@ internal class V4PhotoViewer(
 
         private fun resting(sheet: Sheet): RectF {
             val shape = sheet.picture?.let { it.width.toFloat() / it.height } ?: 1f
-            val top = if (bars) head.bottom.toFloat() else 0f
-            val room = (if (bars) low.top - theme.px(12f) else height.toFloat()) - top
-            val wide = minOf(width.toFloat(), room * shape)
-            return RectF((width - wide) / 2f, top + (room - wide / shape) / 2f, (width + wide) / 2f, top + (room + wide / shape) / 2f)
+            return fitted(shape)
         }
 
         private fun sheet(canvas: Canvas, sheet: Sheet, at: RectF, by: Float, round: Float) {
@@ -657,7 +692,8 @@ internal class V4PhotoFilm(
     pictures: PictureLoader<PhotoItem>,
     more: () -> Unit,
     private val turn: (PhotoItem) -> Unit,
-) : V4PhotoField(context, ui, pictures, more, V4PhotoPlaces(ui.theme.px(42f), ui.theme.px(4f), 0f, ui.theme.px(84f)), ProductPhotoCell.Look.FILM, ui.theme.dp(48)) {
+) : V4PhotoField(context, ui, pictures, more,
+    V4PhotoPlaces(ui.theme.dp(ProductTheme.MIN_TARGET_DP).toFloat(), 0f, 0f, ui.theme.px(84f)), ProductPhotoCell.Look.FILM) {
     private val theme = ui.theme
     private val trail = V4Trail()
     private var startX = 0f

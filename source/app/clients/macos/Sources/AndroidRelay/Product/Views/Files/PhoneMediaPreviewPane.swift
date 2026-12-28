@@ -12,7 +12,7 @@ struct PhoneMediaPreviewPane: View {
             if let player = playback.player {
                 PhoneMediaPlayerView(player: player).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Image(systemName: item.mime.hasPrefix("video/") ? "video" : "music.note").font(.largeTitle)
+                Image(systemName: item.mime.baseMIMEType.hasPrefix("video/") ? "video" : "music.note").font(.largeTitle)
                     .foregroundStyle(.secondary)
             }
             if playback.loading { ProgressView().controlSize(.small) }

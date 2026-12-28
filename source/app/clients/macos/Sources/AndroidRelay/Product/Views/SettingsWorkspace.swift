@@ -2,6 +2,24 @@ import AndroidRelayCore
 import AppKit
 import SwiftUI
 
+extension ProductRoot {
+    func settingsSearchLocation(_ item: SettingsSearchItem) -> SettingsLocation {
+        if item.id == "bulk-enable", !enableAll.showsSettingsButtons(in: self) {
+            return .init(page: .features, itemID: V4SettingsEntry.featureListTarget)
+        }
+        if item.id == "history-permission", !service.needsCallHistoryPermission {
+            return V4SettingsEntry.featureLocation(.calls)
+        }
+        return V4SettingsEntry.searchLocation(
+            item, profile: preferences.policy.mobileScreenProfile,
+            style: uiControls.chrome.settings.style,
+            opensProtectionSettings: ScreenProtectionStatusPresentation.displayed(
+                mirror.protection,
+                internet: protectionUsesInternet, hasSettingsTarget: mirror.protectionSettingsTarget != nil)?
+                .opensPhoneSettings == true)
+    }
+}
+
 public struct RelaySettingsView: View {
     private let root: ProductRoot
     @ObservedObject private var prefs: ProductPreferences
@@ -40,12 +58,9 @@ public struct RelaySettingsView: View {
 
     private var pages: some View {
         NavigationSplitView(columnVisibility: $content.columns) {
-            V4SettingsSidebar(
-                prefs: prefs, service: service, notifications: root.localStatusNotifications,
-                chrome: root.uiControls.chrome
-            )
-            .toolbar(removing: .sidebarToggle)
-            .relaySidebarColumn(.settings)
+            V4SettingsSidebar(prefs: prefs, service: service, notifications: root.localStatusNotifications, root: root)
+                .toolbar(removing: .sidebarToggle)
+                .relaySidebarColumn(.settings)
         } detail: {
             SettingsDetail {
                 VStack(spacing: 0) {
@@ -124,7 +139,7 @@ public struct RelaySettingsView: View {
                         L10n.render("개발자 모드"),
                         isOn: Binding(get: { prefs.policy.developer }, set: { prefs.setDeveloper($0) })
                     )
-                    .labelsHidden().settingsSwitch().disabled(!prefs.canEdit)
+                    .settingsSwitchOnly().disabled(!prefs.canEdit)
                 }.settingsSearchTarget("developer")
             }
             if !prefs.isAuthority {
@@ -167,7 +182,7 @@ public struct RelaySettingsView: View {
             SettingsPageTopSection()
             FileFeatureNotices(prefs: prefs)
             Section(L10n.render("파일 저장")) {
-                SettingsReceiveFolderRows(folder: root.receiveFolderSettings, service: service)
+                SettingsReceiveFolderRows(folder: root.receiveFolderSettings, report: service.report)
             }
         }.formStyle(.grouped)
     }

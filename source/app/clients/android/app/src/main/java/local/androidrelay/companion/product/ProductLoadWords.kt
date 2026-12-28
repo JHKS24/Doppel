@@ -23,7 +23,6 @@ internal object ProductLoadWords {
 
     fun shown(options: ProductResourceOptions): List<ProductResourceMetric> =
         ProductResourceMetric.entries.filter { it in options.visibleMetrics }
-            .ifEmpty { listOf(ProductResourceMetric.CPU, ProductResourceMetric.MEMORY, ProductResourceMetric.GPU) }
 
     fun value(metric: ProductResourceMetric, value: Double?): String = when {
         value == null -> "--"
@@ -46,14 +45,17 @@ internal object ProductLoadWords {
     fun problem(metric: ProductResourceMetric, comparison: ProductResourceHistoryComparison, recording: Boolean): String? {
         val current = comparison.current
         val previous = comparison.previous
-        val measured = (current.points + previous.points).any { it.metrics[metric]?.average != null }
+        val measured = sequenceOf(current, previous).any { window ->
+            window.barSummaries[metric]?.any { it?.average != null } == true ||
+                window.points.any { it.metrics[metric]?.average != null }
+        }
         val reason = reason(metric, current.unsupportedReasons) ?: reason(metric, previous.unsupportedReasons)
         return when {
             comparison.unavailableReason != null -> UiText.text(if (measured) "일부 기록을 읽지 못했어요" else "기록을 읽지 못했어요")
             !measured && metric == ProductResourceMetric.GPU -> reason ?: UiText.text(if (recording) "앱 GPU 사용량을 읽지 못했어요" else "기록을 켜면 여기에 보여요.")
             !measured && metric == ProductResourceMetric.CPU_POWER -> reason ?: UiText.text(if (recording) "앱 전력 사용량을 읽지 못했어요" else "기록을 켜면 여기에 보여요.")
             !measured -> UiText.text(if (recording) "이 기간에는 기록이 없어요" else "기록을 켜면 여기에 보여요.")
-            current.summaryUnavailableReason != null || previous.summaryUnavailableReason != null -> UiText.text("측정 기준이 달라 평균을 비교할 수 없어요")
+            !current.canCompare(metric, previous) -> UiText.text("측정 기준이 달라 평균을 비교할 수 없어요")
             else -> reason.takeIf { metric.isDiskIO }
         }
     }
@@ -92,7 +94,7 @@ internal class ProductLoadBin(val start: Long, val end: Long, private val summar
     companion object {
         fun count(period: ProductResourcePeriod) = if (period == ProductResourcePeriod.DAY) 24 else period.days
 
-        fun of(window: ProductResourceHistoryWindow, metric: ProductResourceMetric, count: Int): List<ProductLoadBin> {
+        fun summaries(window: ProductResourceHistoryWindow, metric: ProductResourceMetric, count: Int): List<ProductResourceMetricSummary?> {
             val span = (window.endMillis - window.startMillis).coerceAtLeast(1)
             val merged = arrayOfNulls<ProductResourceMetricSummary>(count)
             val identities = arrayOfNulls<String>(count)
@@ -106,6 +108,12 @@ internal class ProductLoadBin(val start: Long, val end: Long, private val summar
                     merged[index] = part
                 } else merged[index] = if (identities[index] == identity) merged[index]?.merge(part) else null
             }
+            return merged.asList()
+        }
+
+        fun of(window: ProductResourceHistoryWindow, metric: ProductResourceMetric, count: Int): List<ProductLoadBin> {
+            val span = (window.endMillis - window.startMillis).coerceAtLeast(1)
+            val merged = window.barSummaries[metric]?.takeIf { it.size == count } ?: summaries(window, metric, count)
             return merged.mapIndexed { index, summary ->
                 ProductLoadBin(window.startMillis + span * index / count, window.startMillis + span * (index + 1) / count, summary)
             }

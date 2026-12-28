@@ -21,9 +21,15 @@ private struct ScreenIdlePreferences: View {
             ForEach(ScreenGuardReleaseBehavior.allCases, id: \.self) { behavior in
                 Text(behavior.title).tag(behavior)
             }
-        }.settingsPopUp().help(L10n.render("가리기 해제와 화면 보기 종료에 적용돼요. 화면이 꺼진 뒤의 잠금은 폰 설정을 따라요."))
+        }.settingsPopUp().help(
+            L10n.render("Mac에서 가리기를 해제하거나 화면 보기를 끝낼 때 적용돼요. 폰에서 직접 해제하면 화면을 끄거나 잠그지 않아요. 화면이 꺼진 뒤의 잠금은 폰 설정을 따라요."))
     }
 }
+
+extension ProductRoot {
+    var protectionUsesInternet: Bool { mirror.preparedGatewayDeviceID != nil || service.activeTransport == .mobileData }
+}
+
 private struct ScreenProtectionRows: View {
     @ObservedObject var controller: MirroringController
     var internet = false
@@ -55,7 +61,10 @@ private struct MirrorQualityRows: View {
     var body: some View {
         Group {
             if controller.state.isActive { MirrorSessionRows(controller: controller) }
-            if preferences.policy.developer || controller.options.viewOnlyProjection {
+            if V4SettingsEntry.showsSetting(
+                "screen-capture-route", developer: preferences.policy.developer,
+                viewOnlyProjection: controller.options.viewOnlyProjection)
+            {
                 Section {
                     Toggle(isOn: $controller.options.viewOnlyProjection) {
                         FeatureTitle(title: L10n.render("화면 공유로 보기"), beta: true)
@@ -233,9 +242,7 @@ struct SettingsScreenPage: View {
                         .settingsSearchTarget("screen-recovery")
                 }
             }
-            ScreenProtectionRows(
-                controller: controller,
-                internet: controller.preparedGatewayDeviceID != nil || service.activeTransport == .mobileData)
+            ScreenProtectionRows(controller: controller, internet: root.protectionUsesInternet)
             MirrorQualityRows(controller: controller, preferences: prefs)
             MirrorToolbarSettings(hub: root.uiControls, developer: prefs.policy.developer)
             MouseMappingSettings(hub: root.uiControls)
@@ -259,7 +266,7 @@ struct SettingsCallsPage: View {
     @ObservedObject private var phone: ProductPhoneModel
     @ObservedObject private var overlay: CallOverlayPreferences
     @ObservedObject private var notifications: RelayUserNotifications
-    private let bluetooth: BluetoothCallController?
+    private var bluetooth: BluetoothCallController? { root.bluetooth }
     private let root: ProductRoot
 
     private let includeMessages: Bool
@@ -271,7 +278,6 @@ struct SettingsCallsPage: View {
         phone = root.phone
         overlay = root.phone.overlayPreferences
         notifications = root.localStatusNotifications
-        bluetooth = root.bluetooth
         self.root = root
     }
     private var dialing: SettingsPhonePermissionState {
@@ -321,7 +327,7 @@ struct SettingsCallsPage: View {
                 }.settingsSwitch().settingsSearchTarget("call-audio")
                     .help(
                         L10n.render(
-                            "Mac에서 받거나 ‘Mac으로 오디오 이동’을 누르면 통화 소리를 Mac으로 옮겨요. 폰에 통화용 헤드폰이 연결돼 있으면 Mac에서 받을 수 없고, 같은 헤드폰이 Mac에도 연결돼 있으면 옮길 수 없어요."
+                            "Mac에서 받거나 ‘Mac으로 오디오 이동’을 누르면 통화 소리를 Mac으로 옮겨요. 폰에 통화용 헤드폰이 연결돼 있으면 Mac에서 받아도 소리는 헤드폰에서 나오고, 같은 헤드폰이 Mac에도 연결돼 있으면 옮길 수 없어요."
                         ))
                 Toggle(isOn: $overlay.pauseMacPlayback) {
                     VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
@@ -345,7 +351,7 @@ struct SettingsCallsPage: View {
                     LabeledContent(L10n.render("통화 소리"), value: L10n.render("Mac에서 받거나 직접 옮길 때"))
                         .help(
                             L10n.render(
-                                "Mac에서 받거나 ‘Mac으로 오디오 이동’을 누르면 통화 소리를 Mac으로 옮겨요. 폰에 통화용 헤드폰이 연결돼 있으면 Mac에서 받을 수 없고, 같은 헤드폰이 Mac에도 연결돼 있으면 옮길 수 없어요."
+                                "Mac에서 받거나 ‘Mac으로 오디오 이동’을 누르면 통화 소리를 Mac으로 옮겨요. 폰에 통화용 헤드폰이 연결돼 있으면 Mac에서 받아도 소리는 헤드폰에서 나오고, 같은 헤드폰이 Mac에도 연결돼 있으면 옮길 수 없어요."
                             ))
                 }
                 Toggle(L10n.render("폰에서 처리하는 통화도 작은 창 표시"), isOn: $overlay.showForPhoneHandledCalls)
@@ -411,6 +417,12 @@ struct SettingsPhoneCallPermissions: View {
                 .settingsSearchTarget("dial-permission")
             permissionRow(title: L10n.render("전화 받기|permission"), state: answering, permission: .calls)
                 .settingsSearchTarget("answer-permission")
+            if service.needsCallHistoryPermission {
+                let history = L10n.render("통화 기록")
+                permissionRow(title: history, state: .needsReview, permission: .calls)
+                    .settingsSearchTarget("history-permission")
+                    .onDisappear { if permissionMessage?.row == history { permissionMessage = nil } }
+            }
             permissionRow(
                 title: L10n.render("주변 기기"),
                 detail: L10n.render("통화 중 헤드폰 연결을 확인해요. 확인하기 전에는 Mac에서 소리를 전환하지 않아요."), state: nearby,

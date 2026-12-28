@@ -104,13 +104,19 @@ struct ScreenPathNotice: Equatable {
     let relayAvailable: Bool
     var refusal: ScreenGatewayIssue? = nil
     var suggestion = false
+    var remembersChoice = true
 
     @MainActor static func current(root: ProductRoot) -> Self? {
         guard root.service.activeTransport == .mobileData else { return nil }
         let mobile = root.mobileData
-        return resolve(
+        guard !root.mirror.options.viewOnlyProjection || mobile.screenPathFailure?.relayCanHelp == false else {
+            return nil
+        }
+        var notice = resolve(
             mobile.screenPathState, failure: mobile.screenPathFailure,
             directStopped: mobile.offersRelayAlternative, relayConnected: mobile.state.isConnected)
+        notice?.remembersChoice = mobile.remembersScreenChoice
+        return notice
     }
 
     @MainActor static func resolve(
@@ -155,6 +161,11 @@ struct ScreenPathNotice: Equatable {
     }
 
     var offersRelay: Bool { route == .direct && relayAvailable && refusal == nil }
+    var relayChoiceNote: String {
+        remembersChoice
+            ? L10n.render("중계 연결을 선택하면 이 네트워크에서 기억해요.")
+            : L10n.render("이번 연결에서만 일반 영상을 써요.")
+    }
 
     var title: String {
         if let refusal { return refusal.title }
@@ -179,10 +190,7 @@ struct ScreenPathNotice: Equatable {
 
     var relayNote: String? {
         guard route == .direct, refusal == nil else { return nil }
-        if suggestion { return L10n.render("중계 연결을 선택하면 이 네트워크에서 기억해요.") }
-        return relayAvailable
-            ? L10n.render("중계 연결을 선택하면 이 네트워크에서 기억해요.")
-            : L10n.render("인터넷 중계에 연결되어 있지 않아 지금은 중계를 사용할 수 없어요.")
+        return relayAvailable ? relayChoiceNote : L10n.render("인터넷 중계에 연결되어 있지 않아 지금은 중계를 사용할 수 없어요.")
     }
 
     var detail: String {

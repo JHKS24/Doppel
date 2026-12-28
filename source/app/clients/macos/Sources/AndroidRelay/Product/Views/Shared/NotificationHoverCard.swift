@@ -6,6 +6,7 @@ extension RelayMetrics.Size {
 
 enum NotificationHoverCardTiming {
     static let showDelay: Duration = .milliseconds(400)
+    static let crossingDelay: Duration = .milliseconds(200)
 }
 
 struct NotificationHoverCard<Icon: View>: View {
@@ -14,16 +15,23 @@ struct NotificationHoverCard<Icon: View>: View {
     let bodyText: String
     @ViewBuilder var icon: () -> Icon
 
+    private var text: some View {
+        VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
+            Text(appName).font(.caption).foregroundStyle(.secondary)
+            if !title.isEmpty { Text(title).font(.body.weight(.semibold)) }
+            if !bodyText.isEmpty { Text(bodyText).font(.body).foregroundStyle(.secondary) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: RelayMetrics.Spacing.l) {
             icon()
-            VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
-                Text(appName).font(.caption).foregroundStyle(.secondary)
-                if !title.isEmpty { Text(title).font(.body.weight(.semibold)) }
-                if !bodyText.isEmpty { Text(bodyText).font(.body).foregroundStyle(.secondary) }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            ViewThatFits(in: .vertical) {
+                text
+                ScrollView { text }
+            }.frame(maxHeight: RelayMetrics.Size.notificationPictureMax)
         }
         .padding(RelayMetrics.Spacing.l)
         .frame(width: RelayMetrics.Size.hoverCardMaxWidth)
@@ -77,19 +85,26 @@ private struct NotificationHoverCardPresenter<Card: View>: ViewModifier {
     @State private var shown = false
     @State private var pending: Task<Void, Never>?
 
+    @State private var onRow = false
+    @State private var onCard = false
+
+    private func hover(row: Bool, card: Bool) {
+        onRow = row
+        onCard = card
+        let inside = row || card
+        pending?.cancel()
+        guard enabled, inside != shown else { return }
+        pending = Task { @MainActor in
+            try? await Task.sleep(
+                for: inside ? NotificationHoverCardTiming.showDelay : NotificationHoverCardTiming.crossingDelay)
+            if !Task.isCancelled { shown = inside }
+        }
+    }
+
     func body(content: Content) -> some View {
         content
-            .onHover { inside in
-                pending?.cancel()
-                guard inside, enabled else {
-                    shown = false
-                    return
-                }
-                pending = Task { @MainActor in
-                    try? await Task.sleep(for: NotificationHoverCardTiming.showDelay)
-                    if !Task.isCancelled { shown = true }
-                }
-            }
+            .onHover { hover(row: $0, card: onCard) }
+            .onChange(of: shown) { _, now in if !now { onCard = false } }
             .onChange(of: enabled) { _, now in
                 if !now {
                     pending?.cancel()
@@ -100,6 +115,8 @@ private struct NotificationHoverCardPresenter<Card: View>: ViewModifier {
                 pending?.cancel()
                 shown = false
             }
-            .popover(isPresented: $shown, attachmentAnchor: .rect(.bounds), arrowEdge: .top) { card() }
+            .popover(isPresented: $shown, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                card().onHover { hover(row: onRow, card: $0) }
+            }
     }
 }

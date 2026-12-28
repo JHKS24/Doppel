@@ -20,7 +20,7 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
-import local.androidrelay.companion.R
+import local.androidrelay.companion.ConnectionBarUpdate
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -374,7 +374,7 @@ class GuardAccessibilityService : AccessibilityService() {
         val release = PendingIntent.getBroadcast(this, 819,
             Intent(this, GuardReleaseReceiver::class.java).setAction("release"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val settings = PendingIntent.getActivity(this, 820, Intent(this, GuardSettingsActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val notification = Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.product_notification)
+        val notification = ConnectionBarUpdate.builder(this, CHANNEL)
             .setContentTitle(UiText.text("폰 화면 보호 중")).setContentText(UiText.text("원을 오른쪽 끝까지 밀면 가리기가 해제돼요."))
             .setContentIntent(settings).setOngoing(true).setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_SECRET)

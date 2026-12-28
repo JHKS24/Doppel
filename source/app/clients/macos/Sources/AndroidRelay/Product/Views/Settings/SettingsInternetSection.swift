@@ -149,12 +149,9 @@ extension Tailscale.Status {
 }
 
 enum InternetConnectionLine {
-    static func text(_ internet: MobileDataController.State, card: V4DeviceCard.State, suspended: Bool, enabled: Bool)
-        -> String
-    {
+    static func text(_ internet: MobileDataController.State, card: V4DeviceCard.State, enabled: Bool) -> String {
         guard enabled else { return internet.label }
         if let stopped = V4DeviceCard.stopMessage(card, hasItems: false) { return stopped }
-        if suspended { return L10n.render("쉬는 중, Mac이 폰 핫스팟에 연결됨") }
         if case .failed = internet { return internet.label }
         switch card {
         case .searching(_, .macOffline?): return PhoneGap.macOffline.title
@@ -316,7 +313,6 @@ struct SettingsInternetSection: View {
                     L10n.render("인터넷 연결 상태"),
                     value: InternetConnectionLine.text(
                         mobile.state, card: state,
-                        suspended: mobile.internetConnectionSuspended,
                         enabled: prefs.policy.automaticTransport || prefs.policy.connectionMode == .mobileData))
             }
             if mobile.phoneUpdateRequired { Text(L10n.render("폰 앱을 업데이트해 주세요. 현재 인터넷 연결은 이전 프로토콜을 써요.")) }
@@ -348,7 +344,7 @@ struct SettingsInternetSection: View {
             Text(L10n.render("인터넷 연결"))
         } footer: {
             if !root.isPhone {
-                Text(L10n.render("폰이 밖에 있을 때 쓰는 연결이에요. 꺼도 USB, 같은 Wi-Fi, 폰 핫스팟 연결은 그대로예요."))
+                Text(L10n.render("폰이 밖에 있을 때 쓰는 연결이에요. 꺼도 USB, 같은 Wi-Fi, 핫스팟 연결은 그대로예요."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

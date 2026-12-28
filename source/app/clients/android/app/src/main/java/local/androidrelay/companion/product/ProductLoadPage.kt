@@ -10,6 +10,7 @@ internal class ProductLoadPage(private val activity: Activity, private val ui: P
     private val theme = ui.theme
     private val app = activity.applicationContext
     private val metrics = ui.column()
+    private val figures = ui.column()
     private val moment = ui.line("")
     private val number = ui.bigFigure("--")
     private val highest = ui.line("").apply { fontFeatureSettings = ProductBasicParts.TABULAR }
@@ -52,7 +53,7 @@ internal class ProductLoadPage(private val activity: Activity, private val ui: P
             marginStart = -theme.dp(ProductTheme.GUTTER)
             marginEnd = -theme.dp(ProductTheme.GUTTER)
         })
-        addView(ui.column().apply {
+        addView(figures.apply {
             setPadding(side, theme.dp(22), side, theme.dp(22))
             addView(moment)
             addView(LinearLayout(activity).apply {
@@ -63,8 +64,7 @@ internal class ProductLoadPage(private val activity: Activity, private val ui: P
             addView(chart, LayoutParams(-1, -2).apply { topMargin = theme.dp(12) })
             addView(note, LayoutParams(-1, -2).apply { topMargin = theme.dp(12) })
         })
-        addView(periods, LayoutParams(-1, -2))
-        addView(ui.space(14))
+        addView(periods, LayoutParams(-1, -2).apply { bottomMargin = theme.dp(16) })
         addView(comparison)
         addView(ui.panel(record, background))
         addView(ui.space(14))
@@ -72,7 +72,6 @@ internal class ProductLoadPage(private val activity: Activity, private val ui: P
         addView(ui.space(14))
         addView(ui.panel(ui.row(UiText.text("기록 지우기"), mark = ProductMark.NONE, action = ::confirmClear)))
         bind()
-        show()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -96,6 +95,7 @@ internal class ProductLoadPage(private val activity: Activity, private val ui: P
     }
 
     private fun load() {
+        if (tabsFor.isNullOrEmpty()) return stop()
         val ticket = ++request
         ProductResourceMonitor.history(activity, period) { found ->
             if (ticket != request || activity.isFinishing || activity.isDestroyed) return@history
@@ -110,7 +110,8 @@ internal class ProductLoadPage(private val activity: Activity, private val ui: P
         val current = found?.current
         val count = ProductLoadBin.count(period)
         bins = current?.let { ProductLoadBin.of(it, metric, count) }.orEmpty()
-        val before = found?.let { ProductLoadBin.of(it.previous, metric, count) }.orEmpty()
+        val comparison = found?.takeIf { it.current.canCompare(metric, it.previous) }
+        val before = comparison?.let { ProductLoadBin.of(it.previous, metric, count) }.orEmpty()
         val top = ProductLoadWords.ceiling(metric, (bins + before).mapNotNull { it.average }.maxOrNull() ?: 0.0)
         val measured = bins.any { it.average != null }
         chart.show(ProductLoadChart.Data(
@@ -127,7 +128,7 @@ internal class ProductLoadPage(private val activity: Activity, private val ui: P
         pick(null)
         note.text = found?.let { ProductLoadWords.problem(metric, it, ProductResourceMonitor.options(activity).recordEnabled) }.orEmpty()
         note.visibility = if (note.text.isEmpty()) View.GONE else View.VISIBLE
-        compare(found)
+        compare(comparison)
     }
 
     private fun pick(index: Int?) {
@@ -182,11 +183,15 @@ internal class ProductLoadPage(private val activity: Activity, private val ui: P
         capacity.showValue(UiText.format("{0} MB", options.maximumBytes / MEGABYTE))
         val shown = ProductLoadWords.shown(options)
         chosen.showValue(UiText.format("{0}개 중 {1}개", ProductResourceMetric.entries.size, shown.size))
-        if (metric !in shown) metric = shown.first()
         if (tabsFor == shown) return
         tabsFor = shown
         metrics.removeAllViews()
+        val visibility = if (shown.isEmpty()) GONE else VISIBLE
+        listOf(figures, periods, comparison).forEach { it.visibility = visibility }
+        if (visibility == GONE) return
+        if (metric !in shown) metric = shown.first()
         metrics.addView(ui.tabs(shown.map(ProductLoadWords::label), shown.indexOf(metric)) { metric = shown[it]; show() })
+        show()
     }
 
     private fun chooseInterval() {
@@ -210,12 +215,12 @@ internal class ProductLoadPage(private val activity: Activity, private val ui: P
     }
 
     private fun chooseMetrics() {
-        fun shown() = ProductLoadWords.shown(ProductResourceMonitor.options(activity)).toSet()
+        fun shown() = ProductResourceMonitor.options(activity).visibleMetrics
         lateinit var rows: List<ProductRow>
         rows = ProductResourceMetric.entries.map { item ->
             ui.switchRow(ProductLoadWords.label(item), item in shown(), ProductLoadWords.detail(item)) { on ->
                 if (applying) return@switchRow
-                change { it.copy(visibleMetrics = if (on) shown() + item else shown() - item) }
+                change { it.copy(visibleMetrics = if (on) it.visibleMetrics + item else it.visibleMetrics - item) }
                 val now = shown()
                 applying = true
                 try { rows.zip(ProductResourceMetric.entries) { row, metric -> row.toggle?.isChecked = metric in now } } finally { applying = false }

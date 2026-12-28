@@ -63,14 +63,23 @@ internal class HelperChatGPTProvider(private val files:HelperFileIO,private val 
         return id
     }
     suspend fun registration():JSONObject? = withContext(Dispatchers.IO) {
-        meta().takeIf {it.has("clientID") && it.optString("email").isNotEmpty() && it.has("sub")}
+        meta().takeIf {!signedOut && !it.optBoolean("signedOut") && it.has("clientID") && it.optString("email").isNotEmpty() && it.has("sub")}
             ?.let {obj("clientID" to it.getString("clientID"),"email" to it.getString("email"),"sub" to it.getString("sub"))}
     }
-    suspend fun learnPeerRegistration(value:JSONObject) = withContext(Dispatchers.IO) {
-        val id=value.getString("clientID");require(id.startsWith("oaiapp_") && id.length<=256)
-        val email=value.getString("email");val sub=value.getString("sub")
-        require(email.length in 1..320 && sub.length in 1..512)
-        updateMeta {it.put("sharedClientID",id).put("sharedEmail",email).put("sharedSub",sub)}
+    suspend fun learnPeerRegistration(value:JSONObject?) = withContext(Dispatchers.IO) {
+        val shared=value?.let {
+            val id=it.getString("clientID");require(id.startsWith("oaiapp_") && id.length<=256)
+            val email=it.getString("email");val sub=it.getString("sub")
+            require(email.length in 1..320 && sub.length in 1..512)
+            obj("sharedClientID" to id,"sharedEmail" to email,"sharedSub" to sub)
+        } ?: JSONObject()
+        synchronized(metadataLock) {
+            val current=meta();val keys=listOf("sharedClientID","sharedEmail","sharedSub")
+            if (keys.any {current.stringOrNull(it)!=shared.stringOrNull(it)}) {
+                keys.forEach {current.put(it,shared.opt(it))}
+                write(current)
+            }
+        }
     }
     override suspend fun status():HelperPlanStatus = withContext(Dispatchers.IO) {
         try {
@@ -198,7 +207,7 @@ internal class HelperChatGPTProvider(private val files:HelperFileIO,private val 
             } catch (_:CancellationException) {
             } catch (e:HelperSignInException) {
                 if (epoch!=signInEpoch) return@launch
-                if (e.code==HelperSignInFailure.INVALID_CLIENT && shared!=null) {
+                if (e.code==HelperSignInFailure.INVALID_CLIENT && clientID!="dynamic_agent_client") {
                     updateMeta {it.remove("pendingClientID")}
                     runCatching {begin(true,true)}.onFailure {signInMutable.value=HelperSignInPhase.Failed(HelperSignInFailure.STORE_ERROR)}
                 } else if (e.code==HelperSignInFailure.INVALID_GRANT && !skipCancel) {
@@ -218,16 +227,15 @@ internal class HelperChatGPTProvider(private val files:HelperFileIO,private val 
     suspend fun signOutChatGPT():HelperSignOutResult {
         cancelSignIn();signedOut=true
         return gate.withLock {
-            val current=runCatching {token()}.getOrNull()
             val value=runCatching {
-                if (current==null) return@runCatching false
+                val current=token() ?: return@runCatching true
                 val discovery=discovery();val endpoint=HelperOIDC.endpoint(discovery,"revocation_endpoint")
                 val response=request(HelperAuthRequest(endpoint,"POST",HelperAuthPurpose.REVOCATION,
                     mapOf("token" to current.getString("refreshToken"),"token_type_hint" to "refresh_token","client_id" to meta().getString("clientID")),setOf(endpoint)))
                 response.status==200
             }.getOrDefault(false)
             val deleted=runCatching {secure.delete()}.isSuccess
-            val remembered=runCatching {updateMeta {it.put("signInRequired",false).put("signedOut",true)}}.isSuccess
+            val remembered=runCatching {updateMeta {it.put("signInRequired",false).put("signedOut",true).remove("pendingClientID")}}.isSuccess
             failedUnreadable=false
             signInMutable.value=HelperSignInPhase.Idle;changed?.invoke()
             if (value && deleted && remembered) HelperSignOutResult.REVOKED else HelperSignOutResult.UNCONFIRMED

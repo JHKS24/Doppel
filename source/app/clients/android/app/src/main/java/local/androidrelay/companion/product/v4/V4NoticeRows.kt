@@ -5,11 +5,9 @@ import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.CompoundButton
 import android.widget.LinearLayout
 import local.androidrelay.companion.UiText
 import local.androidrelay.companion.product.DoppLevel
-import local.androidrelay.companion.product.DoppReminderAction
 import local.androidrelay.companion.product.DoppReminderBook
 import local.androidrelay.companion.product.DoppReminderItem
 import local.androidrelay.companion.product.DoppReminderRules
@@ -20,7 +18,6 @@ import local.androidrelay.companion.product.ProductComponents
 import local.androidrelay.companion.product.ProductReach
 import local.androidrelay.companion.product.ProductTheme
 import local.androidrelay.companion.product.ProductType
-import local.androidrelay.companion.relay.DoppPhoneFailure
 
 internal class V4NoticeRows(private val activity: Activity, private val ui: ProductComponents, private val sheets: V4NoticeSheets) {
     private val theme = ui.theme
@@ -35,7 +32,8 @@ internal class V4NoticeRows(private val activity: Activity, private val ui: Prod
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = theme.dp(4) })
             source(item, record, book)?.let { addView(ui.line(it), LinearLayout.LayoutParams(-1, -2).apply { topMargin = theme.dp(6) }) }
         }
-        return ticked(press(words, item.appID ?: record?.appID) { sheets.thing(item.id) }, done(item)).apply {
+        val row = press(words, item.appID ?: record?.appID) { sheets.thing(item.id) }
+        return ticked(row, done(item), row).apply {
             setPadding(0, if (headed) 0 else theme.dp(12), 0, theme.dp(12))
             layoutParams = ui.edge()
         }
@@ -58,11 +56,13 @@ internal class V4NoticeRows(private val activity: Activity, private val ui: Prod
             }
         }
         val row = press(line, item.appID ?: record?.appID) { sheets.thing(item.id) }
+        if (item.endedAt != null) return row
         if (level == DoppLevel.HIGH && Build.VERSION.SDK_INT >= 30) row.stateDescription = UiText.text("중요")
-        return ticked(row, done(item))
+        return ticked(row, done(item), row)
     }
 
-    fun notice(record: DoppSortedRecord, now: Long, waiting: Boolean = false): View {
+    fun notice(original: DoppSortedRecord, now: Long, waiting: Boolean = false): View {
+        val record = original.forDisplay(now)
         val name = V4NoticeWords.name(record)
         val time = ui.caption(DoppReminderRules.stamp(record.date, now, korean, twentyFour)).apply { fontFeatureSettings = "tnum" }
         val head = ui.text(if (name == record.app) name else ui.noted(name, record.app), strong = true)
@@ -93,30 +93,19 @@ internal class V4NoticeRows(private val activity: Activity, private val ui: Prod
             }
         } ?: body
         if (!waiting) return content
-        return ticked(content, tick(UiText.format("{0}, 읽음으로 표시", name)) { DoppReminders.see(activity, record.id) })
+        return ticked(content, tick(UiText.format("{0}, 읽음으로 표시", name)) { sheets.read(record.id) }, body)
     }
 
-    private fun done(item: DoppReminderItem) = tick(UiText.format("{0} 완료로 표시", item.title)) {
-        DoppReminders.act(activity, item.id, DoppReminderAction.DONE)
-    }
+    private fun done(item: DoppReminderItem) = tick(UiText.format("{0} 완료로 표시", item.title)) { sheets.done(item.id) }
 
-    private fun tick(label: String, run: () -> DoppPhoneFailure?): View {
-        lateinit var check: CompoundButton
-        check = ui.check(false, label) { on ->
-            if (on) run()?.let {
-                check.isChecked = false
-                sheets.result(it)
-            }
-        }
-        return check
-    }
+    private fun tick(label: String, run: () -> Unit) = ui.check(false, label) { on -> if (on) run() }
 
-    private fun ticked(content: View, check: View) = LinearLayout(activity).apply {
+    private fun ticked(content: View, check: View, row: View) = LinearLayout(activity).apply {
         gravity = Gravity.CENTER_VERTICAL
         minimumHeight = theme.dp(60)
         addView(content, LinearLayout.LayoutParams(0, -2, 1f))
         addView(check, LinearLayout.LayoutParams(-2, -2).apply { marginStart = theme.dp(4); marginEnd = theme.dp(ProductTheme.GUTTER) - theme.dp(3) })
-        touchDelegate = ProductReach(this, { it.set(content.right, 0, width, height) }) { listOf(check) }
+        touchDelegate = ProductReach(this, { it.set(0, 0, width, height) }) { listOf(row) }
     }
 
     private fun press(content: View, appID: String?, end: Int = INSIDE, open: () -> Unit) = LinearLayout(activity).apply {

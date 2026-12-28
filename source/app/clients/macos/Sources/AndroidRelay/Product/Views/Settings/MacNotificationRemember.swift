@@ -80,6 +80,11 @@ enum MacNotificationRemember {
         do {
             try await editor.setGrant(pairingID, preview: preview, scope: .connection)
             return .connectionOnly
+        } catch MacControlErrorCode.permissionDenied {
+            do {
+                try await editor.removeSaved(pairingID: pairingID)
+                return .removed
+            } catch { return .failed(removingSaved: true) }
         } catch { return .failed(removingSaved: true) }
     }
 

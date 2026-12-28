@@ -9,6 +9,7 @@ internal interface UiShellCallbacks {
     fun sendClipboard(asked: Boolean = false)
     fun requestAccess(feature: String?, enabling: Boolean = false)
     fun beginContacts()
+    fun beginBluetooth()
     fun beginConnectionNotice()
     fun askMorePhotos()
     fun chooseFileAccess()

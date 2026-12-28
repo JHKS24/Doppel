@@ -3,7 +3,10 @@ import AppKit
 import SwiftUI
 
 struct V4SwitchToggleStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View { V4SwitchRow(configuration: configuration) }
+    var showsLabel = true
+    func makeBody(configuration: Configuration) -> some View {
+        V4SwitchRow(configuration: configuration, showsLabel: showsLabel)
+    }
 }
 
 enum V4SwitchLook {
@@ -16,6 +19,7 @@ enum V4SwitchLook {
 
 private struct V4SwitchRow: View {
     let configuration: ToggleStyleConfiguration
+    let showsLabel: Bool
     @Environment(\.isEnabled) private var enabled
     @Environment(\.relayActionFill) private var fill
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -25,7 +29,10 @@ private struct V4SwitchRow: View {
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { configuration.isOn.toggle() }
         } label: {
             HStack(spacing: RelayMetrics.Spacing.m) {
-                V4SwitchLabel(label: configuration.label)
+                if showsLabel {
+                    configuration.label
+                    Spacer(minLength: RelayMetrics.Spacing.m)
+                }
                 track
             }
             .frame(minHeight: RelayMetrics.Size.compactRow)
@@ -58,36 +65,15 @@ private struct V4SwitchButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { configuration.label }
 }
 
-private struct V4SwitchLabel<Label: View>: View {
-    let label: Label
-    var body: some View {
-        if #available(macOS 15.0, *) {
-            Gate(label: label)
-        } else {
-            label
-            Spacer(minLength: RelayMetrics.Spacing.m)
-        }
-    }
-    @available(macOS 15.0, *)
-    private struct Gate: View {
-        let label: Label
-        @Environment(\.labelsVisibility) private var visibility
-        var body: some View {
-            if visibility != .hidden {
-                label
-                Spacer(minLength: RelayMetrics.Spacing.m)
-            }
-        }
-    }
-}
-
 extension View {
     func settingsSwitch() -> some View { modifier(SettingsSwitchStyle()) }
+    func settingsSwitchOnly() -> some View { labelsHidden().modifier(SettingsSwitchStyle(showsLabel: false)) }
 }
 
 private struct SettingsSwitchStyle: ViewModifier {
+    var showsLabel = true
     @Environment(\.settingsV4) private var v4
     func body(content: Content) -> some View {
-        if v4 { content.toggleStyle(V4SwitchToggleStyle()) } else { content.toggleStyle(.switch) }
+        if v4 { content.toggleStyle(V4SwitchToggleStyle(showsLabel: showsLabel)) } else { content.toggleStyle(.switch) }
     }
 }

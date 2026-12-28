@@ -131,9 +131,8 @@ struct MirrorLabUnlockReply: Codable {
                 guard let path = command.path, let document = archive.paths[path] else {
                     throw MirrorLabUnlockMacroError.notConfigured
                 }
-                guard let geometry = document.captureGeometry else { throw MirrorLabUnlockMacroError.invalidRecording }
                 var packets: [RecordedUnlockPacket]
-                do { packets = try geometry.packets(document, token: 1) } catch {
+                do { packets = try document.packets(token: 1, on: document.captureGeometry) } catch {
                     throw MirrorLabUnlockMacroError.invalidRecording
                 }
                 for index in packets.indices { packets[index].clear() }

@@ -74,15 +74,7 @@ extension ProductRoot {
                     guard let self, let itemID = automation.appliedHistoryItemID else { return }
                     clipboardHistory.markSentToPhone(id: itemID)
                 }
-                if receiveEnabled {
-                    backgroundClipboard.reconcile(
-                        enabled: true, status: service.status,
-                        serial: connection.selectedDevice.flatMap { $0.isReady ? $0.serial : nil },
-                        adbURL: connection.tool(.adb).executableURL,
-                        approvedUSB: connection.adbSnapshot.map {
-                            $0.device.transport == .usb && connection.isMainLocalDevice($0.device)
-                        } == true)
-                }
+                if receiveEnabled { backgroundClipboard.reconcile(service: service) }
                 let receiveKey = service.status.flatMap {
                     ClipboardReceiveRevisionGate.key(
                         device: $0.deviceID,
@@ -132,7 +124,7 @@ extension ProductRoot {
         ClipboardReceiptLedger.shared.recordExternalChange(changeCount: count)
         clipboardGate.recordExternalChange(changeCount: count)
         pendingAutomaticClipboard = nil
-        clipboardHistory.automation.reset(changeCount: count - 1)
+        clipboardHistory.automation.baseline(changeCount: count - 1)
         clipboardHistory.automation.observe(
             changeCount: count, epoch: service.identityEpoch,
             historyEnabled: preferences.policy.permits(.clipboard),

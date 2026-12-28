@@ -11,12 +11,12 @@ import Foundation
     private var permissionEpoch = 0
     private var permission: Permission?
     private struct Permission: Equatable {
-        let device: String?, enabled: Bool?, authorized: Bool?
+        let device: String?, enabled: Bool?, authorized: Bool?, revision: Int64?
     }
     func observePermission(_ status: ProductStatus?) {
         let next = Permission(
             device: status?.deviceID, enabled: status?.policy["clipboard"],
-            authorized: status?.clipboardBackground?.authorized)
+            authorized: status?.clipboardBackground?.authorized, revision: status?.clipboardRevision)
         guard next != permission else { return }
         permission = next
         resumeAutomaticReads()
@@ -121,7 +121,6 @@ import Foundation
         try Task.checkCancellation()
         if mode == .automatic { receiving = true }
         defer { if mode == .automatic { receiving = false } }
-        let count = pasteboard.changeCount()
         let request = request ?? beginRequest(mode: mode)
         defer { request.finish() }
         guard let source = try await read() else { return Result(effect: .ignored) }
@@ -142,7 +141,6 @@ import Foundation
         }
         if mode == .baseline, source.value?.explicitOneTimeSensitive != true {
             guard request.isCurrent else { return Result(effect: .rejectedWrite) }
-            guard pasteboard.changeCount() == count else { throw SharingError.clipboardChanged }
             appliedTokens[source.device] = source.value?.token
             baselineTokens[source.device] = source.value?.token
             ledger.record(device: source.device, revision: source.value?.revision, receipt: .baseline)

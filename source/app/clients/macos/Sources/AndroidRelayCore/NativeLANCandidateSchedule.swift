@@ -29,7 +29,7 @@ public struct NativeLANCandidateSchedule: Sendable {
         failures = failures.filter { !$0.value.compatibility }
     }
     public func nextRecoveryDelay(now: TimeInterval) -> TimeInterval? {
-        discovered.compactMap { failures[$0] }.filter { !$0.persistent && $0.attempts < 3 }
+        discovered.compactMap { failures[$0] }.filter { !$0.persistent && $0.attempts <= 3 }
             .map { max(0, $0.retryAt - now) }.min()
     }
     public mutating func select(

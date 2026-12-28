@@ -342,7 +342,7 @@ sc_screen_draw_texture(SDL_Renderer *renderer, SDL_Texture *texture,
 SDL_Surface *
 sc_screen_read_frame(struct sc_screen *screen) {
     SDL_Texture *texture = screen->tex.texture;
-    if (!screen->video || screen->disconnected || !texture
+    if (!screen->video || !texture
             || screen->tex.texture_type != SC_TEXTURE_TYPE_FRAME
             || !screen->content_size.width || !screen->content_size.height) {
         return NULL;

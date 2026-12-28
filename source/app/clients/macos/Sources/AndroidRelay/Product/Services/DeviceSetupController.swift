@@ -15,7 +15,10 @@ import Foundation
             self == .ready ? .connect : self == .connect && wireless ? .pair : .prepare
         }
     }
-    @Published var stage: Stage = .prepare
+    @Published var stage: Stage = .prepare { didSet { if stage != .ready { cancelOpening() } } }
+    @Published private(set) var openingScreen = false
+    @Published private(set) var screenNeed: PhoneControlNeed?
+    private var opening: Task<Void, Never>?
     @Published private(set) var busy = false
     @Published var connectedInstallBusy = false
     var installBusy: Bool { busy || connectedInstallBusy }
@@ -87,6 +90,30 @@ import Foundation
         problem = nil
         pairingResult = nil
         readiness.reset()
+    }
+
+    func openPhoneScreen(
+        on device: @escaping @MainActor () -> String?,
+        turnOn: @escaping @MainActor () async -> PhoneControlNeed?, opened: @escaping @MainActor () -> Void
+    ) {
+        guard !openingScreen else { return }
+        let target = device()
+        openingScreen = true
+        opening = Task {
+            let need = await turnOn()
+            guard !Task.isCancelled else { return }
+            openingScreen = false
+            guard device() == target else { return }
+            screenNeed = need
+            if need == nil { opened() }
+        }
+    }
+
+    func cancelOpening() {
+        opening?.cancel()
+        opening = nil
+        openingScreen = false
+        screenNeed = nil
     }
 
     func discover(quietly: Bool = false) async {
@@ -172,9 +199,7 @@ import Foundation
     }
 
     func connect(address: String) async {
-        let endpoint =
-            allowsRoutedConnectionAddress
-            ? WirelessSetupContract.explicitEndpoint(address) : WirelessSetupContract.endpoint(address)
+        let endpoint = WirelessSetupContract.endpoint(address)
         guard !installBusy else { return }
         guard let endpoint,
             pairedHost == nil || pairedHost == endpoint.host
@@ -228,7 +253,7 @@ import Foundation
         problem = nil
         localUpdateResult = nil
         localUpdateDeviceID =
-            pairings.value.devices.first { $0.adbSerials.contains(serial) }?.deviceID
+            pairings.value.devices.first { $0.matches(serial: serial) }?.deviceID
             ?? (connection.localRecoverySnapshot?.device.serial == serial ? connection.currentMainDeviceID : nil)
         defer { busy = false }
         do {
@@ -339,13 +364,13 @@ import Foundation
             executableURL: adb, arguments: CompanionUpdateContract.installedVersionArguments(serial: serial))
         guard installed.exitCode == 0 else { throw SetupError.install }
         let version = CompanionUpdateContract.parseInstalledVersionCode(installed.standardOutput)
-        guard version != nil || installed.combinedOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard version != nil || !CompanionUpdateContract.listsCompanion(installed.standardOutput) else {
             throw SetupError.install
         }
         if version == nil || version! < artifact.manifest.versionCode {
             message = L10n.render("폰 앱 설치 중, 기존 데이터 유지")
             let path = CompanionUpdateContract.remoteAPKPath(transferID: UUID())
-            let owner = pairings.value.devices.first { $0.adbSerials.contains(serial) }?.deviceID
+            let owner = pairings.value.devices.first { $0.matches(serial: serial) }?.deviceID
             if let owner { try? await cleanupJournal?.add(device: owner, path: path) }
             do {
                 let push: CommandResult
@@ -387,7 +412,7 @@ import Foundation
             else {
                 throw SetupError.install
             }
-            if let paired = pairings.main, paired.adbSerials.contains(serial), let deviceID = paired.deviceID {
+            if let paired = pairings.main, paired.matches(serial: serial), let deviceID = paired.deviceID {
                 Task { [weak mobile] in _ = try? await mobile?.restoreScreenHelper(deviceID: deviceID) }
             }
         }

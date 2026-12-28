@@ -17,7 +17,7 @@ internal class MacOutputPicker(private val activity: Activity, private val ui: P
         var awaiting = true
         var sawBusy = false
         var revision: String? = null
-        var selectionFrom: String? = null
+        var selectionID: String? = null
         var failure: String? = null
         var renderedKey: Any? = null
     }
@@ -58,7 +58,7 @@ internal class MacOutputPicker(private val activity: Activity, private val ui: P
         p.mode = Mode.LOADING
         p.awaiting = true
         p.revision = null
-        p.selectionFrom = null
+        p.selectionID = null
         p.failure = null
         p.sawBusy = false
         MacControlClient.requestAudioOutputs()
@@ -77,7 +77,7 @@ internal class MacOutputPicker(private val activity: Activity, private val ui: P
         val revision = p.revision
         if (open !== p || p.epoch != epoch || p.awaiting || revision == null || unavailable(last) != null || device.id == last.selectedOutputID) return
         p.awaiting = true
-        p.selectionFrom = revision
+        p.selectionID = device.id
         p.failure = null
         p.sawBusy = false
         MacControlClient.setAudioOutput(device.id, revision)
@@ -102,16 +102,16 @@ internal class MacOutputPicker(private val activity: Activity, private val ui: P
             else if (p.sawBusy) {
                 p.awaiting = false
                 p.sawBusy = false
-                val from = p.selectionFrom
+                val requested = p.selectionID
                 val fresh = state.outputRevision
-                p.selectionFrom = null
-                if (fresh != null && state.audioOutputs.isNotEmpty() && (from == null || fresh != from)) {
+                p.selectionID = null
+                if (confirmsSelection(state, requested)) {
                     p.mode = Mode.LIST
                     p.revision = fresh
                 } else {
                     p.mode = Mode.ERROR
                     p.revision = null
-                    p.failure = if (from == null && fresh != null) "" else state.message
+                    p.failure = if (requested == null && fresh != null) "" else state.message
                 }
             }
         }
@@ -158,6 +158,12 @@ internal class MacOutputPicker(private val activity: Activity, private val ui: P
             else -> null
         }
 
-        fun chosen(state: MacControlUiState): String? = state.audioOutputs.firstOrNull { it.id == state.selectedOutputID }?.name
+        fun chosen(state: MacControlUiState, previous: String? = null): String? =
+            state.audioOutputs.firstOrNull { it.id == state.selectedOutputID }?.name
+                ?: previous?.takeIf { state.selectedOutputID == null && busy(state) }
+
+        fun confirmsSelection(state: MacControlUiState, requested: String?): Boolean =
+            state.outputRevision != null && state.audioOutputs.isNotEmpty() &&
+                (requested == null || state.selectedOutputID == requested)
     }
 }

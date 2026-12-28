@@ -5,6 +5,7 @@ import local.androidrelay.companion.relay.RelayPageRead
 internal object MessageThreadInventoryReader {
     const val BATCH_SIZE = 100
     private const val MAX_BYTES = 32 * 1024 * 1024
+    val messageIDOrder = compareByDescending<String> { it.startsWith("mms-") }.thenBy { it.length }.thenBy { it }
     data class Latest(val id: String, val date: Long, val box: Int, val subject: String = "")
     class Thread {
         var sms: Latest? = null
@@ -12,7 +13,21 @@ internal object MessageThreadInventoryReader {
         var unread = 0
         var incoming = 0L
         var outgoing = 0L
-        val smsWins get() = sms != null && (mms == null || sms!!.date >= mms!!.date)
+        var chat: ChatStoreReader.Latest? = null
+        val chatWins: Boolean get() {
+            val latest = chat ?: return false
+            if (latest.date < (mms?.date ?: -1)) return false
+            val text = sms ?: return true
+            return latest.date > text.date || latest.date == text.date && messageIDOrder.compare(latest.messageID, text.id) > 0
+        }
+        val smsWins get() = sms != null && !chatWins && (mms == null || sms!!.date >= mms!!.date)
+        fun add(other: ChatStoreReader.Thread) {
+            chat = other.latest
+            check(unread <= Int.MAX_VALUE - other.unread) { "size" }
+            unread += other.unread
+            incoming = maxOf(incoming, other.incoming)
+            outgoing = maxOf(outgoing, other.outgoing)
+        }
     }
     fun id(value: Long): String {
         require(value in 0..999_999_999_999_999_999L) { "invalid" }
@@ -37,7 +52,7 @@ internal object MessageThreadInventoryReader {
                     val messageID = c.getLong(0); val threadID = c.getLong(1)
                     val sourceDate = c.getLong(2); val kind = c.getInt(3)
                     if (messageID !in 0..999_999_999_999_999_999L || threadID !in 0..999_999_999_999_999_999L ||
-                        sourceDate < 0 || (mms && sourceDate > Long.MAX_VALUE / 1000) || kind !in 1..(if(mms)4 else 6)) continue
+                        sourceDate < 0 || (mms && sourceDate > Long.MAX_VALUE / 1000) || kind !in 1..(if (mms) 5 else 6)) continue
                     val message = id(messageID); val thread = id(threadID)
                     require(thread in ids) { "invalid" }
                     val date = if (mms) sourceDate * 1000 else sourceDate

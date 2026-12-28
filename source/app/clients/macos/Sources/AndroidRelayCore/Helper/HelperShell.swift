@@ -42,16 +42,7 @@ public struct HelperShell: Sendable {
     }
 
     public func result(stdout: Data, stderr: Data, metadata: HelperShellResultMetadata) throws -> HelperShellResult {
-        let filtered = HelperShellContentPolicy.filter(stdout: stdout, stderr: stderr)
-        var facts = metadata.facts
-        if filtered.protectedContentWithheld { facts.append(.protectedContentWithheld) }
-        if filtered.bulkDataWithheld { facts.append(.bulkDataWithheld) }
-        let safe = HelperShellResultMetadata(
-            state: metadata.state, exitCode: metadata.exitCode, observedSignal: metadata.observedSignal,
-            timedOut: metadata.timedOut, truncated: metadata.truncated, elapsedMs: metadata.elapsedMs,
-            stageExitCodes: metadata.stageExitCodes, facts: HelperShellResultFact.allCases.filter { facts.contains($0) }
-        )
-        return try HelperShellResult.make(stdout: filtered.stdout, stderr: filtered.stderr, metadata: safe, mask: mask)
+        try HelperShellResult.make(stdout: stdout, stderr: stderr, metadata: metadata, mask: mask)
     }
 
     public func scan(_ text: String) throws -> [[String]] {
@@ -166,7 +157,12 @@ public struct HelperShell: Sendable {
             switch refusal.reason {
             case .secretAccess, .doppelPreferences, .doppelStorage:
                 throw HelperShellRejection(HelperShellReason(rawValue: refusal.reason.rawValue)!, hint: refusal.hint)
-            case .doppelProcess, .adbRouteRequired: ownerRequired = true
+            case .adbRouteRequired:
+                throw HelperShellRejection(
+                    .adbRouteRequired,
+                    hint: refusal.hint
+                        + " Send one adb shell command at a time, without ;, &&, $() or redirections such as 2>&1.")
+            case .doppelProcess: ownerRequired = true
             default: break
             }
         }

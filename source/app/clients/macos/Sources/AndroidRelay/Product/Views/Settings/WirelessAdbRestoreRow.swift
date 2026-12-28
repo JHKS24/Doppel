@@ -27,6 +27,10 @@ struct WirelessAdbRestoreRow: View {
             }
         }
         .task(id: deviceID) { await read() }
+        .onChange(of: deviceID) {
+            state = nil
+            failure = nil
+        }
     }
 
     private func read() async {
@@ -63,6 +67,7 @@ struct WirelessAdbRestoreRow: View {
                 guard deviceID == device else { return }
                 let reason = WirelessAdbRestoreWords.failure(error)
                 await read()
+                guard deviceID == device else { return }
                 if failure == nil { failure = reason }
             }
         }
@@ -70,7 +75,7 @@ struct WirelessAdbRestoreRow: View {
 }
 
 enum WirelessAdbRestoreWords {
-    enum Failure: Equatable { case unsupported, changedOwner, saveFailed, readFailed }
+    enum Failure: Equatable { case unsupported, changedOwner, notReady, saveFailed, readFailed }
 
     static let title = "폰 재시작 후 무선 디버깅 자동 복원"
     static let explanation =
@@ -80,13 +85,18 @@ enum WirelessAdbRestoreWords {
         if case ProductError.changedDevice = error { return .changedOwner }
         let text = String(describing: error).lowercased()
         if text.contains("capability") || text.contains("unsupported") { return .unsupported }
-        return reading ? .readFailed : .saveFailed
+        if reading { return .readFailed }
+        switch error {
+        case ProductError.remote("permission"), ProductError.remote("unavailable"): return .notReady
+        default: return .saveFailed
+        }
     }
 
     static func line(state: PhoneWirelessAdbRestoreConsent.State?, failure: Failure?, connected: Bool) -> String {
         switch failure {
         case .unsupported?: return L10n.render("폰 앱을 업데이트해야 이 기능을 쓸 수 있어요.")
         case .changedOwner?: return L10n.render("폰 연결이 바뀌었어요. 지금 연결된 폰을 확인해 주세요.")
+        case .notReady?: return L10n.render("지금은 복원할 수 없어요. 폰 연결과 개발자 옵션, 설정 권한을 확인해 주세요.")
         case .saveFailed?: return L10n.render("저장하지 못했어요. 다시 시도해 주세요.")
         case .readFailed?: return L10n.render("저장된 선택을 읽지 못했어요.")
         case nil: break

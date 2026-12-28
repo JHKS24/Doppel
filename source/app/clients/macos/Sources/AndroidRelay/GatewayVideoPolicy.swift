@@ -21,7 +21,7 @@ struct RawVideoSizePolicy {
             healthySince = nil
             return size
         }
-        if let lastSample, now - lastSample > 2 || now < lastSample {
+        if let lastSample, now - lastSample > 5 || now < lastSample {
             high = 0
             healthySince = nil
         }

@@ -127,7 +127,7 @@ actor HelperEngine {
         if let peer = await store.peerInstallation(binding: question.invocation.target.peerBinding) {
             context.knownLiterals[peer] = "기기"
         }
-        let saved = try await store.conversation(question.conversationID)
+        let saved = try await store.conversationTurns(question.conversationID, known: context.knownLiterals)
         let correspondence = try await store.correspondence(question.conversationID)
         var redactor = HelperRedactor(
             correspondence: correspondence, source: context.payload["header"]["source"].string == "phone" ? "폰" : "맥")
@@ -172,31 +172,34 @@ actor HelperEngine {
                 ]),
         ])
         let allTurns = try await materializeAttachments(
-            saved?["turns"].array ?? [], conversationID: question.conversationID, model: question.model)
+            saved, conversationID: question.conversationID, model: question.model)
+        let replay = HelperReplay(displayedAnswers: HelperHistory.answers(allTurns))
         let model = try await inference.choose(
-            question, shared: shared, fullAuthority: runMode == .fullAuthority, includePeerActions: includePeerActions
+            question, shared: shared, replay: replay, fullAuthority: runMode == .fullAuthority,
+            includePeerActions: includePeerActions
         ) { model in
             let value = try Self.fitted(
                 question, turns: allTurns, user: user, model: model, rules: self.rules,
-                local: self.store.installationID, fullAuthority: runMode == .fullAuthority,
+                local: self.store.installationID, replay: replay, fullAuthority: runMode == .fullAuthority,
                 includePeerActions: includePeerActions)
             return (value.history, value.reasoning)
         }
         let fitted = try Self.fitted(
             question, turns: allTurns, user: user, model: model, rules: rules, local: store.installationID,
-            fullAuthority: runMode == .fullAuthority, includePeerActions: includePeerActions)
+            replay: replay, fullAuthority: runMode == .fullAuthority, includePeerActions: includePeerActions)
         let turns = fitted.turns
         let body = try model.body(
             HelperRequestBuilder(
                 rules: rules, actions: Set(rules.actions.compactMap { $0["id"].string }),
                 fullAuthority: runMode == .fullAuthority, includePeerActions: includePeerActions,
                 webSearchEnabled: await store.setting("webSearchEnabled").bool ?? true),
-            effort: model.effort(question.effort), history: fitted.history)
+            effort: model.effort(question.effort), history: fitted.history, replay: replay)
         try Task.checkCancellation()
         prepared = Prepared(
             question: question, context: context, turns: turns, window: window, user: user, redactor: redactor)
         return .object([
-            "request": Self.previewCopy(body, redactor: redactor, known: context.knownLiterals),
+            "request": Self.previewCopy(
+                body, redactor: redactor, known: context.knownLiterals, answers: replay.displayedAnswers),
             "maskedCounts": .object(redactor.counts.mapValues { .int(Int64($0)) }),
             "maximumNanoUSD": .string(question.capNanoUSD), "retainedTurns": .int(Int64(turns.count)),
         ])
@@ -216,10 +219,16 @@ actor HelperEngine {
         -> HelperJSON
     {
         if let object = value.object, let id = object[HelperAttachmentReference.idKey]?.string {
-            guard let part = try await attachmentParts(conversationID, [id], model).first else {
-                throw HelperAttachmentFailure.notFound
+            do {
+                guard let part = try await attachmentParts(conversationID, [id], model).first else {
+                    throw HelperAttachmentFailure.notFound
+                }
+                return part
+            } catch is HelperAttachmentFailure {
+                let text = Self.missingAttachment + L10n.render("이전 첨부를 보내지 못함")
+                return HelperAttachmentReference.annotated(
+                    .object(["type": .string("input_text"), "text": .string(text)]), id: id)
             }
-            return part
         }
         if let object = value.object {
             var result = [String: HelperJSON]()
@@ -386,13 +395,20 @@ actor HelperEngine {
             var redactor = frozen.redactor
             var completeTurns = next?.turns ?? frozen.turns
             let carried = fullAuthority ? next.map { $0.replay.carriedToolFacts($0.history) } ?? [] : []
-            var selectionReplay = next?.replay ?? HelperReplay()
+            let earlier = HelperReplay(displayedAnswers: HelperHistory.answers(completeTurns))
+            var selectionReplay = next?.replay ?? earlier
             selectionReplay.appendAppFacts(carried)
             let includePeerActions = await peerActionsAvailable()
             var admissionFrom: HelperBilling?
             var admissionReason: HelperError?
+            var rounds = Int(execution.toolCallsUsed)
+            var largerThan = next?.previousOutput
+            let outputCeiling = next.map { $0.previousOutput * 2 } ?? 12000
             var model = try await inference.choose(
-                q, shared: shared, replay: selectionReplay, fullAuthority: fullAuthority,
+                q, shared: shared, previousInput: next?.input, previousTextEstimate: next?.textEstimate,
+                previousRoute: next?.route, output: outputCeiling, largerThan: largerThan,
+                finalOnly: !fullAuthority && rounds == 4,
+                replay: selectionReplay, historyReasoning: next?.turnReasoning ?? 0, fullAuthority: fullAuthority,
                 includePeerActions: includePeerActions,
                 selected: {
                     admissionFrom = $0
@@ -402,7 +418,7 @@ actor HelperEngine {
                 if let next, next.route == model.billing { return (next.history, 0) }
                 let value = try Self.fitted(
                     q, turns: completeTurns, user: frozen.user, model: model, rules: self.rules,
-                    local: self.store.installationID, fullAuthority: fullAuthority,
+                    local: self.store.installationID, replay: earlier, fullAuthority: fullAuthority,
                     includePeerActions: includePeerActions)
                 return (value.history + carried, value.reasoning)
             }
@@ -417,19 +433,16 @@ actor HelperEngine {
             }
             var fitted = try Self.fitted(
                 q, turns: completeTurns, user: frozen.user, model: model, rules: rules, local: store.installationID,
-                fullAuthority: fullAuthority, includePeerActions: includePeerActions)
+                replay: earlier, fullAuthority: fullAuthority, includePeerActions: includePeerActions)
             let continuing = next.flatMap { $0.route == model.billing ? $0 : nil }
             var history = continuing?.history ?? (fitted.history + carried)
-            var replay = continuing?.replay ?? HelperReplay()
+            var replay = continuing?.replay ?? earlier
             if fullAuthority, continuing == nil { replay.appendAppFacts(carried) }
             var activeStart = continuing?.activeStart ?? fitted.history.count - 1
             var turnReasoning: Int64 = continuing?.turnReasoning ?? 0
             var webSources = next?.webSources ?? []
             var sent = [HelperJSON]()
-            var rounds = Int(execution.toolCallsUsed)
-            var effort: String? = continuing == nil ? try model.effort(q.effort) : continuing!.effort
-            var outputCeiling = next.map { $0.previousOutput * 2 } ?? 12000
-            var largerThan = next?.previousOutput
+            var effort: String? = continuing == nil ? model.effort(q.effort) : continuing!.effort
             var reasoning: Int64 = continuing == nil ? fitted.reasoning : 0
             var previousInput: Int64? = continuing?.input
             var previousTextEstimate: Int64? = continuing?.textEstimate
@@ -461,7 +474,8 @@ actor HelperEngine {
                                         .preview,
                                         .object([
                                             "request": Self.previewCopy(
-                                                actual, redactor: redactor, known: frozen.context.knownLiterals),
+                                                actual, redactor: redactor, known: frozen.context.knownLiterals,
+                                                answers: earlier.displayedAnswers),
                                             "maskedCounts": .object(redactor.counts.mapValues { .int(Int64($0)) }),
                                             "maximumNanoUSD": .string(q.capNanoUSD),
                                             "retainedTurns": .int(Int64(completeTurns.count)),
@@ -537,6 +551,7 @@ actor HelperEngine {
                     var violationCode = HelperError.protocolMismatch
                     var rawAnswer: HelperJSON?
                     var evidence = false
+                    var observedIDs = Set<String>()
                     if terminal["output"].array == nil {
                         violation = .invalidFinalJSON
                     } else if calls.count > 1 {
@@ -587,8 +602,9 @@ actor HelperEngine {
                                 violationCode = .unsupported
                             } else {
                                 do {
-                                    let observedIDs =
-                                        fullAuthority ? Set(await store.run(execution.runID)?.observationIDs ?? []) : []
+                                    if fullAuthority {
+                                        observedIDs = Set(await store.run(execution.runID)?.observationIDs ?? [])
+                                    }
                                     evidence = try rules.validateAnswer(
                                         rawAnswer, evidence: frozen.context.evidenceIDs.union(observedIDs))
                                 } catch let known as HelperError {
@@ -612,8 +628,8 @@ actor HelperEngine {
                         try await admitRepair(
                             q, model: model, history: repairHistory, effort: effort, shared: shared,
                             runID: execution.runID, replay: replay, turnReasoning: turnReasoning,
-                            previousInput: measuredInput, previousTextEstimate: measuredText,
-                            fullAuthority: fullAuthority, rounds: rounds,
+                            previousInput: measuredInput, previousTextEstimate: measuredText, output: outputCeiling,
+                            largerThan: largerThan, fullAuthority: fullAuthority, rounds: rounds,
                             includePeerActions: await peerActionsAvailable())
                         history = repairHistory
                         repairsUsed += 1
@@ -622,8 +638,6 @@ actor HelperEngine {
                         previousInput = measuredInput
                         previousTextEstimate = measuredText
                         reasoning = 0
-                        outputCeiling = 12000
-                        largerThan = nil
                         events.yield(
                             .init(
                                 .retrying,
@@ -642,7 +656,6 @@ actor HelperEngine {
                             "output_tokens"
                         ].int ?? 0
                     turnReasoning += reasoning
-                    outputCeiling = 12000
                     largerThan = nil
                     repairing = false
                     repairViolation = nil
@@ -672,20 +685,27 @@ actor HelperEngine {
                                     name: name, callID: callID, args: args, question: q, runID: execution.runID,
                                     redactor: &redactor, events: events)
                             } else {
-                                result = await boundedRead(
-                                    .init(name: name, callID: callID, arguments: args), target: q.invocation.target)
+                                let call = ValidatedReadCall(
+                                    name: name, callID: callID, arguments: args,
+                                    timeoutMs: name == "peer_status" ? 10_000 : 2_000)
+                                result = await boundedRead(call, target: q.invocation.target)
                             }
                         } catch let known as HelperError {
                             result = .object(["ok": .bool(false), "reason": .string(known.rawValue)])
                         } catch {
                             throw HelperFailureClassification.unexpected(error, eventType: "toolExecution")
                         }
-                        let displayResult = redactor.redact(result, known: frozen.context.knownLiterals)
+                        let displayResult =
+                            name == "run_shell"
+                            ? redactor.redactShellResult(result, known: frozen.context.knownLiterals)
+                            : redactor.redact(result, known: frozen.context.knownLiterals)
                         let masked =
                             fullAuthority
-                            ? HelperSecretRedaction.preservingFactIDs(result, in: displayResult) : displayResult
+                            ? HelperSecretRedaction.preservingFactIDs(result, in: displayResult, tool: name)
+                            : displayResult
                         let bounded: HelperJSON =
-                            (try masked.data().count) <= (name == "peer_status" ? 32 * 1024 : 16 * 1024)
+                            (try masked.data().count)
+                                <= (["peer_status", "run_shell"].contains(name) ? 32 * 1024 : 16 * 1024)
                             ? masked : .object(["ok": .bool(false), "reason": .string("tooLarge")])
                         let item = HelperJSON.object([
                             "type": .string("function_call_output"), "call_id": .string(callID),
@@ -699,9 +719,11 @@ actor HelperEngine {
                             sentEffort: effort, known: frozen.context.knownLiterals)
                         if fullAuthority, name == "ask_user", bounded["ok"].bool == true {
                             endReason = "askUser"
-                            let answer = await appAnswer(runID: execution.runID, reason: endReason).setting(
-                                "ask_user", bounded["ask_user"]
-                            ).setting("ask_back", bounded["ask_user"]["question"])
+                            let summary = await appAnswer(runID: execution.runID, reason: endReason)
+                            let answer = Self.redactedCopy(
+                                summary, redactor: redactor, known: frozen.context.knownLiterals
+                            ).setting("ask_user", bounded["ask_user"]).setting(
+                                "ask_back", bounded["ask_user"]["question"])
                             completeTurns.append(
                                 try appTurn(q, user: frozen.user, answer: answer, route: model.billing.rawValue))
                             try await save(
@@ -713,20 +735,22 @@ actor HelperEngine {
                         continue
                     }
                     let validatedAnswer = rawAnswer!
-                    var answer = Self.redactedCopy(
-                        validatedAnswer, redactor: redactor, known: frozen.context.knownLiterals)
                     let references = HelperAnswerReferences(answer: validatedAnswer)
-                    answer = answer.setting(
+                    var enriched = validatedAnswer.setting(
                         "knowledge_ids",
                         .array(rules.dictionary.entries(for: references.knowledgeIDs).map { .string($0.id) }))
-                    answer = HelperAnswerReferences.enriched(
-                        answer,
+                    enriched = HelperAnswerReferences.enriched(
+                        enriched,
                         from: terminal.setting("web_sources", .array(webSources.map(\.json))).setting(
                             "output", .array(Array(history.dropFirst(activeStart)))))
                     if fullAuthority {
-                        answer = answer.setting(
+                        enriched = enriched.setting(
                             "run_summary", await appAnswer(runID: execution.runID, reason: "completed")["run_summary"])
                     }
+                    let historyAnswer = Self.redactedCopy(
+                        enriched, redactor: redactor, known: frozen.context.knownLiterals, evidenceIDs: observedIDs)
+                    let answer = historyAnswer.setting("knowledge_ids", enriched["knowledge_ids"]).setting(
+                        "web_sources", enriched["web_sources"])
                     let answerID = UUID().uuidString.lowercased()
                     var accepted = [HelperProposal]()
                     for (index, row) in (validatedAnswer["proposals"].array ?? []).enumerated() {
@@ -768,7 +792,7 @@ actor HelperEngine {
                         accepted.append(p)
                     }
                     completeTurns.append(
-                        try appTurn(q, user: frozen.user, answer: answer, route: model.billing.rawValue))
+                        try appTurn(q, user: frozen.user, answer: historyAnswer, route: model.billing.rawValue))
                     try await save(
                         q, history: history, sent: sent, redactor: redactor, turns: completeTurns, sentEffort: effort,
                         answer: answer, proposals: accepted, known: frozen.context.knownLiterals)
@@ -814,15 +838,16 @@ actor HelperEngine {
                         let other: HelperBilling = model.billing == .apiKey ? .chatgptPlan : .apiKey
                         let carried = fullAuthority ? replay.carriedToolFacts(history) : []
                         let repairItems = repairViolation.map { [Self.repairNote($0)] } ?? []
-                        var switchedReplay = HelperReplay()
+                        var switchedReplay = earlier
                         switchedReplay.appendAppFacts(carried)
                         if let replacement = try? await inference.choose(
-                            q, shared: shared, only: other, replay: switchedReplay, fullAuthority: fullAuthority,
-                            includePeerActions: includePeerActions,
+                            q, shared: shared, only: other, output: outputCeiling, largerThan: largerThan,
+                            finalOnly: !fullAuthority && rounds == 4, replay: switchedReplay,
+                            fullAuthority: fullAuthority, includePeerActions: includePeerActions,
                             items: { candidate in
                                 let value = try Self.fitted(
                                     q, turns: frozen.turns, user: frozen.user, model: candidate, rules: self.rules,
-                                    local: self.store.installationID, fullAuthority: fullAuthority,
+                                    local: self.store.installationID, replay: earlier, fullAuthority: fullAuthority,
                                     includePeerActions: includePeerActions)
                                 return (value.history + carried + repairItems, value.reasoning)
                             })
@@ -837,10 +862,10 @@ actor HelperEngine {
                             )
                             model = replacement
                             fellBack = true
-                            effort = try model.effort(q.effort)
+                            effort = model.effort(q.effort)
                             fitted = try Self.fitted(
                                 q, turns: frozen.turns, user: frozen.user, model: model, rules: rules,
-                                local: store.installationID, fullAuthority: fullAuthority,
+                                local: store.installationID, replay: earlier, fullAuthority: fullAuthority,
                                 includePeerActions: includePeerActions)
                             completeTurns = fitted.turns
                             history = fitted.history + carried + repairItems
@@ -850,8 +875,6 @@ actor HelperEngine {
                             reasoning = fitted.reasoning
                             previousInput = nil
                             previousTextEstimate = nil
-                            outputCeiling = 12000
-                            largerThan = nil
                             events.yield(
                                 .init(
                                     .retrying,
@@ -879,7 +902,8 @@ actor HelperEngine {
                     code)
             {
                 longer = nil
-                let answer = await appAnswer(runID: executionID, reason: endReason)
+                let answer = Self.redactedCopy(
+                    await appAnswer(runID: executionID, reason: endReason), redactor: HelperRedactor(), known: [:])
                 do {
                     let value = try await appAnswerValue(q, answer: answer)
                     if value["sent"].array?.isEmpty == true { events.yield(.init(.preview, .null)) }
@@ -938,18 +962,35 @@ actor HelperEngine {
             .setting("history", sameQuestion ? saved["history"] : .array(HelperHistory.plain([original])))
             .setting("turns", .array(turns)).setting("answer", answer)
     }
+    private static let missingAttachment = "Doppel attachment: \n"
+
+    private nonisolated static func earlierInput(_ item: HelperJSON) -> HelperJSON {
+        guard item["role"].string == "user", var parts = item["content"].array else { return item }
+        for i in parts.indices where parts[i][HelperAttachmentReference.idKey].string != nil {
+            if let text = parts[i]["text"].string, text.hasPrefix(missingAttachment) {
+                parts[i] = .object([
+                    "type": .string("input_text"), "text": .string(String(text.dropFirst(missingAttachment.count))),
+                ])
+            }
+        }
+        return item.setting("content", .array(parts))
+    }
+
     private nonisolated static func fitted(
         _ q: HelperQuestion, turns: [HelperJSON], user: HelperJSON, model: HelperRouteModel, rules: HelperRules,
-        local: String, fullAuthority: Bool = false, includePeerActions: Bool = false
+        local: String, replay: HelperReplay, fullAuthority: Bool = false, includePeerActions: Bool = false
     ) throws -> (turns: [HelperJSON], history: [HelperJSON], reasoning: Int64) {
         var kept = turns
         let builder = HelperRequestBuilder(
             rules: rules, actions: Set(rules.actions.compactMap { $0["id"].string }), fullAuthority: fullAuthority,
             includePeerActions: includePeerActions)
         while true {
-            let history = HelperHistory.replay(kept, route: model.billing, payer: local, local: local) + [user]
+            let history =
+                HelperHistory.replay(
+                    kept, route: model.billing, payer: local, local: local, messages: HelperHistory.displayed
+                ).map(earlierInput) + [user]
             let reasoning: Int64 = 0
-            let body = try model.body(builder, effort: model.effort(q.effort), history: history)
+            let body = try model.body(builder, effort: model.effort(q.effort), history: history, replay: replay)
             if try HelperRequestBuilder.estimate(body, reasoning: reasoning) <= model.inputLimit {
                 return (kept, history, reasoning)
             }
@@ -1049,8 +1090,10 @@ actor HelperEngine {
             }
             let result = try await withTaskCancellationHandler(
                 operation: { try await work.value }, onCancel: { work.cancel() })
-            if result["ok"].bool == true {
-                _ = try await store.recordOwnerObservation(runID, operationID: callID, facts: result)
+            if result["ok"].bool == true,
+                let id = try await store.recordOwnerObservation(runID, operationID: callID, facts: result)
+            {
+                return result.setting("observationID", .string(id))
             }
             return result
         }
@@ -1061,28 +1104,8 @@ actor HelperEngine {
         var groups: [String: [HelperJSON]] = ["done": [], "failed": [], "notVerified": [], "notDone": []]
         for operation in run?.operations ?? [] where [.mutation, .restore, .shell].contains(operation.kind) {
             let receipt = HelperActions.loopReceipt(operation.receipt)
-            var state = receipt["state"].string ?? ""
-            let verification = receipt["verification"].string ?? ""
-            if operation.kind == .shell, state == "applied" {
-                let result = receipt["result"]
-                if result["observedSignal"].int != nil {
-                    state = "failed"
-                } else if let code = result["exitCode"].int {
-                    state = code == 0 ? "applied" : "failed"
-                } else {
-                    state = "unknown"
-                }
-            }
-            let bucket =
-                ["cancelledBeforeStart", "denied", "expired", "accepted", "prepared", "applying", "pending"].contains(
-                    state) || !operation.terminal
-                ? "notDone"
-                : ["failed", "conflict"].contains(state) || verification == "failed"
-                    ? "failed"
-                    : state == "unknown" || receipt["completion"].string == "unknown" || verification == "notVerified"
-                        || verification == "pending"
-                        ? "notVerified"
-                        : ["applied", "reverted", "noOp"].contains(state) ? "done" : "notDone"
+            let state = operation.receiptState(receipt)
+            let bucket = operation.terminal ? HelperActions.resultGroup(receipt, state: state) : "notDone"
             groups[bucket, default: []].append(receipt)
         }
         let summary = HelperJSON.object([
@@ -1125,8 +1148,8 @@ actor HelperEngine {
     private func admitRepair(
         _ q: HelperQuestion, model: HelperRouteModel, history: [HelperJSON], effort: String?, shared: Bool,
         runID: String,
-        replay: HelperReplay, turnReasoning: Int64, previousInput: Int64?, previousTextEstimate: Int64?,
-        fullAuthority: Bool, rounds: Int, includePeerActions: Bool
+        replay: HelperReplay, turnReasoning: Int64, previousInput: Int64?, previousTextEstimate: Int64?, output: Int64,
+        largerThan: Int64?, fullAuthority: Bool, rounds: Int, includePeerActions: Bool
     ) async throws {
         try HelperInferenceWorkers.current?.check()
         try Task.checkCancellation()
@@ -1142,14 +1165,14 @@ actor HelperEngine {
             webSearchEnabled: await store.setting("webSearchEnabled").bool ?? true)
         let fitted = try builder.fitted(
             model: model, effort: effort, history: history, historyReasoning: turnReasoning,
-            previousInput: previousInput, previousTextEstimate: previousTextEstimate, output: 12000,
+            previousInput: previousInput, previousTextEstimate: previousTextEstimate, output: output,
             finalOnly: finalOnly, replay: replay)
         if case .apiKey(var priced) = model {
             priced.price = try await resolveModel(q.model).price
             _ = try await store.estimate(
                 .init(
-                    question: q, model: priced, input: fitted.input, shared: shared, outputCeiling: 12000,
-                    webSearchEnabled: HelperHostedWebSearch.enabled(in: fitted.body)))
+                    question: q, model: priced, input: fitted.input, shared: shared, outputCeiling: output,
+                    largerThan: largerThan, webSearchEnabled: HelperHostedWebSearch.enabled(in: fitted.body)))
         }
     }
     private func metadata(_ q: HelperQuestion, effort: String?) -> HelperJSON {
@@ -1157,16 +1180,30 @@ actor HelperEngine {
             "model", .string(q.model)
         ).setting("requestedEffort", .string(q.effort)).setting("sentEffort", effort.map(HelperJSON.string) ?? .null)
     }
-    private nonisolated static func redactedCopy(_ value: HelperJSON, redactor: HelperRedactor, known: [String: String])
-        -> HelperJSON
-    {
+    private nonisolated static func redactedCopy(
+        _ value: HelperJSON, redactor: HelperRedactor, known: [String: String], evidenceIDs: Set<String> = []
+    ) -> HelperJSON {
         var display = redactor
         let masked = HelperAttachmentReference.redactedProviderInput(value, redactor: &display, known: known)
-        return value["run_summary"].object != nil ? HelperSecretRedaction.preservingFactIDs(value, in: masked) : masked
+        return value["run_summary"].object != nil
+            ? HelperSecretRedaction.preservingFactIDs(value, in: masked, evidenceIDs: evidenceIDs) : masked
     }
-    private nonisolated static func previewCopy(_ value: HelperJSON, redactor: HelperRedactor, known: [String: String])
-        -> HelperJSON
-    {
+    private nonisolated static func savedCopies(
+        history: [HelperJSON], sent: [HelperJSON], answers: [HelperJSON], redactor: HelperRedactor,
+        known: [String: String]
+    ) -> (history: [HelperJSON], sent: [HelperJSON]) {
+        var copy = redactor
+        let mask: (HelperJSON) -> HelperJSON = {
+            HelperAttachmentReference.redactedProviderInput($0, redactor: &copy, known: known)
+        }
+        return (
+            HelperHistory.redacted(history, answers: answers, mask: mask),
+            sent.map { HelperHistory.redactedRequest($0, answers: answers, mask: mask) }
+        )
+    }
+    private nonisolated static func previewCopy(
+        _ value: HelperJSON, redactor: HelperRedactor, known: [String: String], answers: [HelperJSON]
+    ) -> HelperJSON {
         func scrub(_ item: HelperJSON) -> HelperJSON {
             if let fields = item.object, let type = fields["type"]?.string,
                 type == "input_image" || type == "input_file"
@@ -1184,7 +1221,11 @@ actor HelperEngine {
             if let values = item.array { return .array(values.map(scrub)) }
             return item
         }
-        var preview = scrub(redactedCopy(value, redactor: redactor, known: known))
+        var display = redactor
+        var preview = scrub(
+            HelperHistory.redactedRequest(value, answers: answers) {
+                HelperAttachmentReference.redactedProviderInput($0, redactor: &display, known: known)
+            })
         if let developer = value["input"].array?.first, developer["role"].string == "developer",
             let input = preview["input"].array, !input.isEmpty
         {
@@ -1200,15 +1241,19 @@ actor HelperEngine {
     ) async throws {
         try await store.saveCorrespondence(q.conversationID, map: redactor.correspondence)
         func display(_ value: HelperJSON) -> HelperJSON { Self.redactedCopy(value, redactor: redactor, known: known) }
-        let savedTurns = turns.map {
-            $0.setting("items", display(.array(HelperHistory.plain($0["items"].array ?? [])))).setting(
-                "reasoningAllowance", .string("0")
-            )
-            .setting("answerMeta", $0["questionID"].string == q.id ? metadata(q, effort: sentEffort) : $0["answerMeta"])
+        let copies = Self.savedCopies(
+            history: history, sent: sent, answers: HelperHistory.answers(turns), redactor: redactor, known: known)
+        let savedTurns = turns.map { turn in
+            let current = turn["questionID"].string == q.id
+            let items = turn["items"].array ?? []
+            let user = HelperHistory.plain(items.filter { $0["role"].string == "user" })
+            let saved = HelperJSON.array(user.map(display) + items.filter { $0["role"].string == "assistant" })
+            return turn.setting("items", saved).setting("reasoningAllowance", .string("0"))
+                .setting("answerMeta", current ? metadata(q, effort: sentEffort) : turn["answerMeta"])
         }
         let pending = activeRun.flatMap { runProposals[$0] } ?? []
         let cards = proposals + pending.filter { pending in !proposals.contains { $0.id == pending.id } }
-        var savedAnswer = display(answer)
+        var savedAnswer = answer
         if answer.object != nil {
             let refs = HelperAnswerReferences(answer: answer)
             savedAnswer = savedAnswer.setting(
@@ -1219,8 +1264,8 @@ actor HelperEngine {
         let value: HelperJSON = .object([
             "version": .int(1), "updatedAtUtcMs": .string(String(clock.utc())), "questionID": .string(q.id),
             "model": .string(q.model), "effort": .string(q.effort),
-            "history": display(.array(history)), "sent": display(.array(sent)), "turns": .array(savedTurns),
-            "answerMeta": metadata(q, effort: sentEffort),
+            "history": .array(copies.history), "sent": .array(copies.sent),
+            "turns": .array(savedTurns), "answerMeta": metadata(q, effort: sentEffort),
             "terminal": display(terminal), "answer": savedAnswer, "proposals": try HelperJSON.from(cards),
         ])
         if let publish, let activeRun {

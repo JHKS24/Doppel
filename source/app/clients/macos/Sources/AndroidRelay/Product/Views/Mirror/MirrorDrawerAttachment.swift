@@ -43,6 +43,10 @@ import SwiftUI
     private var owner: UUID?
     private var requested = false
     private var mirrorHidden = false
+    var onFitChanged: (() -> Void)?
+    private(set) var fit: MirrorDrawerFit? {
+        didSet { if oldValue != fit { onFitChanged?() } }
+    }
     let visibility = MirrorDrawerVisibility()
     private let screens: () -> [CGRect]
     private var screenChanges: AnyCancellable?
@@ -101,11 +105,14 @@ import SwiftUI
 
     func follow(_ frame: MirrorWindowFrame, owner: UUID? = nil) {
         guard frame.isValid else { return }
-        let changedAnchor = mirror?.windowNumber != frame.windowNumber || mirror?.level != frame.level
+        let changedWindow = mirror?.windowNumber != frame.windowNumber || self.owner != owner
+        let changedAnchor = changedWindow || mirror?.level != frame.level
+        let fitted = fit.map { abs($0.width - frame.width) <= 1 } ?? false
+        let turned = !fitted && mirror.map { ($0.width > $0.height) != (frame.width > frame.height) } ?? false
         mirror = frame
         self.owner = owner
         if let visible = frame.visible { mirrorHidden = !visible }
-        reconcile(order: changedAnchor)
+        reconcile(order: changedAnchor, refit: changedWindow || turned)
     }
     func hide() {
         mirrorHidden = true
@@ -121,6 +128,7 @@ import SwiftUI
     func engineTerminated(owner: UUID) {
         guard self.owner == owner else { return }
         mirrorHidden = true
+        fit = nil
         reconcile()
         mirror = nil
         self.owner = nil
@@ -133,7 +141,8 @@ import SwiftUI
         mirrorHidden = false
     }
 
-    private func reconcile(order: Bool = false) {
+    private func reconcile(order: Bool = false, refit: Bool = false) {
+        if !requested || refit { fit = nil }
         guard requested, !mirrorHidden, let mirror, mirror.visible != false,
             let number = mirror.windowNumber, let surface
         else {
@@ -142,24 +151,52 @@ import SwiftUI
             return
         }
         let mirrorFrame = CGRect(x: mirror.x, y: mirror.y, width: mirror.width, height: mirror.height)
-        let frame = MirrorDrawerPlacement.frame(
+        let placement = MirrorDrawerPlacement(
             mirror: mirrorFrame, width: RelayMetrics.Size.mirrorDrawerWidth, screens: screens(),
             preferredSide: MirrorDrawerPlacement.preferredSide(settings: chrome, mirror: mirrorFrame))
-        if surface.frame != frame { surface.place(frame) }
         let wasVisible = visibility.isVisible
+        if refit || !wasVisible && fit == nil, placement.shortfall > 0 {
+            fit = MirrorDrawerFit(
+                windowNumber: number, width: mirror.width - placement.shortfall,
+                left: placement.frame.maxX <= mirror.x)
+        }
+        if surface.frame != placement.frame { surface.place(placement.frame) }
         visibility.isVisible = true
         if order || !wasVisible { surface.orderAbove(number, level: mirror.level ?? 0) }
     }
 }
 
-enum MirrorDrawerPlacement {
+struct MirrorDrawerPlacement {
+    let frame: CGRect
+    let shortfall: CGFloat
+
     static func frame(mirror: CGRect, width: Double, screens: [CGRect], preferredSide: MirrorDrawerSide = .auto)
         -> CGRect
     {
+        Self(mirror: mirror, width: width, screens: screens, preferredSide: preferredSide).frame
+    }
+
+    init(mirror: CGRect, width: Double, screens: [CGRect], preferredSide: MirrorDrawerSide = .auto) {
         let screen = screens.max { $0.intersection(mirror).area < $1.intersection(mirror).area } ?? mirror
         let desired = max(1, width)
-        let rightRoom = max(0, screen.maxX - mirror.maxX)
-        let leftRoom = max(0, mirror.minX - screen.minX)
+        let minimum = min(desired, RelayMetrics.Size.mirrorDrawerMinWidth)
+        var rightRoom = screen.maxX - mirror.maxX
+        var leftRoom = mirror.minX - screen.minX
+        if screens.count > 1, max(leftRoom, rightRoom) < minimum {
+            let aligned = screens.filter { $0.minY <= mirror.minY && $0.maxY >= mirror.maxY }.sorted {
+                $0.minX < $1.minX
+            }
+            if rightRoom < minimum {
+                var edge = screen.maxX
+                for other in aligned where other.minX <= edge { edge = max(edge, other.maxX) }
+                rightRoom = edge - mirror.maxX
+            }
+            if leftRoom < minimum {
+                var edge = screen.minX
+                for other in aligned.reversed() where other.maxX >= edge { edge = min(edge, other.minX) }
+                leftRoom = mirror.minX - edge
+            }
+        }
         let onRight: Bool
         if preferredSide == .left {
             onRight = leftRoom < desired && rightRoom > leftRoom
@@ -167,8 +204,9 @@ enum MirrorDrawerPlacement {
             onRight = rightRoom >= desired || rightRoom >= leftRoom
         }
         let room = onRight ? rightRoom : leftRoom
-        let actualWidth = room > 0 ? min(desired, room) : desired
-        return CGRect(
+        let actualWidth = min(desired, max(minimum, room))
+        shortfall = max(0, minimum - room)
+        frame = CGRect(
             x: onRight ? mirror.maxX : mirror.minX - actualWidth,
             y: mirror.minY, width: actualWidth, height: mirror.height)
     }

@@ -14,6 +14,8 @@ import local.androidrelay.companion.product.ProductPermissions
 import local.androidrelay.companion.product.ProductSettings
 import local.androidrelay.companion.product.ProductState
 import local.androidrelay.companion.relay.CompositedCaptureProvider
+import local.androidrelay.companion.relay.PathManager
+import local.androidrelay.companion.relay.RelayPhoneSessions
 import local.androidrelay.companion.sharing.RecentShareCatalog
 import org.json.JSONObject
 
@@ -35,7 +37,7 @@ internal class V4FeatureAccess(private val context: Context, private val setting
     }
 
     fun screenReady() = screenReady(AdbSetupGuide.ready(adbSetupState(context)) ||
-        (OnDeviceAdb.gatewayApproved(context) && OnDeviceAdb.isScreenReady(context)))
+        (OnDeviceAdb.gatewayApproved(context) && OnDeviceAdb.isScreenReady(context)) || reachedByAdb())
 
     fun files(): FileAccessSummary = FileAccessPresentation.summary(RecentShareCatalog.fileAccess(context),
         RecentShareCatalog.chosenScope(context), RecentShareCatalog.hasRememberedFolder(context))
@@ -49,6 +51,9 @@ internal class V4FeatureAccess(private val context: Context, private val setting
     companion object {
         val asked = listOf("notifications", "messages", "calls", "photos", "files")
         const val LISTED = 2
+
+        fun reachedByAdb(kind: PathManager.Kind? = RelayPhoneSessions.current()?.paths?.kind) =
+            kind == PathManager.Kind.USB || kind == PathManager.Kind.WIRELESS_ADB
 
         fun screenReady(adbReady: Boolean) = adbReady || CompositedCaptureProvider.ready
 

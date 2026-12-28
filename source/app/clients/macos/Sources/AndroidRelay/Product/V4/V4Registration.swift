@@ -1,4 +1,5 @@
 import AndroidRelayCore
+import Combine
 import SwiftUI
 
 public struct RelayMainWindowContent: View {
@@ -21,7 +22,7 @@ struct V4SettingsSidebar: View {
     @ObservedObject var prefs: ProductPreferences
     @ObservedObject var service: ProductService
     @ObservedObject var notifications: RelayUserNotifications
-    let chrome: MirrorChromeModel
+    let root: ProductRoot
     @ObservedObject private var selection = SettingsSelectionState.shared
     @State private var search = ""
     @State private var resultID: String?
@@ -83,14 +84,11 @@ struct V4SettingsSidebar: View {
         .searchable(text: $search, placement: .sidebar, prompt: L10n.render("설정 검색"))
         .padding(.top, -RelayMetrics.Spacing.xs)
         .onChange(of: Request(query: search, language: L10n.language, developer: prefs.policy.developer), initial: true)
-        { _, request in
-            results =
-                request.query.allSatisfy(\.isWhitespace)
-                ? []
-                : SettingsSearchIndex.snapshot(for: request.language).search(request.query).filter {
-                    request.developer || !["screen-capture-route", "mac-away", "screen-recovery"].contains($0.id)
-                }
-            if let resultID, !results.contains(where: { $0.id == resultID }) { self.resultID = nil }
+        { _, _ in
+            updateResults(viewOnlyProjection: root.mirror.options.viewOnlyProjection)
+        }
+        .onReceive(root.mirror.$options.map(\.viewOnlyProjection).removeDuplicates().dropFirst()) { viewOnly in
+            if !prefs.policy.developer && !search.isEmpty { updateResults(viewOnlyProjection: viewOnly) }
         }
         .onChange(of: selection.location.itemID) { _, item in
             if item == nil, SettingsSearchIndex.item(resultID)?.isAdvanced == true { resultID = nil }
@@ -102,14 +100,23 @@ struct V4SettingsSidebar: View {
         .background { NativeMaterial(material: .sidebar).ignoresSafeArea() }
     }
 
+    private func updateResults(viewOnlyProjection: Bool) {
+        results =
+            search.allSatisfy(\.isWhitespace)
+            ? []
+            : SettingsSearchIndex.snapshot(for: L10n.language).search(search).filter {
+                V4SettingsEntry.showsSetting(
+                    $0.id, developer: prefs.policy.developer, viewOnlyProjection: viewOnlyProjection)
+            }
+        if let resultID, !results.contains(where: { $0.id == resultID }) { self.resultID = nil }
+    }
+
     private func open(_ item: SettingsSearchItem) {
-        selection.select(
-            V4SettingsEntry.searchLocation(
-                item, profile: prefs.policy.mobileScreenProfile,
-                style: chrome.settings.style))
+        selection.select(root.settingsSearchLocation(item))
     }
 
     private func state(_ entry: V4SettingsEntry) -> V4FeatureState? {
+        if entry.relatedPages.contains(.clipboard), service.clipboardDetection?.phoneLabel == .needed { return .check }
         let ready = EnableAllFlow.readiness(
             prefs: prefs, service: service,
             macNotificationsReady: notifications.bannersReady)

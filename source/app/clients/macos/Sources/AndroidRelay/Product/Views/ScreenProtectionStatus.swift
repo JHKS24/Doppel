@@ -1,6 +1,21 @@
 import AndroidRelayCore
 import SwiftUI
 
+extension ScreenProtectionStatusPresentation {
+    @MainActor static func displayed(
+        _ protection: ScreenProtectionController, internet: Bool,
+        hasSettingsTarget: Bool
+    ) -> Self? {
+        let status = resolve(protection, internet: internet, hasSettingsTarget: hasSettingsTarget)
+        guard
+            protection.hasOwners || status.tone != .idle || status.dismissesStartFailure || status.needsPhoneUpdate
+                || protection.needsMacPermission
+                || ScreenProtectionPresentation.release(protection.releaseAction) != nil
+        else { return nil }
+        return status
+    }
+}
+
 struct ScreenProtectionStatus: View {
     @ObservedObject var protection: ScreenProtectionController
     var compact = false
@@ -8,15 +23,13 @@ struct ScreenProtectionStatus: View {
     var openSettings: (() -> Void)? = nil
     var openUpdate: (() -> Void)? = nil
     var body: some View {
-        let status = ScreenProtectionStatusPresentation.resolve(
+        if let status = ScreenProtectionStatusPresentation.displayed(
             protection, internet: internet,
             hasSettingsTarget: openSettings != nil)
-        let release =
-            protection.phase == .preparing || protection.phase == .protected
-            ? nil : ScreenProtectionPresentation.release(protection.releaseAction)
-        if protection.hasOwners || status.tone != .idle || status.dismissesStartFailure || status.needsPhoneUpdate
-            || protection.needsMacPermission || release != nil
         {
+            let release =
+                protection.phase == .preparing || protection.phase == .protected
+                ? nil : ScreenProtectionPresentation.release(protection.releaseAction)
             VStack(alignment: .leading, spacing: compact ? RelayMetrics.Spacing.xs : RelayMetrics.Spacing.m) {
                 HStack {
                     Label(status.title, systemImage: status.tone == .protected ? "lock.shield" : "iphone")
@@ -49,6 +62,10 @@ struct ScreenProtectionStatus: View {
             }.accessibilityElement(children: .contain)
         }
     }
+    var offersCover: Bool {
+        protection.hasOwners && protection.phase != .protected && protection.phase != .restoring
+            && (protection.phase != .preparing || protection.openingFailure != nil)
+    }
     @ViewBuilder private func actions(_ status: ScreenProtectionStatusPresentation) -> some View {
         if protection.needsMacPermission {
             Button(L10n.render("Mac 권한 확인")) { protection.allowMirrorVerification() }
@@ -59,10 +76,8 @@ struct ScreenProtectionStatus: View {
         } else if protection.phase == .protected {
             Button(L10n.render("가리기 해제")) { protection.releaseForLocalUse() }
         } else {
-            if protection.hasOwners && protection.enabled && protection.phase != .restoring
-                && !(protection.phase == .preparing && protection.openingFailure == nil)
-            {
-                Button(L10n.render("폰 화면 가리기")) { protection.retry() }
+            if offersCover {
+                Button(L10n.render("폰 화면 가리기")) { protection.requestForSession() }
             }
             if protection.canCancelProtection {
                 Button(L10n.render("가리기 취소")) { protection.releaseForLocalUse() }

@@ -16,7 +16,7 @@ internal class NotificationRevisionStore(private val file: File,
     private val didWrite: (Int) -> Unit = {},
     first: Long = 0,
 ) {
-    private data class Entry(val hash: String, val revision: Long)
+    private data class Entry(val hash: String, val revision: Long, val incoming: String? = null, val since: Long = revision)
     private var sequence = first
     private val entries = linkedMapOf<String, Entry>()
     private var journal = false
@@ -62,20 +62,25 @@ internal class NotificationRevisionStore(private val file: File,
         rows.keys().forEach { key ->
             val row = rows.getJSONObject(key)
             val hash = row.getString("hash"); val revision = row.getLong("revision")
-            check(isHash(key) && isHash(hash) && revision in 1..sequence) { "invalid" }
-            entries[key] = Entry(hash, revision)
+            val incoming = row.optString("incoming").takeIf { it.isNotEmpty() }; val since = row.optLong("since", revision)
+            check(isHash(key) && isHash(hash) && revision in 1..sequence && since in 1..revision && (incoming == null || isHash(incoming))) { "invalid" }
+            entries[key] = Entry(hash, revision, incoming, since)
         }
         check(entries.size <= MAX_ENTRIES) { "size" }
     }
-    @Synchronized fun revision(key: String, contentHash: String): String {
+    @Synchronized fun revision(key: String, contentHash: String, incomingHash: String? = null, replied: Boolean = false): String {
         check(healthy) { "storage" }; check(isHash(contentHash)) { "invalid" }
         val id = hash(key)
-        entries[id]?.takeIf { it.hash == contentHash }?.let { return it.revision.toString() }
+        val previous = entries[id]
+        previous?.takeIf { it.hash == contentHash }?.let { return it.revision.toString() }
         check(entries.size < MAX_ENTRIES || entries.containsKey(id)) { "size" }
         check(sequence < Long.MAX_VALUE) { "size" }
-        commit(sequence + 1, mapOf(id to Entry(contentHash, sequence + 1)), emptySet())
+        val since = previous?.since?.takeIf { incomingHash != null && previous.incoming == incomingHash && (replied || it != previous.revision) }
+        commit(sequence + 1, mapOf(id to Entry(contentHash, sequence + 1, incomingHash, since ?: (sequence + 1))), emptySet())
         return sequence.toString()
     }
+    @Synchronized fun incoming(key: String, revision: String): String? = entries[hash(key)]
+        ?.takeIf { it.revision.toString() == revision && it.since != it.revision }?.since?.toString()
     @Synchronized fun forget(key: String) {
         val id = hash(key)
         if (entries.containsKey(id)) commit(sequence, emptyMap(), setOf(id))
@@ -90,7 +95,10 @@ internal class NotificationRevisionStore(private val file: File,
         return entries.values.map { it.revision.toString() }.toSet()
     }
     private fun rows(values: Map<String, Entry>) = JSONObject().also { rows ->
-        values.forEach { (key, entry) -> rows.put(key, JSONObject().put("hash", entry.hash).put("revision", entry.revision)) }
+        values.forEach { (key, entry) -> rows.put(key, JSONObject().put("hash", entry.hash).put("revision", entry.revision).apply {
+            entry.incoming?.let { put("incoming", it) }
+            if (entry.since != entry.revision) put("since", entry.since)
+        }) }
     }
     private fun commit(nextSequence: Long, put: Map<String, Entry>, removed: Set<String>) {
         check(healthy) { "storage" }

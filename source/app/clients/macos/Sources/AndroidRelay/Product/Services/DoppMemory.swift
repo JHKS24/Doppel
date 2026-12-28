@@ -88,6 +88,9 @@ struct DoppMemory: Codable, Equatable, Sendable {
         mine = try c.decodeIfPresent([String].self, forKey: .mine) ?? []
         people = try c.decodeIfPresent([DoppPerson].self, forKey: .people) ?? []
         corrections = try c.decodeIfPresent([DoppCorrection].self, forKey: .corrections) ?? []
+        for i in corrections.indices where NotificationRoute.smsPackages.contains(corrections[i].package.lowercased()) {
+            corrections[i].sender = NotificationRoute.messageSender(corrections[i].sender)
+        }
         apps = try c.decodeIfPresent([DoppApp].self, forKey: .apps) ?? []
         seen = try c.decodeIfPresent([DoppSeen].self, forKey: .seen) ?? []
         country = try c.decodeIfPresent(String.self, forKey: .country)
@@ -106,7 +109,11 @@ struct DoppMemory: Codable, Equatable, Sendable {
     }
 
     func namesOwner(_ text: String) -> Bool {
-        mine.contains { DoppNames.contains($0, in: text) }
+        mine.contains { name in
+            DoppNames.contains(name, in: text)
+                || (name.range(of: #"^[가-힣]{3,4}$"#, options: .regularExpression) != nil
+                    && DoppNames.contains(String(name.dropFirst()), in: text))
+        }
     }
 
     func people(in text: String, speaker: String?) -> [DoppPerson] {
@@ -115,13 +122,17 @@ struct DoppMemory: Codable, Equatable, Sendable {
         }
     }
 
+    fileprivate func writerIndex(_ name: String, package: String?, profile: String?) -> Int? {
+        seen.firstIndex { $0.name == name && $0.package == package && $0.profile == profile }
+    }
+
     mutating func saw(
         _ name: String, room: String, at date: Date, package: String? = nil, profile: String? = nil,
         isCurrent: Bool? = nil
     ) {
         let key = name.trimmingCharacters(in: .whitespaces)
         guard !key.isEmpty else { return }
-        if let i = seen.firstIndex(where: { $0.name == key && $0.package == package && $0.profile == profile }) {
+        if let i = writerIndex(key, package: package, profile: profile) {
             seen[i].count += 1
             seen[i].last = max(seen[i].last, date)
             if !seen[i].rooms.contains(room) { seen[i].rooms = Array((seen[i].rooms + [room]).suffix(8)) }
@@ -210,9 +221,10 @@ enum DoppNames {
     }
 
     nonisolated static func addressesReader(_ text: String) -> Bool {
-        readerTitles.contains { title in
-            if title == "손님" && !text.hasPrefix(title) { return false }
-            return contains(title, in: text)
+        let opening = text.drop(while: \.isWhitespace)
+        return readerTitles.contains { title in
+            opening.hasPrefix(title)
+                && opening.dropFirst(title.count).drop(while: \.isWhitespace).first.map(letter) != true
         }
     }
 
@@ -239,7 +251,8 @@ enum DoppNames {
         }
     }
 
-    nonisolated static func number(_ name: String) -> String? {
+    nonisolated static func number(_ text: String) -> String? {
+        let name = PhoneNumberFormatting.withoutDisplayFormatting(text)
         guard
             name.unicodeScalars.allSatisfy({
                 CharacterSet.decimalDigits.contains($0) || "+-() .".unicodeScalars.contains($0)
@@ -320,7 +333,26 @@ struct DoppTalkContext: Sendable {
 extension DoppReminderAnswer {
     func isSomeoneElse(owner: [String], sender: String, writer: String, text: String) -> Bool {
         let name = person.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if name.hasPrefix("you") || ["", "owner", "reader", "writer", "everybody"].contains(name) { return false }
+        if name.range(of: #"^you\b"#, options: .regularExpression) != nil
+            || ["", "owner", "reader", "writer", "everybody", "나", "저", "우리", "모두", "본인", "me", "we", "us", "everyone"]
+                .contains(name)
+        {
+            return false
+        }
+        for alias in owner {
+            let key = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key.range(of: #"^[가-힣]{2,4}$"#, options: .regularExpression) != nil,
+                DoppNames.same(String(key.dropFirst()), name)
+            {
+                return false
+            }
+            if key.range(of: #"^[가-힣]{1,3}$"#, options: .regularExpression) != nil,
+                name.range(of: #"^[가-힣]"#, options: .regularExpression) != nil,
+                DoppNames.same(key, String(name.dropFirst()))
+            {
+                return false
+            }
+        }
         for value in [sender, writer] + owner {
             let key = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if key.isEmpty { continue }
@@ -331,7 +363,9 @@ extension DoppReminderAnswer {
             }
         }
         guard owner.isEmpty else { return true }
-        let body = text.replacingOccurrences(of: #"^\[[^\]]*\]\s*"#, with: "", options: .regularExpression).lowercased()
+        let body = text.replacingOccurrences(
+            of: #"^\s*(?:\[[^\]]*\]\s*)?(?:안녕하세요[,.!]?\s+)?"#, with: "", options: .regularExpression
+        ).lowercased()
         let opening = "^" + NSRegularExpression.escapedPattern(for: name) + #"(?:아|야|씨|님|쌤)?(?=[\s,!~.])"#
         return body.range(of: opening, options: .regularExpression) == nil
     }
@@ -354,8 +388,7 @@ extension DoppAutoState {
         for r in sorted where r.package == row.package && r.profile == row.profile && r.sender == row.sender {
             if row.speaker == nil && r.speaker != nil { return false }
             guard r.author == row.author else { continue }
-            if r.kind.silent || !r.personalSource { return false }
-            if r.kind != .update { personal = true }
+            if !r.kind.silent && r.personalSource && r.kind != .update { personal = true }
         }
         return personal
     }
@@ -365,12 +398,29 @@ extension DoppAutoState {
             memory.saw(
                 row.author, room: row.sender, at: row.date, package: row.package, profile: row.profile,
                 isCurrent: row.isCurrent)
-        } else if memory.person(named: row.author) == nil {
-            memory.seen.removeAll { $0.package == row.package && $0.profile == row.profile && $0.name == row.author }
         }
     }
 
+    mutating func uncountWriter(_ row: DoppSortedNotice) {
+        guard personalWriter(row),
+            let i = memory.writerIndex(
+                row.author.trimmingCharacters(in: .whitespaces),
+                package: row.package, profile: row.profile)
+        else { return }
+        memory.seen[i].count -= 1
+        if memory.seen[i].count == 0 { memory.seen.remove(at: i) }
+    }
+
     mutating func migrateMessages(_ items: [DoppNotice]) {
+        let sms = sorted.filter { NotificationRoute.smsPackages.contains($0.package.lowercased()) }
+        let titles = Dictionary(grouping: sms) { DoppNames.number($0.author) }
+        for i in memory.corrections.indices {
+            let old = memory.corrections[i]
+            guard let rows = titles[old.sender] else { continue }
+            let matches = rows.filter { $0.package == old.package && $0.profile == old.profile }
+            let keys = Set(matches.map { DoppCorrection.senderKey($0.author, package: old.package) })
+            if keys.count == 1, let key = keys.first { memory.corrections[i].sender = key }
+        }
         memory.apps.removeAll { !DoppApp.isAppPackage($0.package) }
         for i in memory.apps.indices where NotificationSource.isWebApp(memory.apps[i].package) {
             memory.apps[i].name = NotificationSource.displayName(memory.apps[i].name, package: memory.apps[i].package)

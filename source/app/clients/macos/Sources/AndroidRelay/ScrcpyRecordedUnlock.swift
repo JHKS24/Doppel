@@ -52,13 +52,16 @@ enum RecordedUnlockActivity: Equatable, Sendable {
     private var document: MirrorLabUnlockMacroDocument?
     private var recordingPath = MirrorLabUnlockPath.normal
     private var recordingTouch = false
+    private var recordingUsedTouch = false
+    private var recordingKeys = Set<Int>()
     private var recordingCompleted = false
     private var replayPath = MirrorLabUnlockPath.normal
     private var segmentEnding = false
     private var pending:
         (op: RecordedUnlockPacket.Op, sequence: UInt32, reply: CheckedContinuation<RecordedUnlockPacket, Error>)?
-    private var phoneRead: (id: UUID, task: Task<PhoneControlWireState, Error>)?
-    private var lastPhone: (at: Double, value: PhoneControlWireState)?
+    private var presses = 0
+    private var phoneRead: (id: UUID, presses: Int, task: Task<PhoneControlWireState, Error>)?
+    private var lastPhone: (at: Double, presses: Int, value: PhoneControlWireState)?
     private var replyDeadline: Task<Void, Never>?
     private var missedUnlocks: [String: Int] = [:]
     init(environment: Environment) {
@@ -226,27 +229,20 @@ enum RecordedUnlockActivity: Equatable, Sendable {
         guard ownerID == window?.ownerID, packet.token == token, let id = operation else { return }
         if packet.op == .event {
             guard !saving, let document, let geometry, packet.sequence == document.steps.count + 1,
-                document.steps.count < 4096, packet.elapsed <= 60_000_000,
-                packet.action == 0 ? !recordingTouch : recordingTouch
+                document.steps.count < 4096, packet.elapsed <= 60_000_000
             else {
                 cancel(.invalidRecording)
                 return
             }
             do {
-                let phase: InputRecordPhase
-                switch packet.action {
-                case 0: phase = .down
-                case 1: phase = .up
-                case 2: phase = .move
-                default: phase = .cancel
-                }
-                let point = phase == .cancel ? nil : try geometry.point(packet)
-                let offset = Double(packet.elapsed) / 1_000_000
-                guard offset >= (document.steps.last?.offset ?? 0), !document.steps.isEmpty || offset == 0 else {
+                var step = try packet.step(on: geometry)
+                defer { step.clear() }
+                guard step.offset >= (document.steps.last?.offset ?? 0), !document.steps.isEmpty || step.offset == 0,
+                    follows(step)
+                else {
                     throw RecordedUnlockFailure.invalidRecording
                 }
-                document.steps.append(.init(offset: offset, phase: phase, point: point))
-                recordingTouch = packet.action == 0 || packet.action == 2
+                document.steps.append(step)
                 publish(.recording(stepCount: document.steps.count))
                 if recordingCompleted && !recordingTouch { stopRecording() }
             } catch { cancel((error as? RecordedUnlockFailure) ?? .invalidRecording) }
@@ -265,6 +261,9 @@ enum RecordedUnlockActivity: Equatable, Sendable {
                 cancel(failure(packet.reason))
                 return
             }
+            for usage in recordingKeys.sorted() {
+                document.steps.append(.init(offset: document.steps.last?.offset ?? 0, phase: .keyUp, usage: usage))
+            }
             task = Task { [weak self] in await self?.save(id, document: document) }
             return
         }
@@ -278,6 +277,24 @@ enum RecordedUnlockActivity: Equatable, Sendable {
             replyDeadline = nil
             pending.reply.resume(returning: packet)
         }
+    }
+    private func follows(_ step: MirrorLabUnlockMacroStep) -> Bool {
+        switch step.phase {
+        case .down:
+            guard !recordingTouch else { return false }
+            recordingTouch = true
+            recordingUsedTouch = true
+        case .move: return recordingTouch
+        case .up, .cancel:
+            guard recordingTouch else { return false }
+            recordingTouch = false
+        case .keyDown:
+            guard let usage = step.usage else { return false }
+            return recordingKeys.insert(usage).inserted == (step.repeatCount == 0)
+        case .keyUp: return step.usage.flatMap { recordingKeys.remove($0) } != nil
+        default: break
+        }
+        return true
     }
     private func failure(_ reason: RecordedUnlockPacket.Reason) -> RecordedUnlockFailure {
         switch reason {
@@ -294,12 +311,12 @@ enum RecordedUnlockActivity: Equatable, Sendable {
         phone.observedKeyguardLocked == true && phone.interactive == true
             && phone.observedAccidentalTouchProtection == (path == .accidentalTouchProtection)
     }
-    private func prepare(_ id: UUID, phone: PhoneControlWireState) async throws -> RecordedUnlockGeometry {
+    private func prepare(_ id: UUID) async throws -> RecordedUnlockPacket {
         let frame = try await request(.init(op: .probe, token: token), reply: .ready, id: id)
         try check(id)
         userEpoch = frame.elapsed
         if automaticOperation && userEpoch != 0 { throw RecordedUnlockFailure.userInput }
-        return try .init(phone: phone, frame: frame)
+        return frame
     }
     func record(deviceID: String) async { await record(deviceID: deviceID, path: .normal) }
     func record(deviceID: String, path: MirrorLabUnlockPath) async {
@@ -324,13 +341,15 @@ enum RecordedUnlockActivity: Equatable, Sendable {
                 phone.observedAccidentalTouchProtection != nil
             else { throw RecordedUnlockFailure.screenUnknown }
             guard matching(phone, path: path) else { throw RecordedUnlockFailure.screenChanged }
-            let map = try await prepare(id, phone: phone)
+            let map = try await RecordedUnlockGeometry(phone: phone, frame: prepare(id))
             geometry = map
             let recording = MirrorLabUnlockMacroDocument()
             recording.orientation = map.rotation
             recording.captureGeometry = map
             document = recording
             recordingTouch = false
+            recordingUsedTouch = false
+            recordingKeys.removeAll()
             _ = try await request(
                 .init(
                     op: .record, token: token, width: UInt16(map.frameWidth), height: UInt16(map.frameHeight),
@@ -369,7 +388,7 @@ enum RecordedUnlockActivity: Equatable, Sendable {
                 guard let window else { throw RecordedUnlockFailure.disconnected }
                 let phone = try await readPhone(id)
                 try check(id)
-                if phone.observedKeyguardLocked != false {
+                if phone.observedKeyguardLocked != false, recordingUsedTouch {
                     guard geometry?.matches(phone) == true else { throw RecordedUnlockFailure.geometryChanged }
                 }
                 if phone.observedKeyguardLocked == false
@@ -406,11 +425,11 @@ enum RecordedUnlockActivity: Equatable, Sendable {
     private func readPhone(_ id: UUID) async throws -> PhoneControlWireState {
         try check(id)
         guard let device = window?.deviceID else { throw RecordedUnlockFailure.disconnected }
-        let current: (id: UUID, task: Task<PhoneControlWireState, Error>)
+        let current: (id: UUID, presses: Int, task: Task<PhoneControlWireState, Error>)
         if let phoneRead {
             current = phoneRead
         } else {
-            current = (UUID(), Task { try await environment.phone(device) })
+            current = (UUID(), presses, Task { try await environment.phone(device) })
             phoneRead = current
         }
         do {
@@ -418,7 +437,7 @@ enum RecordedUnlockActivity: Equatable, Sendable {
             try check(id)
             if phoneRead?.id == current.id {
                 phoneRead = nil
-                lastPhone = (environment.now(), value)
+                lastPhone = (environment.now(), current.presses, value)
             }
             return value
         } catch {
@@ -429,6 +448,15 @@ enum RecordedUnlockActivity: Equatable, Sendable {
             if error is CancellationError || error is RecordedUnlockFailure { throw error }
             throw RecordedUnlockFailure.verificationUnavailable
         }
+    }
+    private var phoneAfterLastPress: PhoneControlWireState? {
+        guard let lastPhone, lastPhone.presses == presses, environment.now() - lastPhone.at <= 0.25 else { return nil }
+        return lastPhone.value
+    }
+    private func readPhoneAfterLastPress(_ id: UUID) async throws -> PhoneControlWireState {
+        if let phoneAfterLastPress { return phoneAfterLastPress }
+        if let phoneRead, phoneRead.presses != presses { _ = try await readPhone(id) }
+        return try await readPhone(id)
     }
     private struct Unlocked: Error {}
     private func skip(waiting: RecordedUnlockWindow? = nil) {
@@ -448,6 +476,10 @@ enum RecordedUnlockActivity: Equatable, Sendable {
             }
             let phone = try await readPhone(id)
             try check(id)
+            guard phone.interactive != false else {
+                skip(waiting: window)
+                return
+            }
             guard phone.observedKeyguardLocked == true,
                 let protection = phone.observedAccidentalTouchProtection
             else {
@@ -460,44 +492,47 @@ enum RecordedUnlockActivity: Equatable, Sendable {
                 return
             }
             guard phone.interactive == true else {
-                skip(waiting: phone.interactive == false ? window : nil)
+                skip()
                 return
             }
             attempted = true
             if window?.foreignServer == true { throw RecordedUnlockFailure.serverConflict }
-            let map = try await prepare(id, phone: phone)
-            geometry = map
-            _ = try await request(
-                .init(
-                    op: .replay, token: token, width: UInt16(map.frameWidth), height: UInt16(map.frameHeight),
-                    elapsed: userEpoch), reply: .replaying, id: id)
+            let frame = try await prepare(id)
             let archive = try await environment.access(device).recordingForRun(automatic: true)
             defer { archive.clear() }
             try check(id)
-            publish(.replaying)
-            replayPath = path
-            monitor = Task { [weak self] in await self?.watchReplay(id) }
             guard let first = archive.paths[path.rawValue] else { throw RecordedUnlockFailure.invalidRecording }
-            var packets = try map.packets(first, token: token)
+            let next = protection ? archive.paths[MirrorLabUnlockPath.normal.rawValue] : nil
+            let map =
+                try first.usesTouch || next?.usesTouch == true
+                ? RecordedUnlockGeometry(phone: phone, frame: frame) : nil
+            geometry = map
+            var packets = try first.packets(token: token, on: map)
             var normal: [RecordedUnlockPacket] = []
             defer {
                 for i in packets.indices { packets[i].clear() }
                 for i in normal.indices { normal[i].clear() }
             }
-            if protection, let next = archive.paths[MirrorLabUnlockPath.normal.rawValue] {
-                normal = try map.packets(next, token: token)
-            }
+            if let next { normal = try next.packets(token: token, on: map) }
             guard packets.count + normal.count <= 4096,
                 UInt64(packets.last?.elapsed ?? 0) + UInt64(normal.last?.elapsed ?? 0) <= 60_000_000
             else {
                 throw RecordedUnlockFailure.inexactRecording
             }
-            var sentCount = try await play(packets, id: id, path: path, map: map, startingAt: 0)
+            _ = try await request(
+                .init(
+                    op: .replay, token: token, width: UInt16(map?.frameWidth ?? 0),
+                    height: UInt16(map?.frameHeight ?? 0), elapsed: userEpoch), reply: .replaying, id: id)
+            try check(id)
+            publish(.replaying)
+            replayPath = path
+            monitor = Task { [weak self] in await self?.watchReplay(id) }
+            var sentCount = try await play(packets, id: id, path: path, startingAt: 0)
             if protection {
                 let after = try await verifiedAfter(id, device: device, pocket: true)
                 if after.observedKeyguardLocked == true {
                     guard !normal.isEmpty else { throw RecordedUnlockFailure.stillLocked }
-                    sentCount += try await play(normal, id: id, path: .normal, map: map, startingAt: sentCount)
+                    sentCount += try await play(normal, id: id, path: .normal, startingAt: sentCount)
                     _ = try await verifiedAfter(id, device: device, pocket: false)
                 }
             } else {
@@ -519,45 +554,75 @@ enum RecordedUnlockActivity: Equatable, Sendable {
         try? retiring?.send(.init(op: .end, reason: .cancelled, token: oldToken))
         publish(.replayed)
     }
-    private func play(
-        _ packets: [RecordedUnlockPacket], id: UUID, path: MirrorLabUnlockPath,
-        map: RecordedUnlockGeometry, startingAt: UInt32
-    ) async throws -> UInt32 {
+    private func play(_ packets: [RecordedUnlockPacket], id: UUID, path: MirrorLabUnlockPath, startingAt: UInt32)
+        async throws -> UInt32
+    {
         replayPath = path
         segmentEnding = false
         var previous: UInt32 = 0
         var sent: UInt32 = 0
         var dismissed = false
         var touching = false
+        var keys = Set<UInt32>()
         for var packet in packets {
             defer { packet.clear() }
+            let action = RecordedUnlockPacket.Action(rawValue: packet.action)
             segmentEnding =
-                dismissed || (packet.sequence == packets.count && (packet.action == 1 || packet.action == 3))
+                dismissed
+                || (packet.sequence == packets.count && action != .down && action != .move && action != .keyDown)
             let delay = Double(packet.elapsed - previous) / 1_000_000
             previous = packet.elapsed
             if delay > 0 { try await environment.sleep(delay) }
             try check(id)
             guard let window else { throw RecordedUnlockFailure.disconnected }
+            if action == .keyUp {
+                guard keys.remove(packet.x) != nil else { continue }
+                sent += 1
+                packet.sequence = startingAt + sent
+                _ = try await request(packet, reply: .sent, id: id)
+                continue
+            }
+            let continues = action == .move || (action == .keyDown && keys.contains(packet.x))
             let phone: PhoneControlWireState
-            if packet.action == 2, phoneRead == nil, let lastPhone, environment.now() - lastPhone.at <= 0.25 {
+            if continues, phoneRead == nil || path == .normal, let lastPhone,
+                environment.now() - lastPhone.at <= (phoneRead == nil ? 0.25 : 1)
+            {
                 phone = lastPhone.value
             } else {
-                phone = try await readPhone(id)
+                let types = action == .keyDown || action == .text || action == .key
+                if !types || phoneAfterLastPress == nil {
+                    for usage in keys.filter({ !(224...231).contains($0) }).sorted() {
+                        keys.remove(usage)
+                        sent += 1
+                        _ = try await request(
+                            .init(
+                                op: .step, action: RecordedUnlockPacket.Action.keyUp.rawValue, token: packet.token,
+                                sequence: startingAt + sent, x: usage, elapsed: packet.elapsed), reply: .sent, id: id)
+                    }
+                }
+                if action == .down, phoneRead?.presses != presses { phoneRead = nil }
+                phone = types ? try await readPhoneAfterLastPress(id) : try await readPhone(id)
             }
             try check(id)
             if phone.interactive == true, phone.observedKeyguardLocked == false { throw Unlocked() }
-            guard map.matches(phone) else { throw RecordedUnlockFailure.geometryChanged }
+            guard geometry?.matches(phone) != false else { throw RecordedUnlockFailure.geometryChanged }
             if path == .accidentalTouchProtection, matching(phone, path: .normal) {
                 dismissed = true
                 segmentEnding = true
             }
             guard replayMatches(phone, path: path) else { throw RecordedUnlockFailure.screenChanged }
-            if dismissed, !touching { break }
-            if dismissed, packet.action == 2 { continue }
-            touching = packet.action == 0 || packet.action == 2
+            if dismissed, !touching, keys.isEmpty { break }
+            if dismissed, action != .up, action != .cancel { continue }
+            switch action {
+            case .down, .move: touching = true
+            case .up, .cancel: touching = false
+            case .keyDown: keys.insert(packet.x)
+            default: break
+            }
             sent += 1
             packet.sequence = startingAt + sent
             _ = try await request(packet, reply: .sent, id: id)
+            if !continues { presses += 1 }
         }
         return sent
     }
@@ -573,7 +638,7 @@ enum RecordedUnlockActivity: Equatable, Sendable {
                     completeUnlocked(id)
                     return
                 }
-                guard geometry?.matches(phone) == true else { throw RecordedUnlockFailure.geometryChanged }
+                guard geometry?.matches(phone) != false else { throw RecordedUnlockFailure.geometryChanged }
                 if phone.interactive == false { throw RecordedUnlockFailure.screenOff }
                 guard phone.interactive == true, phone.observedKeyguardLocked != nil else {
                     throw RecordedUnlockFailure.screenUnknown
@@ -595,7 +660,7 @@ enum RecordedUnlockActivity: Equatable, Sendable {
             let phone = try await readPhone(id)
             try check(id)
             if phone.interactive == true, phone.observedKeyguardLocked == false { return phone }
-            guard geometry?.matches(phone) == true, phone.interactive == true,
+            guard geometry?.matches(phone) != false, phone.interactive == true,
                 phone.observedKeyguardLocked != nil
             else {
                 throw RecordedUnlockFailure.verificationUnavailable
@@ -650,6 +715,8 @@ enum RecordedUnlockActivity: Equatable, Sendable {
         window = nil
         token = 0
         recordingTouch = false
+        recordingUsedTouch = false
+        recordingKeys.removeAll()
         recordingCompleted = false
     }
 }

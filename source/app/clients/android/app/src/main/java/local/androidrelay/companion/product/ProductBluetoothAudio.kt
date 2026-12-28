@@ -33,7 +33,12 @@ object ProductBluetoothAudio {
     private val settled = Runnable {
         synchronized(this@ProductBluetoothAudio) {
             settlingScheduled = false
-            observerContext?.let { if (ProductSettings(it).allows("calls")) ProductSignals.changed() }
+            observerContext?.let {
+                if (ProductSettings(it).allows("calls")) {
+                    if (adapterOn) monitor?.refresh(hadPermission)
+                    ProductSignals.changed()
+                }
+            }
         }
     }
     private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
@@ -56,10 +61,10 @@ object ProductBluetoothAudio {
     @Synchronized fun statusV2(context: Context, sourceEpoch: String, selfAddress: String? = null): JSONObject =
         collect(context, false, sourceEpoch, null, selfAddress)
 
-    @Synchronized fun fresh(context: Context, sourceEpoch: String, requestID: String, selfAddress: String?): JSONObject =
-        collect(context, true, sourceEpoch, requestID, selfAddress)
+    @Synchronized fun fresh(context: Context, sourceEpoch: String, requestID: String, selfAddress: String?, asked: Boolean = false): JSONObject =
+        collect(context, true, sourceEpoch, requestID, selfAddress, asked)
 
-    private fun collect(context: Context, fresh: Boolean, sourceEpoch: String?, requestID: String?, selfAddress: String?): JSONObject {
+    private fun collect(context: Context, fresh: Boolean, sourceEpoch: String?, requestID: String?, selfAddress: String?, asked: Boolean = false): JSONObject {
         if (selfAddress != null) diagnosticSelfAddress = selfAddress
         val app = context.applicationContext
         val enabled = ProductSettings(app).allows("calls")
@@ -73,13 +78,13 @@ object ProductBluetoothAudio {
             proxies.clear()
             monitor?.invalidate(permission)
         }
-        if (on && (fresh || !hadPermission || !adapterOn)) monitor?.refresh(permission)
+        if (on && (fresh || sourceEpoch != null || !hadPermission || !adapterOn)) monitor?.refresh(permission, asked)
         hadPermission = permission; adapterOn = on
         val available = on && snapshot.available(permission)
         val devices = JSONArray()
         snapshot.devices(permission && on).take(64).forEach { device ->
             devices.put(JSONObject().put("address", device.address).put("name", device.name)
-                .put("profiles", JSONArray(device.profiles)))
+                .put("profiles", JSONArray(device.answerProfiles)))
         }
         val result = JSONObject().put("available", available).put("devices", devices)
         CallBluetoothDiagnostics.profile(snapshot, diagnosticSelfAddress)
@@ -197,7 +202,8 @@ object ProductBluetoothAudio {
                     it.toString().startsWith("0000111e-") || it.toString().startsWith("00001108-")
                 }
                 BluetoothAudioDevice(device.address, device.name.orEmpty().take(200), callCapable = capable,
-                    audioConnected = (proxy as? BluetoothHeadset)?.isAudioConnected(device) == true)
+                    audioConnected = (proxy as? BluetoothHeadset)?.isAudioConnected(device) == true,
+                    majorClass = runCatching { device.bluetoothClass?.majorDeviceClass }.getOrNull())
             }
         } catch (_: SecurityException) { null }
           catch (_: Exception) { null }

@@ -2,9 +2,12 @@ package local.androidrelay.companion.product
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Rect
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.AbsListView
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -48,6 +51,9 @@ internal class ProductPage(
     back: () -> Unit,
 ) : LinearLayout(activity) {
     private val theme = ui.theme
+    val barHeight = theme.dp(BAR)
+    private val bar = LinearLayout(activity)
+    private var compactSearch: EditText? = null
     private val big = ui.text(title, ProductType.PAGE, strong = true).apply {
         isAccessibilityHeading = true
         setPadding(theme.dp(TITLE_SIDE), theme.dp(6), theme.dp(TITLE_SIDE), theme.dp(18))
@@ -70,9 +76,9 @@ internal class ProductPage(
         orientation = VERTICAL
         background = theme.screen()
         accessibilityPaneTitle = title
-        addView(LinearLayout(activity).apply {
+        addView(bar.apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = theme.dp(BAR)
+            minimumHeight = barHeight
             setPadding(theme.dp(12), 0, theme.dp(12), 0)
             addView(ui.iconButton("back", UiText.text("뒤로"), action = back))
             addView(field ?: small, LayoutParams(0, -2, 1f).apply { marginStart = theme.dp(4); marginEnd = theme.dp(8) })
@@ -88,6 +94,37 @@ internal class ProductPage(
         scroll.addView(body, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL))
         scroll.moved = ::showTitle
         addView(scroll, LayoutParams(-1, 0, 1f))
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val input = (findFocus() as? EditText)?.takeIf { it.imeOptions and EditorInfo.IME_MASK_ACTION == EditorInfo.IME_ACTION_SEARCH }
+        if (input != null || compactSearch != null) {
+            val height = MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom
+            val row = theme.dp(ProductTheme.MIN_TARGET_DP)
+            val inset = theme.dp(ProductDraftLayout.FIELD_INSET)
+            val compact = input?.takeIf {
+                MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+                    ProductDraftLayout.compactSearch(height, barHeight, ProductDraftLayout.lineHeight(it), inset, row)
+            }
+            if (compact !== compactSearch) {
+                compactSearch?.setPadding(0, inset, 0, inset)
+                compactSearch = compact
+                compact?.setPadding(0, 0, 0, 0)
+                bar.minimumHeight = if (compact == null) barHeight else row
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val oldHeight = scroll.height
+        val oldBody = body.height
+        super.onLayout(changed, left, top, right, bottom)
+        if (scroll.height == oldHeight && body.height == oldBody) return
+        val input = scroll.findFocus() as? EditText ?: return
+        if (input.imeOptions and EditorInfo.IME_MASK_ACTION == EditorInfo.IME_ACTION_SEARCH) {
+            input.requestRectangleOnScreen(Rect(0, 0, input.width, input.height), true)
+        }
     }
 
     var title: String = title

@@ -1,10 +1,9 @@
-# Building Doppel 1.0.1
+# Building Doppel 1.0.2
 
 [한국어](BUILDING.ko.md)
 
 Use Bash on an Apple Silicon Mac with macOS 14+, Xcode and Swift tools 6.2+,
-Python 3, Git, curl, wget, autoconf, automake, GNU libtool, nasm and
-Rust (cargo) for the relay service.
+Python 3, Git, curl, nasm and Rust (cargo) for the relay service.
 Install JDK 17 and Android SDK packages `platforms;android-35`,
 `build-tools;35.0.0`, `ndk;28.1.13356709`, `cmake;3.22.1` and
 `platform-tools` 37.0.1. The bundled screen server uses Android 36 if rebuilt.
@@ -50,13 +49,12 @@ Prepare native screen dependencies once:
 bash "$KIT/tools/fetch_native_inputs.sh"
 ```
 
-This builds dav1d 1.5.3 and libusb 1.0.30 and fetches SDL 3.4.12 and FFmpeg
-8.1.2 into `work/native-cache`. Every download is hash checked.
+This fetches the dav1d 1.5.3, libusb 1.0.30, SDL 3.4.12 and FFmpeg 8.1.2 source
+archives into `work/native-cache`. Every archive is hash checked.
 Alternatively, set `ANDROID_RELAY_CLONE_NATIVE_CACHE` to a prepared cache
-containing `venv/bin`, `engine/app/deps/work/install/macos-native-static`
-and, in `engine/app/deps/work/sources`, the SDL and FFmpeg archives and the
-unpacked `dav1d-1.5.3` and `libusb-1.0.30` folders, and skip that command.
-The app build reads that cache and builds patched SDL and FFmpeg in this checkout.
+containing `venv/bin` and the four archives in `engine/app/deps/work/sources`,
+and skip that command. The app build reads that cache and builds all four, with
+SDL patched, in this checkout for macOS 14 and later.
 
 ## Apps
 
@@ -124,5 +122,5 @@ codesign --verify --deep --strict "$KIT/work/build/clone-package/Doppel.app"
 ```
 
 The signed APK is under `clients/android/app/build/outputs/apk/clone/release`.
-The version is 1.0.1, with Mac build 377 and Android versionCode
-297. Use higher, unused build numbers before distributing an update.
+The version is 1.0.2, with Mac build 383 and Android versionCode
+310. Use higher, unused build numbers before distributing an update.

@@ -52,13 +52,12 @@ public final class AppLifecycleJournal: @unchecked Sendable {
         _ = try transaction {
             $0.unexpectedExit = false
             $0.startupFailure = nil
-            $0.supervisorFailure = nil
         }
     }
     public func record(_ failure: StartupFailure) throws {
         _ = try transaction { $0.startupFailure = failure }
     }
-    public func recordSupervisorFailure(_ failure: SupervisorFailure) throws {
+    public func recordSupervisorFailure(_ failure: SupervisorFailure?) throws {
         _ = try transaction { $0.supervisorFailure = failure }
     }
     public func setAutomaticRelaunch(_ enabled: Bool) throws {

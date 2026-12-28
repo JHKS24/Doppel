@@ -1,6 +1,41 @@
 import AndroidRelayCore
 import Foundation
 
+struct CallNameIndex: Sendable {
+    let identities: [String: V2PhoneNumberIdentity]
+    let countryISO: String?
+    private let names: [String: String]
+
+    init(contacts: [ProductContact], calls: [CallHistoryPayload], countryISO: String?) {
+        self.countryISO = countryISO
+        var identities: [String: V2PhoneNumberIdentity] = [:]
+        if countryISO != nil {
+            for identity in contacts.compactMap(\.phoneNumberIdentity) + calls.compactMap(\.phoneNumberIdentity) {
+                identities[PhoneRecipient.normalized(identity.number)] = identity
+            }
+        }
+        self.identities = identities
+        var names: [String: String] = [:]
+        names.reserveCapacity(contacts.count)
+        for contact in contacts {
+            let raw = PhoneRecipient.normalized(contact.number)
+            let key =
+                identities[raw].map {
+                    PhoneRecipient.comparisonKey(contact.number, identity: $0, countryISO: countryISO)
+                } ?? raw
+            if !key.isEmpty, names[key] == nil { names[key] = contact.name }
+        }
+        self.names = names
+    }
+
+    func key(_ number: String) -> String {
+        PhoneRecipient.comparisonKey(
+            number, identity: identities[PhoneRecipient.normalized(number)], countryISO: countryISO)
+    }
+
+    func name(for number: String) -> String? { names[key(number)] }
+}
+
 struct CallDirectoryIndex: Sendable {
     private struct ContactEntry: Sendable {
         let contact: ProductContact
@@ -17,27 +52,23 @@ struct CallDirectoryIndex: Sendable {
     private let contacts: [ContactEntry]
     private let frequent: [ContactEntry]
     private let calls: [CallEntry]
-    private let names: [String: String]
+    private let names: CallNameIndex
     private let locale: Locale
-    private let countryISO: String?
-    private let identities: [String: V2PhoneNumberIdentity]
     let quickDial: QuickDialIndex
 
     init(
         contacts: [ProductContact], calls: [CallHistoryPayload], locale: Locale = L10n.language.locale,
         countryISO: String? = nil
     ) {
+        self.init(
+            contacts: contacts, calls: calls, locale: locale,
+            names: CallNameIndex(contacts: contacts, calls: calls, countryISO: countryISO))
+    }
+
+    fileprivate init(contacts: [ProductContact], calls: [CallHistoryPayload], locale: Locale, names: CallNameIndex) {
         self.locale = locale
-        self.countryISO = countryISO
-        var identities: [String: V2PhoneNumberIdentity] = [:]
-        for identity in contacts.compactMap(\.phoneNumberIdentity) + calls.compactMap(\.phoneNumberIdentity) {
-            identities[PhoneRecipient.normalized(identity.number)] = identity
-        }
-        self.identities = identities
-        func key(_ number: String) -> String {
-            PhoneRecipient.comparisonKey(
-                number, identity: identities[PhoneRecipient.normalized(number)], countryISO: countryISO)
-        }
+        self.names = names
+        let key = names.key
         func folded(_ value: String) -> String {
             value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale)
         }
@@ -64,12 +95,6 @@ struct CallDirectoryIndex: Sendable {
                 options: [.numeric, .caseInsensitive, .diacriticInsensitive], locale: locale)
             return order == .orderedSame ? $0.contact.id < $1.contact.id : order == .orderedAscending
         }
-        var names: [String: String] = [:]
-        for contact in contacts {
-            let number = key(contact.number)
-            if !number.isEmpty, names[number] == nil { names[number] = contact.name }
-        }
-        self.names = names
         self.calls = calls.sorted {
             $0.startedAtEpochMilliseconds == $1.startedAtEpochMilliseconds
                 ? $0.id < $1.id : $0.startedAtEpochMilliseconds > $1.startedAtEpochMilliseconds
@@ -79,7 +104,8 @@ struct CallDirectoryIndex: Sendable {
                 number: PhoneRecipient.normalized($0.number), rawNumber: folded($0.number))
         }
         quickDial = QuickDialIndex(
-            contacts: contacts, calls: calls, locale: locale, identities: identities, countryISO: countryISO)
+            contacts: contacts, calls: calls, locale: locale, identities: names.identities, countryISO: names.countryISO
+        )
     }
 
     func contacts(category: ContactListCategory, query: String) -> [ProductContact] {
@@ -102,42 +128,47 @@ struct CallDirectoryIndex: Sendable {
         }.map(\.call)
     }
 
-    func name(for number: String) -> String? {
-        names[
-            PhoneRecipient.comparisonKey(
-                number, identity: identities[PhoneRecipient.normalized(number)], countryISO: countryISO)]
-    }
+    func name(for number: String) -> String? { names.name(for: number) }
 }
 
 @MainActor final class CallDirectoryCache {
     private var index: CallDirectoryIndex?
     private var language: AppLanguage?
-    private var countryISO: String?
+    private var callers: CallNameIndex?
     private var contactResult: (ContactListCategory, String, [ProductContact])?
     private var callResult: (String, [CallHistoryPayload])?
     private var quickResult: (String, [QuickDialCandidate])?
     private(set) var buildCount = 0
 
-    func invalidate() {
+    func invalidate(callsOnly: Bool = false) {
+        if !callsOnly || callers?.countryISO != nil { callers = nil }
         index = nil
         contactResult = nil
         callResult = nil
         quickResult = nil
     }
 
-    func snapshot(contacts: [ProductContact], calls: [CallHistoryPayload], countryISO: String? = nil)
+    func names(contacts: [ProductContact], calls: [CallHistoryPayload], countryISO: String?) -> CallNameIndex {
+        if let callers, callers.countryISO == countryISO { return callers }
+        invalidate()
+        let value = CallNameIndex(contacts: contacts, calls: calls, countryISO: countryISO)
+        callers = value
+        return value
+    }
+
+    private func snapshot(contacts: [ProductContact], calls: [CallHistoryPayload], countryISO: String?)
         -> CallDirectoryIndex
     {
-        if self.countryISO != countryISO {
-            invalidate()
-            self.countryISO = countryISO
-        }
         if language != L10n.language {
-            invalidate()
+            index = nil
             language = L10n.language
         }
+        let lookup = names(contacts: contacts, calls: calls, countryISO: countryISO)
         if let index { return index }
-        let value = CallDirectoryIndex(contacts: contacts, calls: calls, countryISO: countryISO)
+        contactResult = nil
+        callResult = nil
+        quickResult = nil
+        let value = CallDirectoryIndex(contacts: contacts, calls: calls, locale: L10n.language.locale, names: lookup)
         index = value
         buildCount += 1
         return value

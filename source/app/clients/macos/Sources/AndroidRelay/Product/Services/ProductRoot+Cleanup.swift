@@ -73,8 +73,16 @@ enum DeviceCleanupActionFailure: Equatable { case changedPairing, busy, invalidS
 
 extension ProductRoot {
     func cleanupIdentity(for request: V2CleanupRequest) -> FileCleanupIdentity? {
-        guard let row = cleanupRecords.first(where: { $0.request == request }) else { return nil }
-        return FileCleanupIdentity(pairingID: row.pairingID, deviceID: row.deviceID, profileID: row.profileID)
+        guard let (row, identity) = cleanupTarget(where: { $0 == request }) else { return nil }
+        return FileCleanupIdentity(pairingID: identity.pairingID, deviceID: identity.deviceID, profileID: row.profileID)
+    }
+    private func cleanupTarget(where matches: (V2CleanupRequest) -> Bool)
+        -> (row: DeviceRemovalCoordinator.Record, identity: DeviceRemovalCoordinator.Identity)?
+    {
+        for row in cleanupRecords {
+            if let identity = row.identities.first(where: { matches($0.request) }) { return (row, identity) }
+        }
+        return nil
     }
 
     var cleanupSetupFailed: Bool {
@@ -88,7 +96,7 @@ extension ProductRoot {
             cleanupInitializing = false
             if cleanupConfigured { restoreScreenIntent() }
         }
-        await previewCacheMaintenance.run()
+        Task { await previewCacheMaintenance.run() }
         do {
             cleanupRecords = try await cleanupInitialization.configure(deviceRemoval) { [self] owners in
                 cleanupRecords = try await deviceRemoval.snapshot()
@@ -97,7 +105,7 @@ extension ProductRoot {
                     self?.cleanupIdentity(for: request)
                 }
                 let resolveCatalogDevice: @MainActor @Sendable (String) -> String? = { [weak self] namespace in
-                    self?.cleanupRecords.first { $0.request.deviceNamespace == namespace }?.deviceID
+                    self?.cleanupTarget { $0.deviceNamespace == namespace }?.identity.deviceID
                 }
                 try await registerProductDeviceCleanupOwners(
                     with: deviceRemoval, owners: owners,
@@ -114,10 +122,10 @@ extension ProductRoot {
                         }),
                     receipts: receiptCleanupParticipant,
                     clipboard: ClipboardCleanupParticipant(resolve: { [weak self] namespace in
-                        guard let self,
-                            let row = cleanupRecords.first(where: { $0.request.deviceNamespace == namespace })
-                        else { return nil }
-                        return clipboardStore(pairingID: row.pairingID)
+                        guard let self, let target = cleanupTarget(where: { $0.deviceNamespace == namespace }) else {
+                            return nil
+                        }
+                        return clipboardStore(pairingID: target.identity.pairingID)
                     }),
                     drafts: MessageDraftCleanupParticipant(
                         model: phone, replies: collections, resolve: resolveCatalogDevice),
@@ -135,20 +143,25 @@ extension ProductRoot {
                             try collections.notificationCustomizations.resetAll(deviceID: device)
                         }),
                     stopConnections: { [weak self] request in
-                        guard let self, let row = cleanupRecords.first(where: { $0.request == request }) else {
+                        guard let self, let (row, identity) = cleanupTarget(where: { $0 == request }) else {
                             throw V2Error.invalid
                         }
-                        try await pairings.markCleanup(row.profileID, expectedPairingID: row.pairingID)
-                        if let id = row.deviceID { await LocalBridgePool.shared.close(deviceID: id) }
+                        if row.request == request {
+                            try await pairings.markCleanup(row.profileID, expectedPairingID: row.pairingID)
+                        }
+                        if let id = identity.deviceID { await LocalBridgePool.shared.close(deviceID: id) }
                     },
                     eraseCredentials: { [weak self] request in
-                        guard let self, let row = cleanupRecords.first(where: { $0.request == request }) else {
+                        guard let self, let (row, identity) = cleanupTarget(where: { $0 == request }) else {
                             throw V2Error.invalid
                         }
-                        let existed = pairings.value.devices.contains { $0.id == row.profileID }
-                        try await pairings.remove(row.profileID, expectedPairingID: row.pairingID)
-                        await localStatusNotifications.removeNotices(of: row.profileID)
-                        if let device = row.deviceID { try await unlockRecordings.erase(deviceID: device) }
+                        var existed = false
+                        if row.request == request {
+                            existed = pairings.value.devices.contains { $0.id == row.profileID }
+                            try await pairings.remove(row.profileID, expectedPairingID: row.pairingID)
+                            await localStatusNotifications.removeNotices(of: row.profileID)
+                        }
+                        if let device = identity.deviceID { try await unlockRecordings.erase(deviceID: device) }
                         return existed ? 1 : 0
                     }, stopDiagnostics: { _ in })
             }
@@ -177,7 +190,8 @@ extension ProductRoot {
             let pairingID = try RelayPairingCredentials(device: device, commitFloor: { _ in }).pairingID
             if device.deviceID == service.mainDeviceID { await doppPhone.release() }
             let request = try await deviceRemoval.prepare(
-                profileID: id, deviceID: device.deviceID, pairingID: pairingID)
+                profileID: id, deviceID: device.deviceID, pairingID: pairingID,
+                replaced: pairings.value.replacedIdentities(of: id))
             cleanupRecords = try await deviceRemoval.snapshot()
             await updatePairingCleanupFence()
             try await pairings.markCleanup(id, expectedPairingID: pairingID)
@@ -202,7 +216,8 @@ extension ProductRoot {
         await updatePairingCleanupFence()
     }
     private func updatePairingCleanupFence() async {
-        await pairings.fencePairingForCleanup(Set(cleanupRecords.filter { !$0.complete }.compactMap(\.deviceID)))
+        await pairings.fencePairingForCleanup(
+            Set(cleanupRecords.filter { !$0.complete }.flatMap(\.identities).compactMap(\.deviceID)))
     }
     func recordCleanupFailure(_ error: Error) {
         switch error {

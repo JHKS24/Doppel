@@ -32,13 +32,13 @@ internal class HelperJudgeInference(
         )
         val history=listOf(obj("role" to "user","content" to JSONArray(listOf(obj("type" to "input_text",
             "text" to canonical(obj("untrusted_command_review_data" to data)))))))
-        val terminal=if(peer!=null) peerTerminal(question,history,runID,allowance) else {
+        val (terminal,sentEffort)=if(peer!=null) peerTerminal(question,history,runID,allowance) else {
             val profile=HelperRequestProfile("helper_shell_judgment",instructions,schema())
-            val route=inference.choose(question,shared,starting=true,profile=profile) {history to 0L}
+            val route=inference.choose(question,shared,starting=true,output=OUTPUT,finalOnly=true,profile=profile) {history to 0L}
             val result=inference.perform(question,route,history,route.effort(question.effort),shared,HelperRetryBudget(),
                 output=OUTPUT,finalOnly=true,askedBy=store.installationID,runID=runID,profile=profile,allowance=allowance,emit={})
             if(result.refused) throw HelperFailure(HelperError.PROVIDER_DATA_UNREADABLE)
-            result.terminal
+            result.terminal to result.effort
         }
         if(terminal.optString("status")!="completed") throw HelperFailure(HelperError.PROVIDER_DATA_UNREADABLE)
         val text=terminal.optJSONArray("output")?.values().orEmpty().filterIsInstance<JSONObject>()
@@ -50,11 +50,11 @@ internal class HelperJudgeInference(
         val explanation=HelperJudgeExplanation(value.getString("what"),value.getString("reads"),value.getString("changes"),
             value.getString("undo"),value.getString("connects"),HelperJudgeRisk.entries.single {it.wire==value.getString("risk")},value.getString("why"))
         return HelperJudgeResult(request.commandDigest,HelperJudgeDecision.entries.single {it.wire==value.getString("decision")},
-            explanation,modelID,effort)
+            explanation,modelID,sentEffort)
     }
 
     private suspend fun peerTerminal(question:HelperQuestion,history:List<JSONObject>,runID:String?,
-        allowance:suspend (String,String)->Unit):JSONObject {
+        allowance:suspend (String,String)->Unit):Pair<JSONObject,String?> {
         val id=runID ?: throw HelperFailure(HelperError.UNAVAILABLE)
         if(peer?.supportsJudge()!=true) throw HelperFailure(HelperError.UNSUPPORTED,obj("reason" to "versionMismatch","attemptsUsed" to 0))
         var run=store.checkRun(id)
@@ -73,7 +73,7 @@ internal class HelperJudgeInference(
             }}}.await().getOrThrow()
             store.finishRunOperation(id,operation.operationID,
                 obj("operationID" to operation.operationID,"state" to "finished","route" to "peerJudge"),attemptsUsed=remote.attemptsUsed)
-            return remote.terminal
+            return remote.terminal to remote.effort
         } catch(e:Exception) {
             withContext(NonCancellable) {
                 val current=store.run(id).operations.firstOrNull {it.operationID==operation.operationID}

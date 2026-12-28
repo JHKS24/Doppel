@@ -88,7 +88,7 @@ class AdbPairingGuideActivity : LocalizedActivity() {
         next = ui.mainButton("") {
             when (AdbSetupGuide.view(adbSetupState(this@AdbPairingGuideActivity)).step) {
                 AdbSetupGuide.Step.DONE -> finish()
-                AdbSetupGuide.Step.RECOVER -> OnDeviceAdb.recover(this@AdbPairingGuideActivity, explicit = true)
+                AdbSetupGuide.Step.RECOVER -> { ensureService(); OnDeviceAdb.recover(this@AdbPairingGuideActivity, explicit = true) }
                 else -> { ensureService(); openSettings(mode) }
             }
         }
@@ -206,7 +206,7 @@ class AdbPairingGuideActivity : LocalizedActivity() {
         code.visibility = if (ready) View.VISIBLE else View.GONE
         detail.visibility = if (ready && low && !isInPictureInPictureMode) View.GONE else View.VISIBLE
         keypad.visibility = if (ready) View.VISIBLE else View.GONE
-        manual.visibility = if (view.step == AdbSetupGuide.Step.CODE && !expired && !OnDeviceAdb.isBusy) View.VISIBLE else View.GONE
+        manual.visibility = if (view.step == AdbSetupGuide.Step.CODE && !OnDeviceAdb.isBusy) View.VISIBLE else View.GONE
         connect.visibility = if (ready) View.VISIBLE else View.GONE
         connect.isEnabled = ready && digits.length == 6
         next.visibility = if (ready || OnDeviceAdb.isBusy) View.GONE else View.VISIBLE

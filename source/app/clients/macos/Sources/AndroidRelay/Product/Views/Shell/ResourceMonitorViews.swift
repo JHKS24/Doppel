@@ -220,15 +220,17 @@ struct ResourceHistoryView: View {
             {
                 Text(reason).foregroundStyle(.secondary)
             } else {
+                let compatible = comparison.current.canCompare(metric, with: compare ? comparison.previous : nil)
+                let showPrevious = compare && compatible
                 ResourceChart(
-                    current: current, previous: compare && previous.hasPoints ? previous : nil,
+                    current: current, previous: showPrevious && previous.hasPoints ? previous : nil,
                     label: ResourceMonitorPresentation.label(metric) + ", "
                         + ResourceMonitorPresentation.periodTitle(period))
                 Toggle(L10n.render("이전 기간과 비교"), isOn: $compare).toggleStyle(.switch)
-                if let note = noteText(comparison, current: current, previous: previous) {
+                if let note = noteText(comparison, current: current, previous: previous, compatible: compatible) {
                     Text(note).font(.caption).foregroundStyle(.secondary)
                 }
-                summary(comparison)
+                summary(comparison, showPrevious: showPrevious)
                 if monitorOptions.recordEnabled || metric.isDiskIO,
                     let reason = ResourceMonitorPresentation.reason(metric, codes: unsupportedReasons)
                 {
@@ -241,14 +243,14 @@ struct ResourceHistoryView: View {
     }
 
     private func noteText(
-        _ comparison: ResourceHistoryComparison, current: ResourceChartData, previous: ResourceChartData
+        _ comparison: ResourceHistoryComparison, current: ResourceChartData, previous: ResourceChartData,
+        compatible: Bool
     ) -> String? {
         if comparison.unavailableReason != nil { return L10n.render("기록을 읽을 수 없어요") }
         if !current.hasPoints && !(compare && previous.hasPoints) {
             return monitorOptions.recordEnabled ? L10n.render("이 기간에 기록이 없어요") : L10n.render("기록이 꺼져 있어요")
         }
-        return ResourceMonitorPresentation.historyReason(comparison.current.summaryUnavailableReason)
-            ?? (compare ? ResourceMonitorPresentation.historyReason(comparison.previous.summaryUnavailableReason) : nil)
+        return compatible ? nil : ResourceMonitorPresentation.historyReason("mixed_measurement_segments")
     }
 
     private func coverage(_ window: ResourceHistoryWindow, _ summary: ResourceMetricSummary?) -> String {
@@ -257,7 +259,7 @@ struct ResourceHistoryView: View {
         return String(format: "%.0f%%", min(max(summary.coverageSeconds / seconds * 100, 0), 100))
     }
 
-    private func summary(_ comparison: ResourceHistoryComparison) -> some View {
+    private func summary(_ comparison: ResourceHistoryComparison, showPrevious: Bool) -> some View {
         Grid(alignment: .leading, horizontalSpacing: RelayMetrics.Spacing.xl, verticalSpacing: RelayMetrics.Spacing.xs)
         {
             GridRow {
@@ -269,7 +271,7 @@ struct ResourceHistoryView: View {
             }.font(.caption).foregroundStyle(.secondary)
             ForEach(
                 [(L10n.render("이번 기간"), comparison.current)]
-                    + (compare ? [(L10n.render("이전 기간"), comparison.previous)] : []), id: \.0
+                    + (showPrevious ? [(L10n.render("이전 기간"), comparison.previous)] : []), id: \.0
             ) { title, window in
                 let values = window.metrics[metric]
                 GridRow {

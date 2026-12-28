@@ -1,6 +1,14 @@
 import AndroidRelayCore
 import SwiftUI
 
+struct NotificationListHeader<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollsWhenTall { VStack(spacing: 0) { content } }
+    }
+}
+
 struct NotificationsPage: View {
     let root: ProductRoot
     private let collection: ProductCollections
@@ -13,9 +21,7 @@ struct NotificationsPage: View {
     @Kept private var expandedApps: Set<String>
     @State private var replyTarget: String?
     @State private var autoDismissRule: NotificationAutoDismissRule?
-    @State private var confirmingClear = false
-    @State private var clearTargets: [AndroidNotificationSnapshot] = []
-    @State private var clearHiddenCount = 0
+    @State private var clearTargets: NotificationClearTargets?
     @State private var visible = false
     @State private var watchingCodes = false
     @State private var deletingArchived = Set<String>()
@@ -146,16 +152,18 @@ struct NotificationsPage: View {
             available: live && !service.notificationUpdatesPaused,
             refreshing: collection.refreshingNotifications, failed: collection.notificationRefreshFailed)
         VStack(spacing: 0) {
-            NotificationHealthNotice(
-                collection: collection, hasRows: !displayed.isEmpty, refresh: refresh, center: notificationCenter,
-                codes: root.sensitiveCodes, copier: root.codeCopier, passing: false)
-            NotificationListNotices(
-                collection: collection, notifications: notificationCenter, hasRows: !displayed.isEmpty)
-            NotificationSavedReplies(
-                collection: collection, actionsAllowed: phoneActionsAllowed,
-                receiptsAvailable: receiptsAvailable, locked: notificationCenter.phoneActionLockState == .locked)
-            if let retention = root.notificationPolicy.retentionController {
-                ArchivedNotificationNote(retention: retention)
+            NotificationListHeader {
+                NotificationHealthNotice(
+                    collection: collection, hasRows: !displayed.isEmpty, refresh: refresh, center: notificationCenter,
+                    codes: root.sensitiveCodes, copier: root.codeCopier, passing: false)
+                NotificationListNotices(
+                    collection: collection, notifications: notificationCenter, hasRows: !displayed.isEmpty)
+                NotificationSavedReplies(
+                    collection: collection, actionsAllowed: phoneActionsAllowed,
+                    receiptsAvailable: receiptsAvailable, locked: notificationCenter.phoneActionLockState == .locked)
+                if let retention = root.notificationPolicy.retentionController {
+                    ArchivedNotificationNote(retention: retention)
+                }
             }
             if !service.isConnected, !kept {
                 ContentUnavailableView {
@@ -207,6 +215,7 @@ struct NotificationsPage: View {
             if !displayed.isEmpty || !archived.isEmpty {
                 ScrollViewReader { proxy in
                     notificationList(displayed, archived: archived, proxy: proxy)
+                        .environment(\.notificationScroll, proxy)
                         .onChange(of: replyTarget, initial: true) { _, id in
                             guard let id else { return }
                             if mode == .grouped,
@@ -234,9 +243,11 @@ struct NotificationsPage: View {
         .modifier(
             WorkspaceToolbar(
                 title: L10n.render("알림"), text: $search, prompt: L10n.render("알림 검색"),
-                minimumWidth: 824, compactWidth: L10n.language == .english ? 1120 : 872
+                minimumWidth: 824, compactWidth: L10n.language == .english ? 1120 : 872, menuWidth: 520
             ) { compact in
-                RelayViewChoice(title: L10n.render("알림 보기"), choices: NotificationListMode.allCases, selection: $mode) {
+                WorkspaceViewChoice(
+                    title: L10n.render("알림 보기"), choices: NotificationListMode.allCases, selection: $mode
+                ) {
                     $0 == .grouped ? L10n.render("앱별") : L10n.render("시간순")
                 }.controlSize(compact ? .small : .regular)
                 if compact {
@@ -258,16 +269,19 @@ struct NotificationsPage: View {
                 }
             }
         )
-        .confirmationDialog(L10n.render("표시된 알림을 지울까요?"), isPresented: $confirmingClear, titleVisibility: .visible) {
+        .confirmationDialog(
+            L10n.render("표시된 알림을 지울까요?"),
+            isPresented: Binding(get: { clearTargets != nil }, set: { if !$0 { clearTargets = nil } }),
+            titleVisibility: .visible, presenting: clearTargets
+        ) { targets in
             Button(L10n.render("폰에서도 지우기"), role: .destructive) {
-                let targets = clearTargets
-                Task { await collection.clearDisplayedNotifications(targets) }
+                Task { await collection.clearDisplayedNotifications(targets.rows, target: targets.device) }
             }.disabled(!phoneActionsAllowed)
             Button(L10n.render("취소"), role: .cancel) {}
-        } message: {
+        } message: { targets in
             Text(
-                L10n.render("표시된 알림 중 \(clearTargets.count)개를 폰에서도 지워요. 내용이 바뀌었거나 일괄 삭제할 수 없는 알림은 남아요.")
-                    + (clearHiddenCount > 0 ? " " + L10n.render("접혀 있는 알림 \(clearHiddenCount)개는 지우지 않아요.") : ""))
+                L10n.render("표시된 알림 중 \(targets.rows.count)개를 폰에서도 지워요. 내용이 바뀌었거나 일괄 삭제할 수 없는 알림은 남아요.")
+                    + (targets.hiddenCount > 0 ? " " + L10n.render("접혀 있는 알림 \(targets.hiddenCount)개는 지우지 않아요.") : ""))
         }
         .confirmationDialog(
             L10n.render("폰에서 옮겨 온 알림을 지울까요?"), isPresented: $confirmingArchiveClear, titleVisibility: .visible
@@ -296,6 +310,9 @@ struct NotificationsPage: View {
         .onChange(of: service.identityEpoch) { _, _ in
             replyTarget = nil
             turnedOff = nil
+            clearTargets = nil
+            archivedToClear = []
+            confirmingArchiveClear = false
             Task { await collection.loadPendingReplies() }
         }
         .onDisappear {
@@ -405,11 +422,9 @@ struct NotificationsPage: View {
                         }
                         if values.groups.contains(where: { $0.clearableCount > 0 }) {
                             Button(L10n.render("표시된 알림 지우기")) {
-                                clearTargets = NotificationClearTargets.visible(
-                                    values, mode: mode, expanded: expandedApps, answering: answering)
-                                clearHiddenCount = NotificationClearTargets.hiddenCount(
-                                    values, mode: mode, expanded: expandedApps, answering: answering)
-                                confirmingClear = !clearTargets.isEmpty
+                                clearTargets = NotificationClearTargets(
+                                    values, device: collection.notificationDeviceID,
+                                    mode: mode, expanded: expandedApps, answering: answering)
                             }
                             .buttonStyle(RelayActionButtonStyle()).fixedSize()
                             .help(L10n.render("폰에서도 지워요"))
@@ -582,7 +597,8 @@ struct NotificationsPage: View {
             }
             if group.clearableCount > 0 {
                 Button(L10n.render("모두 지우기")) {
-                    Task { await collection.clearDisplayedNotifications(group.items) }
+                    guard let device = collection.notificationDeviceID else { return }
+                    Task { await collection.clearDisplayedNotifications(group.items, target: device) }
                 }
                 .buttonStyle(RelayActionButtonStyle())
                 .disabled(collection.isClearingNotifications || !phoneActionsAllowed || !canClear(group.items))

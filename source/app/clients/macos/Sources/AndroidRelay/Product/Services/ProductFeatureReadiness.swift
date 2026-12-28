@@ -31,7 +31,7 @@ extension ProductStatus {
         case .messages: return messagesReady && sendReady ? callCapabilities?.observe : false
         case .calls:
             guard callsReady else { return false }
-            return callCapabilities.map { $0.history && $0.observe && $0.dial && $0.control && $0.headset }
+            return callCapabilities.map { $0.history && $0.observe && $0.dial && $0.control }
         case .photos: return photosReady
         case .screen: return featureAccess == nil ? phoneAdbReady : nil
         case .clipboard: return clipboardBackground?.captureState.map { $0 != .captureFailed }

@@ -50,7 +50,7 @@ enum { RelayBack = 1, RelayHome, RelayRecents, RelayRotate, RelayCover,
        RelayMore, RelayDrawer, RelayVolumeUp, RelayVolumeDown, RelayNotifications,
        RelayScreenshot, RelayScreenOff, RelayActualSize, RelayOnTop,
        RelayWake, RelayRetry, RelayUndo, RelayFrameRate, RelayToolbarSettings,
-       RelayWakeSleep, RelayVolumeMute, RelayAudio, RelayWakeCommand,
+       RelayWakeSleep, RelayVolumeMute, RelayAudio,
        RelayRotationGuard, RelayV4Customize, RelayPanelOff, RelayCopyImage,
        RelayUnlockNormal, RelayUnlockPocket, RelayUnlockStop, RelayUnlockDiscard, RelayPanelOn };
 
@@ -375,6 +375,10 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
 @property(nonatomic, strong) RelayFrameRateLabel *frameRateLabel;
 @property(nonatomic) BOOL hasLiveFrame;
 @property(nonatomic) NSRect liveFrame;
+@property(nonatomic) NSRect drawerOriginal;
+@property(nonatomic) NSRect drawerFitted;
+@property(nonatomic, copy) NSString *drawerAutosave;
+@property(nonatomic) BOOL drawerFitPending;
 @property(nonatomic, copy) NSString *scheduledNotice;
 @property(nonatomic, copy) NSString *dismissedNotice;
 @property(nonatomic, copy) NSString *localNotice;
@@ -422,6 +426,7 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
 - (BOOL)canControl;
 - (void)applyPayload:(NSDictionary *)payload;
 - (void)publishFrame;
+- (void)applyDrawerFit:(NSDictionary *)fit;
 - (void)layoutTitle;
 - (BOOL)attachmentVisible;
 - (void)sampleLiveMove;
@@ -508,9 +513,20 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
         [self publishFrame];
     }
 }
+- (void)finishDrawerFit {
+    self.drawerFitted = NSZeroRect;
+    if (self.drawerAutosave.length) {
+        [self.native saveFrameUsingName:self.drawerAutosave];
+        [self.native setFrameAutosaveName:self.drawerAutosave];
+        self.drawerAutosave = nil;
+    }
+}
 - (void)publishFrame {
     if (!self.native) return;
+    if (self.drawerFitPending) [self applyDrawerFit:self.payload[@"drawerFit"]];
     NSRect frame = self.hasLiveFrame ? self.liveFrame : self.native.frame;
+    if (!NSIsEmptyRect(self.drawerFitted) && [self attachmentVisible] && !NSEqualRects(frame, self.drawerFitted))
+        [self finishDrawerFit];
     NSDictionary *value = @{@"x": @(frame.origin.x), @"y": @(frame.origin.y),
                             @"width": @(frame.size.width), @"height": @(frame.size.height),
                             @"windowNumber": @(self.native.windowNumber), @"visible": @([self attachmentVisible]),
@@ -549,7 +565,7 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     if (!sc_controller_push_msg(self.relayController, &msg)) [self showLocalNotice:[self label:@"commandFailed"]];
 }
 - (BOOL)hasShownFrame {
-    return self.relayScreen && !self.disconnected && !self.relayScreen->relay_guard_phase
+    return self.relayScreen && !self.relayScreen->relay_guard_phase
         && self.relayScreen->relay_first_frame_presented;
 }
 - (NSBitmapImageRep *)shownFrameBitmap {
@@ -750,6 +766,7 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     [self addText:[self label:@"unlockTimeLimit"] style:NSFontTextStyleCaption1 to:stack];
     NSButton *save = [self actionButton:RelayUnlockStop key:@"unlockStop"];
     NSButton *discard = [self actionButton:RelayUnlockDiscard key:@"unlockDiscard"];
+    save.refusesFirstResponder = discard.refusesFirstResponder = YES;
     [stack addArrangedSubview:[NSStackView stackViewWithViews:@[discard, save]]];
     strip.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", title, count];
 }
@@ -867,7 +884,7 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     }
     SDL_Event event;
     static const uint32_t state[] = {SC_EVENT_RELAY_UI, SC_EVENT_RELAY_GUARD, SC_EVENT_RELAY_GUARD_TICK,
-        SC_EVENT_RELAY_AWAIT_FRAME};
+        SC_EVENT_RELAY_AWAIT_FRAME, SC_EVENT_RELAY_SECURE_BUTTONS};
     for (size_t i = 0; i < sizeof state / sizeof state[0]; ++i) {
         while (sc_dequeue_event(state[i], &event)) sc_screen_handle_event(screen, &event);
     }
@@ -880,12 +897,8 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     self.chromeRebuildPending = NO;
     if (!self.closing) [self refreshToolbarPlacement];
 }
-- (void)popUpOverflowMenu {
-    NSButton *button = self.buttons[@(RelayMore)];
-    NSView *content = self.native.contentView;
-    const BOOL attached = button && !button.hidden && button.window == self.native && !NSIsEmptyRect(button.visibleRect);
-    NSView *anchor = attached ? button : content;
-    if (!anchor || !self.overflowMenu || self.menuFrameTimer || self.menuTracking) return;
+- (void)beginMenuTracking:(NSMenu *)menu {
+    [self stopMenuFrameTimer];
     if (self.relayScreen && !self.closing) {
         __weak RelayTitlebarController *weakSelf = self;
         self.menuFrameTimer = [NSTimer timerWithTimeInterval:1.0 / 60.0 repeats:YES block:^(NSTimer *timer) {
@@ -893,14 +906,32 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
         }];
         [NSRunLoop.mainRunLoop addTimer:self.menuFrameTimer forMode:NSEventTrackingRunLoopMode];
     }
+    self.menuTracking = YES; self.trackedMenu = menu;
+}
+- (BOOL)menuBarShowsPhoneMenu {
+    if (self.trackedMenu != NSApp.mainMenu) return NO;
+    NSMenuItem *open = NSApp.mainMenu.highlightedItem;
+    return !open || open == self.deviceMenuItem;
+}
+- (void)mainMenuTrackingChanged:(NSNotification *)notification {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(menuTrackingEnded) object:nil];
+    if ([notification.name isEqual:NSMenuDidBeginTrackingNotification]) { [self beginMenuTracking:notification.object]; return; }
+    [self stopMenuFrameTimer];
+    [self performSelector:@selector(menuTrackingEnded) withObject:nil afterDelay:0];
+}
+- (void)popUpOverflowMenu {
+    NSButton *button = self.buttons[@(RelayMore)];
+    NSView *content = self.native.contentView;
+    const BOOL attached = button && !button.hidden && button.window == self.native && !NSIsEmptyRect(button.visibleRect);
+    NSView *anchor = attached ? button : content;
+    if (!anchor || !self.overflowMenu || self.menuFrameTimer || self.menuTracking) return;
     NSMutableArray<NSMenuItem *> *added = [NSMutableArray array];
     for (NSNumber *tag in self.collapsedTags) {
         if ([self.overflowMenu itemWithTag:tag.integerValue]) continue;
         NSButton *source = self.buttons[tag];
-        NSString *title = source.toolTip.length ? source.toolTip : source.accessibilityLabel;
-        NSRange shortcut = [title rangeOfString:@" ("];
-        if (shortcut.location != NSNotFound) title = [title substringToIndex:shortcut.location];
-        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title ?: @"" action:@selector(performAction:) keyEquivalent:@""];
+        NSString *title = source.accessibilityLabel ?: @"";
+        if (source.toolTip.length && ![source.toolTip hasPrefix:[title stringByAppendingString:@" ("]]) title = source.toolTip;
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:@selector(performAction:) keyEquivalent:@""];
         item.target = self; item.tag = tag.integerValue; item.enabled = source.enabled; item.image = source.image;
         [added addObject:item];
     }
@@ -913,7 +944,7 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
         location = NSMakePoint(MAX(0, NSMaxX(bounds) - self.overflowMenu.size.width - margin),
                                content.isFlipped ? margin : NSMaxY(bounds) - margin);
     }
-    self.menuTracking = YES; self.trackedMenu = self.overflowMenu;
+    [self beginMenuTracking:self.overflowMenu];
     @try {
         [self.overflowMenu popUpMenuPositioningItem:nil atLocation:location inView:anchor];
     } @finally {
@@ -1074,7 +1105,6 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
             break;
         case RelayVolumeMute: [self key:AKEYCODE_VOLUME_MUTE]; break;
         case RelayAudio: [self requestHostCommand:@"phoneAudioForwarding"]; break;
-        case RelayWakeCommand: [self requestHostCommand:@"screenWake"]; break;
         case RelayRotationGuard: [self requestHostCommand:@"rotationGuard"]; break;
         case RelayFrameRate:
             [self setFrameRateVisible:!self.showsFrameRate];
@@ -1187,14 +1217,14 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     self.chrome = next;
     [self refreshToolbarPlacement];
     if (self.v4Settings && next.style != SC_RELAY_STYLE_V4) [self closeV4Settings:nil];
-    else if (self.v4Settings) [self rebuildV4Settings];
+    else if (self.v4Settings) [self refreshV4Settings];
     return YES;
 }
 - (void)setChromeOrientation:(BOOL)landscape {
     if (landscape == self.chromeLandscape) return;
     self.chromeLandscape = landscape;
     if (self.native && self.payload) {
-        @autoreleasepool { [self refreshToolbarPlacement]; }
+        @autoreleasepool { [self layoutTitle]; [self refreshToolbarPlacement]; }
     }
 }
 - (void)syncChromeGeometry {
@@ -1340,7 +1370,7 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
 - (NSNumber *)tagForMouseAction:(NSString *)action {
     NSDictionary *map = @{@"back": @(RelayBack), @"home": @(RelayHome), @"recents": @(RelayRecents),
         @"volumeUp": @(RelayVolumeUp), @"volumeDown": @(RelayVolumeDown), @"volumeMute": @(RelayVolumeMute),
-        @"wakePower": @(RelayWakeCommand)};
+        @"wakePower": @(RelayWake)};
     return map[action];
 }
 - (NSNumber *)mappedTagForButton:(NSInteger)button {
@@ -1357,16 +1387,14 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     return nil;
 }
 - (BOOL)admitsMappedButton:(NSInteger)tag {
+    if (tag == RelayWake) return [self canControl];
     if (!self.relayScreen || self.relayScreen->paused || self.disconnected) return NO;
-    NSDictionary<NSNumber *, NSString *> *host = @{@(RelayWakeCommand): @"screenWake"};
-    NSString *command = host[@(tag)];
-    if (command) return [self hostCommandAvailable:command];
     return [self canControl] && self.relayController && [self.payload[@"state"] isEqualToString:@"live"];
 }
 - (void)refreshToolbarPlacement {
     if (self.menuTracking) { self.chromeRebuildPending = YES; return; }
     [self rebuildControls]; [self rebuildOverlay]; [self applyFrameRateVisibility];
-    if (self.toolbarSettings) [self rebuildToolbarSettings];
+    if (self.toolbarSettings) [self refreshToolbarSettings];
     if (self.relayScreen && self.relayScreen->window) {
         SDL_Event event = {0}; event.type = SDL_EVENT_WINDOW_EXPOSED;
         event.window.windowID = SDL_GetWindowID(self.relayScreen->window);
@@ -1425,12 +1453,12 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     panel.title = [self label:@"toolbarCustomize"]; self.toolbarSettings = panel;
     [self rebuildToolbarSettings]; [self.native beginSheet:panel completionHandler:nil];
 }
-- (NSButton *)settingsButton:(NSString *)symbol kind:(NSInteger)kind item:(int)item name:(NSString *)name key:(NSString *)key enabled:(BOOL)enabled {
+- (NSButton *)settingsButton:(NSString *)symbol kind:(NSInteger)kind item:(int)item name:(NSString *)name key:(NSString *)key {
     NSButton *button = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil]
         target:self action:@selector(editToolbar:)];
     button.tag = kind * 100 + item;
     button.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", name, [self label:key]];
-    button.toolTip = button.accessibilityLabel; button.enabled = enabled; button.refusesFirstResponder = NO;
+    button.toolTip = button.accessibilityLabel; button.refusesFirstResponder = NO;
     return button;
 }
 - (void)rebuildToolbarSettings {
@@ -1444,43 +1472,56 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     [stack addArrangedSubview:[NSTextField labelWithString:[self label:@"toolbarPosition"]]];
     NSSegmentedControl *position = [NSSegmentedControl segmentedControlWithLabels:@[[self label:@"toolbarTop"], [self label:@"toolbarBottom"]]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(chooseToolbarPosition:)];
-    const int place = [self barPlace];
-    position.selectedSegment = place == SC_RELAY_PLACE_BOTTOM ? 1 : place == SC_RELAY_PLACE_TOP ? 0 : -1;
     position.accessibilityLabel = [self label:@"toolbarPosition"];
     [stack addArrangedSubview:position];
     [stack addArrangedSubview:[NSTextField labelWithString:[self label:@"toolbarOrder"]]];
-    struct sc_relay_toolbar_layout layout = [self toolbarLayout];
+    const struct sc_relay_toolbar_layout layout = [self toolbarLayout];
     for (int i = 0; i < SC_RELAY_ITEM_COUNT; ++i) {
-        struct sc_relay_toolbar_entry entry = layout.entries[i];
-        NSString *name = [self toolbarLabel:entry.item];
+        const int item = layout.entries[i].item;
+        NSString *name = [self toolbarLabel:item];
         NSStackView *row = [[NSStackView alloc] init]; row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
         row.spacing = 6; row.translatesAutoresizingMaskIntoConstraints = NO;
         NSButton *shown = [NSButton checkboxWithTitle:name target:self action:@selector(editToolbar:)];
-        shown.tag = 300 + entry.item; shown.state = entry.visible ? NSControlStateValueOn : NSControlStateValueOff;
-        shown.enabled = !sc_relay_toolbar_required(entry.item);
+        shown.tag = 300 + item; shown.enabled = !sc_relay_toolbar_required(item);
         shown.accessibilityLabel = name;
         [shown.widthAnchor constraintEqualToConstant:190].active = YES;
         [row addArrangedSubview:shown];
-        struct sc_relay_toolbar_layout earlier = layout, later = layout;
-        [row addArrangedSubview:[self settingsButton:@"chevron.up" kind:1 item:entry.item name:name key:@"toolbarEarlier"
-            enabled:sc_relay_toolbar_move(&earlier, entry.item, -1)]];
-        [row addArrangedSubview:[self settingsButton:@"chevron.down" kind:2 item:entry.item name:name key:@"toolbarLater"
-            enabled:sc_relay_toolbar_move(&later, entry.item, 1)]];
-        NSButton *side = [self settingsButton:entry.right ? @"arrow.left.to.line" : @"arrow.right.to.line" kind:4 item:entry.item name:name
-            key:entry.right ? @"toolbarLeft" : @"toolbarRight" enabled:entry.visible];
-        [row addArrangedSubview:side];
-        NSString *note = @"";
-        for (NSString *command in [self hostCommandsForItem:entry.item]) if (![self hostCommandAvailable:command]) note = [self hostCommandNote:command];
-        if (note.length) {
-            NSTextField *hint = [NSTextField labelWithString:note]; hint.font = [NSFont preferredFontForTextStyle:NSFontTextStyleCaption1 options:@{}];
-            hint.textColor = NSColor.secondaryLabelColor; [row addArrangedSubview:hint];
-        }
+        [row addArrangedSubview:[self settingsButton:@"chevron.up" kind:1 item:item name:name key:@"toolbarEarlier"]];
+        [row addArrangedSubview:[self settingsButton:@"chevron.down" kind:2 item:item name:name key:@"toolbarLater"]];
+        [row addArrangedSubview:[self settingsButton:@"arrow.right.to.line" kind:4 item:item name:name key:@"toolbarRight"]];
+        NSTextField *hint = [NSTextField labelWithString:@""]; hint.font = [NSFont preferredFontForTextStyle:NSFontTextStyleCaption1 options:@{}];
+        hint.textColor = NSColor.secondaryLabelColor; hint.tag = 500 + item; [row addArrangedSubview:hint];
         [stack addArrangedSubview:row];
     }
     NSStackView *footer = [[NSStackView alloc] init]; footer.spacing = 12;
     [footer addArrangedSubview:[NSButton buttonWithTitle:[self label:@"toolbarReset"] target:self action:@selector(resetToolbar:)]];
     NSButton *done = [NSButton buttonWithTitle:[self label:@"done"] target:self action:@selector(closeToolbarSettings:)];
     done.keyEquivalent = @"\r"; [footer addArrangedSubview:done]; [stack addArrangedSubview:footer];
+    [self refreshToolbarSettings];
+}
+- (void)refreshToolbarSettings {
+    NSStackView *stack = self.toolbarSettings.contentView.subviews.firstObject;
+    NSSegmentedControl *position = stack.arrangedSubviews[1];
+    const int place = [self barPlace];
+    position.selectedSegment = place == SC_RELAY_PLACE_BOTTOM ? 1 : place == SC_RELAY_PLACE_TOP ? 0 : -1;
+    struct sc_relay_toolbar_layout layout = [self toolbarLayout];
+    for (int i = 0; i < SC_RELAY_ITEM_COUNT; ++i) {
+        const struct sc_relay_toolbar_entry entry = layout.entries[i];
+        struct sc_relay_toolbar_layout earlier = layout, later = layout;
+        NSButton *shown = [stack viewWithTag:300 + entry.item], *side = [stack viewWithTag:400 + entry.item];
+        [stack insertArrangedSubview:shown.superview atIndex:3 + i];
+        shown.state = entry.visible ? NSControlStateValueOn : NSControlStateValueOff;
+        ((NSButton *)[stack viewWithTag:100 + entry.item]).enabled = sc_relay_toolbar_move(&earlier, entry.item, -1);
+        ((NSButton *)[stack viewWithTag:200 + entry.item]).enabled = sc_relay_toolbar_move(&later, entry.item, 1);
+        side.image = [NSImage imageWithSystemSymbolName:entry.right ? @"arrow.left.to.line" : @"arrow.right.to.line" accessibilityDescription:nil];
+        side.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", [self toolbarLabel:entry.item], [self label:entry.right ? @"toolbarLeft" : @"toolbarRight"]];
+        side.toolTip = side.accessibilityLabel; side.enabled = entry.visible;
+        NSString *note = @"";
+        for (NSString *command in [self hostCommandsForItem:entry.item]) if (![self hostCommandAvailable:command]) note = [self hostCommandNote:command];
+        NSTextField *hint = [stack viewWithTag:500 + entry.item];
+        hint.stringValue = note; hint.hidden = !note.length;
+    }
+    [self.toolbarSettings layoutIfNeeded]; [self.toolbarSettings recalculateKeyViewLoop];
 }
 - (NSArray<NSString *> *)hostCommandsForItem:(int)item {
     switch (item) {
@@ -1582,6 +1623,10 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
 }
 - (NSDictionary *)linkInfo { id value = self.payload[@"link"]; return [value isKindOfClass:NSDictionary.class] ? value : nil; }
 - (NSString *)linkValue:(NSString *)key { id value = [self linkInfo][key]; return [value isKindOfClass:NSString.class] ? value : @""; }
+- (NSString *)v4LinkText {
+    NSString *custom = [self v4CustomLabel:SC_RELAY_V4_TITLE item:SC_RELAY_V4_LINK];
+    return custom.length ? custom : [self linkValue:@"chip"];
+}
 - (BOOL)linkStopped { return [self linkInfo] && ![[self linkValue:@"state"] isEqualToString:@"connected"]; }
 - (NSString *)v4LinkHelp {
     NSString *help = [self linkValue:@"help"];
@@ -1633,8 +1678,7 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
             button.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
             button.action = nil;
         } else if (e.item == SC_RELAY_V4_LINK) {
-            NSString *chip = [self linkValue:@"chip"];
-            button = [self v4Button:0 symbol:[self v4LinkSymbol] image:nil text:chip mode:e.mode tooltip:[self v4LinkHelp]];
+            button = [self v4Button:0 symbol:[self v4LinkSymbol] image:nil text:[self v4LinkText] mode:e.mode tooltip:[self v4LinkHelp]];
             button.accessibilityLabel = [self v4LinkHelp];
             button.action = @selector(showLinkMenu:);
             button.contentTintColor = [self v4LinkTint];
@@ -1652,7 +1696,7 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
         const struct sc_relay_v4_entry e = look.bars[SC_RELAY_V4_TOOLS][i];
         NSInteger tag = RelayMore; NSString *symbol = @"ellipsis", *shortcut = @"⌥⌘0"; NSImage *image = nil; BOOL enabled = YES;
         switch (e.item) {
-            case SC_RELAY_V4_COVER: tag = RelayCover; symbol = @"eye.slash"; shortcut = @"⌥⌘4"; enabled = [self.payload[@"canCover"] boolValue]; break;
+            case SC_RELAY_V4_COVER: tag = RelayCover; symbol = @"lock.shield"; shortcut = @"⌥⌘4"; enabled = [self.payload[@"canCover"] boolValue]; break;
             case SC_RELAY_V4_ROTATE: tag = RelayRotate; symbol = @"rotate.right"; shortcut = @"⌥⌘3"; enabled = [self canRotate:live]; break;
             case SC_RELAY_V4_SHOT: tag = RelayScreenshot; symbol = @"camera.viewfinder"; shortcut = @"⌥⌘7"; enabled = [self hasShownFrame]; break;
             case SC_RELAY_V4_DRAWER: tag = RelayDrawer; symbol = @"sidebar.right"; shortcut = @"⌥⌘5"; break;
@@ -1665,7 +1709,10 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
         if (e.item == SC_RELAY_V4_COVER) {
             [button setButtonType:NSButtonTypeToggle];
             button.state = covering ? NSControlStateValueOn : NSControlStateValueOff;
-            button.accessibilityValue = @(covering); button.accessibilityLabel = [self label:@"coverStatus"];
+            button.accessibilityValue = @(covering);
+            NSString *status = [self label:@"coverStatus"];
+            button.accessibilityLabel = [self v4CustomLabel:SC_RELAY_V4_TOOLS item:e.item].length
+                ? [NSString stringWithFormat:@"%@, %@", text, status] : status;
             button.contentTintColor = covering ? NSColor.controlAccentColor : NSColor.labelColor;
             if (self.coverProblem.length) {
                 button.toolTip = [self.coverProblem stringByAppendingString:@" (⌥⌘4)"];
@@ -1742,7 +1789,8 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     float nameWidth = nameEntry->shown ? sc_relay_v4_button_width(symbol, nameEntry->mode,
         (float) [self v4TextWidth:nameText font:[NSFont systemFontOfSize:12 weight:NSFontWeightSemibold]]) : 0;
     const BOOL hasLink = [self linkInfo] != nil;
-    float linkFull = sc_relay_v4_button_width(symbol, linkEntry->mode, (float) [self v4TextWidth:[self linkValue:@"chip"] font:font]);
+    NSString *linkText = [self v4LinkText];
+    float linkFull = sc_relay_v4_button_width(symbol, linkEntry->mode, (float) [self v4TextWidth:linkText font:font]);
     NSString *fpsSuffix = [self v4CustomLabel:SC_RELAY_V4_TITLE item:SC_RELAY_V4_FPS];
     NSString *fpsSample = [@"000" stringByAppendingString:fpsSuffix.length ? fpsSuffix : @"fps"];
     float fpsWidth = sc_relay_v4_button_width(symbol, fpsEntry->mode, (float) [self v4TextWidth:fpsSample font:fps.font]);
@@ -1768,7 +1816,7 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
         if (e.item == SC_RELAY_V4_NAME) { width = fit.name; show = e.shown && width > 0; }
         else if (e.item == SC_RELAY_V4_LINK) {
             show = fit.link;
-            [self v4Apply:fit.link_mode text:[self linkValue:@"chip"] to:link];
+            [self v4Apply:fit.link_mode text:linkText to:link];
             link.toolTip = [self v4LinkHelp]; link.accessibilityLabel = [self v4LinkHelp];
             width = fit.link_mode == SC_RELAY_V4_ICON ? symbol : linkFull;
         } else { show = fit.fps; width = fpsWidth; }
@@ -1783,7 +1831,15 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
         const BOOL show = e.shown && fit.tool_in_bar[e.item];
         if (button.hidden == show) button.hidden = !show;
         if (e.shown && !show) [self.collapsedTags insertObject:@(button.tag) atIndex:0];
-        if (show) { right -= tool[e.item]; button.frame = NSMakeRect(right, (h - control) / 2, tool[e.item], control); right -= 2; }
+        if (show) {
+            const CGFloat width = fit.tool_icon_width > 0 ? fit.tool_icon_width : tool[e.item];
+            const enum sc_relay_v4_mode mode = fit.tool_icon_width > 0 ? SC_RELAY_V4_ICON : e.mode;
+            if ((mode == SC_RELAY_V4_ICON) != (button.imagePosition == NSImageOnly))
+                [self v4Apply:mode text:[self v4Label:SC_RELAY_V4_TOOLS item:e.item] to:button];
+            right -= width;
+            button.frame = NSMakeRect(right, (h - control) / 2, width, control);
+            right -= 2;
+        }
     }
     self.view.frame = NSMakeRect(0, 0, available, h);
     [self layoutV4Strip];
@@ -1819,14 +1875,7 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
 }
 - (void)trackMenu:(NSMenu *)menu from:(NSView *)anchor at:(NSPoint)point {
     if (!menu || !anchor || self.menuFrameTimer || self.menuTracking) return;
-    if (self.relayScreen && !self.closing) {
-        __weak RelayTitlebarController *weakSelf = self;
-        self.menuFrameTimer = [NSTimer timerWithTimeInterval:1.0 / 60.0 repeats:YES block:^(NSTimer *timer) {
-            (void)timer; [weakSelf pumpMenuFrame];
-        }];
-        [NSRunLoop.mainRunLoop addTimer:self.menuFrameTimer forMode:NSEventTrackingRunLoopMode];
-    }
-    self.menuTracking = YES; self.trackedMenu = menu;
+    [self beginMenuTracking:menu];
     @try { [menu popUpMenuPositioningItem:nil atLocation:point inView:anchor]; }
     @finally { [self stopMenuFrameTimer]; [self menuTrackingEnded]; }
 }
@@ -1909,7 +1958,7 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     [[self chromeDefaults] setObject:self.v4Labels forKey:RelayV4LabelsKey];
     [self saveChromeKey:RelayV4LookKey value:@(text)];
     [self refreshToolbarPlacement];
-    if (self.v4Settings) [self rebuildV4Settings];
+    if (self.v4Settings) [self refreshV4Settings];
 }
 - (void)addV4MenuItems {
     NSMenu *menu = self.overflowMenu;
@@ -2011,6 +2060,7 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
                 end = NSMaxRange([text rangeOfComposedCharacterSequenceAtIndex:end]);
             text = [text substringToIndex:end];
         }
+        if (![sender.stringValue isEqualToString:text]) sender.stringValue = text;
         changed = ![text isEqualToString:[self v4CustomLabel:bar item:item]];
         if (text.length) labels[key] = text; else [labels removeObjectForKey:key];
     }
@@ -2019,10 +2069,10 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
 - (void)v4SheetReset:(id)sender {
     (void) sender;
     struct sc_relay_v4_look look; sc_relay_v4_default(&look);
+    [self.v4Settings endEditingFor:nil];
     [self saveV4Look:look labels:@{}];
 }
 - (void)rebuildV4Settings {
-    const struct sc_relay_v4_look look = self.chrome.v4;
     NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 560, 600)];
     self.v4Settings.contentView = content;
     NSStackView *stack = [[NSStackView alloc] init]; stack.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -2038,40 +2088,38 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
         [title.widthAnchor constraintEqualToConstant:150].active = YES;
         NSPopUpButton *popup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
         for (int width = 0; width < 3; ++width) [popup addItemWithTitle:[self v4WidthName:width]];
-        [popup selectItemAtIndex:bar == 0 ? look.top : look.bottom];
         popup.tag = bar; popup.target = self; popup.action = @selector(v4SetWidth:); popup.accessibilityLabel = title.stringValue;
         [row addArrangedSubview:title]; [row addArrangedSubview:popup]; [stack addArrangedSubview:row];
     }
     NSButton *hint = [NSButton checkboxWithTitle:[self v4Text:@"v4.hint" fallback:@"⌘K 안내"] target:self action:@selector(v4ToggleHint:)];
-    hint.state = look.hint ? NSControlStateValueOn : NSControlStateValueOff; [stack addArrangedSubview:hint];
+    [stack addArrangedSubview:hint];
     NSArray *sections = @[[self v4Text:@"v4.bar.title" fallback:@"제목 줄에 보일 것"], [self v4Text:@"v4.bar.tools" fallback:@"위 도구"],
         [self v4Text:@"v4.bar.nav" fallback:@"아래 폰 버튼"]];
     for (int bar = 0; bar < SC_RELAY_V4_BAR_COUNT; ++bar) {
         NSTextField *section = [NSTextField labelWithString:sections[bar]];
         section.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize]; [stack addArrangedSubview:section];
         for (int i = 0; i < sc_relay_v4_counts[bar]; ++i) {
-            const struct sc_relay_v4_entry e = look.bars[bar][i];
-            NSString *name = [self v4DefaultLabel:bar item:e.item];
-            NSStackView *row = [[NSStackView alloc] init]; row.spacing = 6;
+            const int item = self.chrome.v4.bars[bar][i].item;
+            NSString *name = [self v4DefaultLabel:bar item:item];
+            NSStackView *row = [[NSStackView alloc] init]; row.spacing = 6; row.identifier = [self v4LabelKey:bar item:item];
             NSButton *shown = [NSButton checkboxWithTitle:name target:self action:@selector(v4SheetEdit:)];
-            shown.identifier = @"shown"; shown.tag = bar * 100 + e.item; shown.enabled = !sc_relay_v4_required(bar, e.item);
-            shown.state = e.shown ? NSControlStateValueOn : NSControlStateValueOff;
+            shown.identifier = @"shown"; shown.tag = bar * 100 + item; shown.enabled = !sc_relay_v4_required(bar, item);
             [shown.widthAnchor constraintEqualToConstant:120].active = YES;
             NSPopUpButton *mode = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
             for (int m = 0; m < 3; ++m) [mode addItemWithTitle:[self v4ModeName:m]];
-            [mode selectItemAtIndex:e.mode]; mode.identifier = @"mode"; mode.tag = shown.tag; mode.target = self;
+            mode.identifier = @"mode"; mode.tag = shown.tag; mode.target = self;
             mode.action = @selector(v4SheetEdit:); mode.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", name, [self v4Text:@"v4.mode" fallback:@"표시 방식"]];
-            NSTextField *rename = [NSTextField textFieldWithString:[self v4CustomLabel:bar item:e.item]];
-            rename.placeholderString = bar == SC_RELAY_V4_TITLE && e.item == SC_RELAY_V4_NAME ? (self.native.title ?: name) : name;
+            NSTextField *rename = [NSTextField textFieldWithString:@""];
+            rename.placeholderString = bar == SC_RELAY_V4_TITLE && item == SC_RELAY_V4_NAME ? (self.native.title ?: name) : name;
             rename.identifier = @"name"; rename.tag = shown.tag; rename.target = self; rename.action = @selector(v4SheetEdit:);
             rename.cell.sendsActionOnEndEditing = YES;
             rename.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", name, [self v4Text:@"v4.rename" fallback:@"이름 바꾸기"]];
             [rename.widthAnchor constraintEqualToConstant:140].active = YES;
             NSButton *up = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"chevron.up" accessibilityDescription:nil] target:self action:@selector(v4SheetEdit:)];
-            up.identifier = @"up"; up.tag = shown.tag; up.enabled = i > 0;
+            up.identifier = @"up"; up.tag = shown.tag;
             up.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", name, [self label:@"toolbarEarlier"]];
             NSButton *down = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"chevron.down" accessibilityDescription:nil] target:self action:@selector(v4SheetEdit:)];
-            down.identifier = @"down"; down.tag = shown.tag; down.enabled = i + 1 < sc_relay_v4_counts[bar];
+            down.identifier = @"down"; down.tag = shown.tag;
             down.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", name, [self label:@"toolbarLater"]];
             for (NSView *view in @[shown, mode, rename, up, down]) [row addArrangedSubview:view];
             [stack addArrangedSubview:row];
@@ -2083,6 +2131,35 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     done.keyEquivalent = @"\r"; [footer addArrangedSubview:done]; [stack addArrangedSubview:footer];
     NSSize fit = stack.fittingSize;
     [self.v4Settings setContentSize:NSMakeSize(MAX(560, fit.width + 40), fit.height + 40)];
+    [self refreshV4Settings];
+}
+- (void)refreshV4Settings {
+    const struct sc_relay_v4_look look = self.chrome.v4;
+    NSStackView *stack = self.v4Settings.contentView.subviews.firstObject;
+    [((NSPopUpButton *)((NSStackView *)stack.arrangedSubviews[0]).arrangedSubviews[1]) selectItemAtIndex:look.top];
+    [((NSPopUpButton *)((NSStackView *)stack.arrangedSubviews[1]).arrangedSubviews[1]) selectItemAtIndex:look.bottom];
+    ((NSButton *)stack.arrangedSubviews[2]).state = look.hint ? NSControlStateValueOn : NSControlStateValueOff;
+    NSInteger at = 3;
+    for (int bar = 0; bar < SC_RELAY_V4_BAR_COUNT; ++bar) {
+        ++at;
+        for (int i = 0; i < sc_relay_v4_counts[bar]; ++i) {
+            const struct sc_relay_v4_entry e = look.bars[bar][i];
+            NSString *key = [self v4LabelKey:bar item:e.item];
+            NSUInteger found = [stack.arrangedSubviews indexOfObjectPassingTest:^BOOL(NSView *view, NSUInteger index, BOOL *stop) {
+                (void)index; (void)stop; return [view.identifier isEqualToString:key];
+            }];
+            NSStackView *row = stack.arrangedSubviews[found];
+            [stack insertArrangedSubview:row atIndex:at++];
+            NSButton *shown = row.arrangedSubviews[0], *up = row.arrangedSubviews[3], *down = row.arrangedSubviews[4];
+            NSPopUpButton *mode = row.arrangedSubviews[1];
+            NSTextField *rename = row.arrangedSubviews[2];
+            shown.state = e.shown ? NSControlStateValueOn : NSControlStateValueOff;
+            [mode selectItemAtIndex:e.mode];
+            if (!rename.currentEditor) rename.stringValue = [self v4CustomLabel:bar item:e.item];
+            up.enabled = i > 0; down.enabled = i + 1 < sc_relay_v4_counts[bar];
+        }
+    }
+    [self.v4Settings layoutIfNeeded]; [self.v4Settings recalculateKeyViewLoop];
 }
 - (void)layoutTitle {
     if (!self.native || (!self.deviceLabel && self.chrome.style != SC_RELAY_STYLE_V4)) return;
@@ -2542,12 +2619,57 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     if (undo) [stack addArrangedSubview:[self actionButton:RelayUndo key:@"undo"]];
     if (!reconnecting && !off) [stack addArrangedSubview:[self actionButton:RelayRetry key:connecting ? @"retryNow" : @"retry"]];
 }
+- (void)applyDrawerFit:(NSDictionary *)fit {
+    NSWindow *window = self.native;
+    self.drawerFitPending = self.fullScreenTransition || (window.styleMask & NSWindowStyleMaskFullScreen)
+        || self.hasLiveFrame || window.inLiveResize || window.isMiniaturized;
+    if (!window || self.closing || self.drawerFitPending) return;
+    NSRect current = window.frame, next;
+    if (fit) {
+        if (![fit isKindOfClass:NSDictionary.class] || [fit[@"windowNumber"] integerValue] != window.windowNumber) return;
+        CGFloat width = MAX(window.minSize.width, floor([fit[@"width"] doubleValue]));
+        if (width <= 0 || width >= NSWidth(current)) return;
+        NSRect content = [window contentRectForFrameRect:current];
+        next = current;
+        next.size.width = width;
+        CGFloat scale = NSWidth([window contentRectForFrameRect:next]) / MAX(1, NSWidth(content));
+        next.size.height = MAX(window.minSize.height, NSHeight(current) - NSHeight(content) + round(NSHeight(content) * scale));
+        next.origin.y = NSMaxY(current) - NSHeight(next);
+        if ([fit[@"left"] boolValue]) next.origin.x = NSMaxX(current) - NSWidth(next);
+        self.drawerOriginal = current;
+        if (window.frameAutosaveName.length) {
+            self.drawerAutosave = window.frameAutosaveName;
+            [window saveFrameUsingName:self.drawerAutosave];
+            [window setFrameAutosaveName:@""];
+        }
+    } else {
+        if (NSIsEmptyRect(self.drawerFitted)) return;
+        if (!NSEqualRects(current, self.drawerFitted)) {
+            [self finishDrawerFit];
+            return;
+        }
+        next = self.drawerOriginal;
+    }
+    self.drawerFitted = NSZeroRect;
+    SDL_Window *sdl = self.relayScreen ? self.relayScreen->window : NULL;
+    if (sdl) {
+        NSSize size = [window contentRectForFrameRect:next].size;
+        if (SDL_GetWindowFlags(sdl) & SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(sdl);
+        SDL_SetWindowSize(sdl, (int)size.width, (int)size.height);
+    }
+    [window setFrame:next display:YES animate:NO];
+    if (fit) self.drawerFitted = window.frame;
+    else [self finishDrawerFit];
+    [self publishFrame];
+}
+
 - (void)applyPayload:(NSDictionary *)payload {
     if (![payload isKindOfClass:NSDictionary.class] || [payload[@"version"] integerValue] != 1
             || ![payload[@"labels"] isKindOfClass:NSDictionary.class]
             || ![payload[@"title"] isKindOfClass:NSString.class]) return;
     if ([self.payload isEqual:payload]) return;
     BOOL controlsChanged = relay_ui_changed(self.payload, payload, @[@"labels", @"state", @"covering", @"canCover", @"coverProblem", @"canControl", @"controls", @"link"]);
+    BOOL labelsChanged = relay_ui_changed(self.payload, payload, @[@"labels"]);
     BOOL overlayChanged = relay_ui_changed(self.payload, payload, @[@"labels", @"state", @"canUndo", @"notice", @"link", @"holdLastFrame"]);
     BOOL qualityChanged = relay_ui_changed(self.payload, payload, @[@"quality"]);
     BOOL capChanged = qualityChanged && [self.payload[@"quality"] isKindOfClass:NSDictionary.class]
@@ -2560,7 +2682,9 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     }
     if (self.relayScreen) sc_screen_set_host_hold(self.relayScreen,
         [payload[@"holdLastFrame"] boolValue] && self.relayScreen->relay_first_frame_presented);
+    BOOL drawerChanged = relay_ui_changed(self.payload, payload, @[@"drawerFit"]);
     self.payload = payload;
+    if (drawerChanged) [self applyDrawerFit:payload[@"drawerFit"]];
     NSNumber *trackpad=payload[@"trackpadSensitivity"], *wheel=payload[@"wheelSensitivity"];
     if ([trackpad isKindOfClass:NSNumber.class] && isfinite(trackpad.doubleValue) && trackpad.doubleValue >= .1 && trackpad.doubleValue <= 1.5) {
         if (self.relayScreen) sc_relay_trackpad_set_sensitivity(self.relayScreen->window,trackpad.doubleValue);
@@ -2583,12 +2707,13 @@ enum { RelaySecureButtonLimit = 8, RelaySecureNameLimit = 40, RelayDarkCheckMill
     }
     if ((controlsChanged || qualityChanged) && self.menuTracking) {
         self.chromeRebuildPending = YES;
-        if (capChanged && (self.trackedMenu == self.overflowMenu || self.trackedMenu == self.deviceMenu))
+        if (capChanged && (self.trackedMenu == self.overflowMenu || self.trackedMenu == self.deviceMenu || [self menuBarShowsPhoneMenu]))
             [self.trackedMenu cancelTrackingWithoutAnimation];
     }
     else if (controlsChanged) [self rebuildControls];
     else if (qualityChanged) [self buildMenus];
-    if (self.toolbarSettings && controlsChanged) [self rebuildToolbarSettings];
+    if (self.toolbarSettings && labelsChanged) [self rebuildToolbarSettings];
+    else if (self.toolbarSettings && controlsChanged) [self refreshToolbarSettings];
     if (overlayChanged || (controlsChanged && !self.menuTracking)) [self rebuildOverlay];
     [self syncShownFrameItems];
     if (![self showsPhonePicture]) { [self showSecureButtons:nil]; _dark = (struct sc_relay_dark){0}; }
@@ -2760,14 +2885,16 @@ void sc_relay_titlebar_install(SDL_Window *window, struct sc_controller *control
     sc_relay_titlebar_update(window, initial);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:accessory selector:@selector(windowClosing:) name:NSWindowWillCloseNotification object:native];
-    for (NSString *name in @[NSWindowDidMoveNotification, NSWindowDidResizeNotification, NSWindowDidChangeScreenNotification,
-        NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification, NSWindowDidChangeOcclusionStateNotification,
+    for (NSString *name in @[NSWindowDidMoveNotification, NSWindowDidResizeNotification, NSWindowDidEndLiveResizeNotification,
+        NSWindowDidChangeScreenNotification, NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification, NSWindowDidChangeOcclusionStateNotification,
         NSWindowDidBecomeKeyNotification, NSWindowDidBecomeMainNotification, NSWindowDidChangeBackingPropertiesNotification,
         NSWindowWillEnterFullScreenNotification, NSWindowDidEnterFullScreenNotification,
         NSWindowWillExitFullScreenNotification, NSWindowDidExitFullScreenNotification]) {
         [center addObserver:accessory selector:@selector(windowChanged:) name:name object:native];
     }
     [center addObserver:accessory selector:@selector(windowWillMove:) name:NSWindowWillMoveNotification object:native];
+    [center addObserver:accessory selector:@selector(mainMenuTrackingChanged:) name:NSMenuDidBeginTrackingNotification object:NSApp.mainMenu];
+    [center addObserver:accessory selector:@selector(mainMenuTrackingChanged:) name:NSMenuDidEndTrackingNotification object:NSApp.mainMenu];
     for (NSString *name in @[NSApplicationWillHideNotification, NSApplicationDidHideNotification,
         NSApplicationDidUnhideNotification, NSApplicationDidBecomeActiveNotification]) {
         [center addObserver:accessory selector:@selector(windowChanged:) name:name object:NSApp];
@@ -2932,6 +3059,7 @@ void sc_relay_titlebar_remove(SDL_Window *window) {
     [accessory.moveTimer invalidate]; accessory.moveTimer = nil; [accessory stopMenuFrameTimer]; [accessory stopFrameRate];
     [accessory stopUnlockWatch]; [accessory.unlockOverlay removeFromSuperview];
     [[NSNotificationCenter defaultCenter] removeObserver:accessory];
+    [NSObject cancelPreviousPerformRequestsWithTarget:accessory];
     [NSDistributedNotificationCenter.defaultCenter removeObserver:accessory];
     if (accessory.keyMonitor) [NSEvent removeMonitor:accessory.keyMonitor];
     if (accessory.mouseMonitor) [NSEvent removeMonitor:accessory.mouseMonitor];

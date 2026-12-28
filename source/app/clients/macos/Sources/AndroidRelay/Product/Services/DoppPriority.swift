@@ -157,6 +157,23 @@ extension DoppMemory {
         }
     }
 
+    mutating func applyPeople(_ draft: [DoppPerson], original: [DoppPerson]) {
+        guard draft != original else { return }
+        let before = Dictionary(original.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let kept = Set(draft.map(\.id))
+        people.removeAll { before[$0.id] != nil && !kept.contains($0.id) }
+        for person in draft {
+            guard let previous = before[person.id] else {
+                people.append(person)
+                continue
+            }
+            guard person != previous, let i = people.firstIndex(where: { $0.id == person.id }) else { continue }
+            if person.names != previous.names { people[i].names = person.names }
+            if person.role != previous.role { people[i].role = person.role }
+            if person.priority != previous.priority { people[i].priority = person.priority }
+        }
+    }
+
     mutating func refreshApps(_ latest: [DoppApp]) {
         let latest = latest.filter { DoppApp.isAppPackage($0.package) }
         if let profile = latest.first(where: { $0.current == true && $0.profile != nil })?.profile {
@@ -340,5 +357,18 @@ extension DoppAutoState {
 
     var visibleSorted: [DoppSortedNotice] {
         sorted.filter { memory.appForNotice($0.package, $0.profile, $0.isCurrent)?.priority != .excluded }
+    }
+
+    func visibleSorted(at now: Date, calendar: Calendar) -> [DoppSortedNotice] {
+        visibleSorted.map { record in
+            guard let due = record.relatedDue,
+                !record.upcoming(due, hasTime: record.relatedHasTime, now: now, calendar: calendar)
+            else { return record }
+            var current = record
+            current.related = nil
+            current.relatedDue = nil
+            current.relatedHasTime = nil
+            return current
+        }
     }
 }

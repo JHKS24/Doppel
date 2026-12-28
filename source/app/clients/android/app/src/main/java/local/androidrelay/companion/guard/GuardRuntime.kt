@@ -24,11 +24,17 @@ object GuardRuntime {
     private var effectsSession: String? = null
     private val releaseLog = GuardReleaseLog()
     @Volatile private var logContext: Context? = null
+    private val firstRead = GuardFirstRead()
 
     fun allowed(context: Context) = context.getSharedPreferences("screen-guard.v1", Context.MODE_PRIVATE).getBoolean("allowed", true)
     fun setAllowed(context: Context, value: Boolean) {
         check(context.getSharedPreferences("screen-guard.v1", Context.MODE_PRIVATE).edit().putBoolean("allowed", value).commit())
         if (!value) release("disabled")
+    }
+    private fun directRelease(context: Context): GuardDirectRelease {
+        val store = context.getSharedPreferences("screen-guard.v1", Context.MODE_PRIVATE)
+        return GuardDirectRelease({ store.getString("directRelease", null) },
+            { if (!store.edit().putString("directRelease", it).commit()) android.util.Log.e("ScreenGuard", "Cannot save direct release") })
     }
     fun prepare(context: Context): JSONObject = withFreshCallState {
         check(allowed(context)) { "guard_disabled" }
@@ -51,6 +57,7 @@ object GuardRuntime {
             }
         }
         try {
+            directRelease(context).begin()
             val ownedSurface = GuardSurface(owner,
                 onInvalidated = { surfaceSafety.invalidated(state.session) },
                 onGuidanceChanged = { visible ->
@@ -181,7 +188,14 @@ object GuardRuntime {
         if (effects.get() && service == null) release("service_lost")
     }
     private fun logRelease(context: Context, current: GuardLease.Snapshot) {
-        releaseLog.claim(current)?.let { reason -> runCatching { GuardLog.write(context, reason) } }
+        releaseLog.claim(current)?.let { reason ->
+            rememberRelease(context, current.session, reason)
+            runCatching { GuardLog.write(context, reason) }
+        }
+    }
+    private fun rememberRelease(context: Context, id: String, reason: String) {
+        runCatching { directRelease(context).ended(id, reason) }
+            .onFailure { android.util.Log.e("ScreenGuard", "Cannot record direct release", it) }
     }
     internal fun remainingLeaseMilliseconds(): Long = lease.snapshot().remainingMs
     fun isProtected(): Boolean = protectedSession() != null
@@ -206,10 +220,12 @@ object GuardRuntime {
     fun progress(value: Float, dragging: Boolean) { surface?.view?.updateDrag(value, dragging) }
     fun completeEscape() {
         val id = protectedSession() ?: return
+        logContext?.let { rememberRelease(it, id, "drag") }
         surface?.view?.completeEscape()
         main.postDelayed({ release("drag", id) }, 150)
     }
     fun status(context: Context): JSONObject {
+        firstRead.once { runCatching { directRelease(context).recall(lease) } }
         val value = lease.snapshot()
         return JSONObject().put("version", GuardLease.VERSION).put("phase", value.phase.name.lowercase())
             .put("lastReleaseReason", value.lastReleaseReason.wire)

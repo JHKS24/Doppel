@@ -6,6 +6,7 @@ struct OfflinePhoneContent: Codable, Equatable, Sendable {
     var calls: [CallHistoryPayload]?
     var contacts: [ProductContact]?
     var histories: [String: [AndroidTextMessage]]
+    var partialHistoryIDs: Set<String>?
     var historiesAreAuthoritative: Bool?
     init(
         threads: [AndroidMessageThread]? = nil, calls: [CallHistoryPayload]? = nil,
@@ -38,23 +39,47 @@ extension ProductPhoneModel {
         guard retainedReadDevice == device, !removedMessageDevices.contains(device),
             service.status?.deviceID == nil || service.status?.deviceID == device
         else { return }
+        onOfflineContentChanged?(device, content.threads == nil ? content : offlineMessageContent(content))
+    }
+    func offlineMessageContent(_ content: OfflinePhoneContent = .init()) -> OfflinePhoneContent {
         var snapshot = content
-        if content.threads != nil || content.historiesAreAuthoritative == true {
-            snapshot.histories = content.threads?.isEmpty == true ? [:] : completedOfflineHistories()
-            snapshot.historiesAreAuthoritative =
-                content.threads != nil || threadsCapturedComplete || !snapshot.histories.isEmpty
-        }
-        onOfflineContentChanged?(device, snapshot)
+        let histories = content.threads?.isEmpty == true ? [:] : retainedHistories
+        snapshot.histories = histories.mapValues(\.rows)
+        let partial = Set(histories.compactMap { $0.value.complete ? nil : $0.key })
+        snapshot.partialHistoryIDs = partial.isEmpty ? nil : partial
+        snapshot.historiesAreAuthoritative =
+            content.threads != nil || threadsCapturedComplete || !snapshot.histories.isEmpty
+        return snapshot
+    }
+    private var retainedHistories: [String: CachedHistory] {
+        messageHistoryCache.filter { $0.value.device == retainedReadDevice && $0.value.context == contextGeneration }
     }
     func completedOfflineHistories() -> [String: [AndroidTextMessage]] {
-        messageHistoryCache.filter {
-            $0.value.complete && $0.value.device == retainedReadDevice && $0.value.context == contextGeneration
-        }
-        .mapValues(\.rows)
+        retainedHistories.compactMapValues { $0.complete ? $0.rows : nil }
     }
-    func persistOfflineThreads(_ rows: [AndroidMessageThread], device: String) {
+    var hasPartialPagedThreads: Bool {
+        messagePagingAvailable && !threadsCapturedComplete && threads.contains { !$0.id.hasPrefix("local:") }
+    }
+    func retainMissingThreads(
+        from previous: [AndroidMessageThread], in next: inout [AndroidMessageThread], excluding ids: Set<String>
+    ) {
+        let retained = previous.filter { !$0.id.hasPrefix("local:") && !ids.contains($0.id) }
+        staleThreadIDs.formUnion(retained.map(\.id))
+        next.append(contentsOf: retained)
+    }
+    func persistOfflineThreads(device: String) {
         offlineDeniedFeatures.remove(.messages)
-        emitOfflineContent(OfflinePhoneContent(threads: rows, histories: completedOfflineHistories()), device: device)
+        emitOfflineContent(OfflinePhoneContent(threads: threads.filter { !$0.id.hasPrefix("local:") }), device: device)
+    }
+    func persistRestoredMessages(_ stored: OfflinePhoneContent?, device: String) {
+        if hasPartialPagedThreads {
+            persistOfflineThreads(device: device)
+            return
+        }
+        let cached = offlineMessageContent()
+        if stored?.histories != cached.histories || stored?.partialHistoryIDs != cached.partialHistoryIDs {
+            emitOfflineContent(cached, device: device)
+        }
     }
     func revokeOfflineMessages() {
         messageThumbnails.reset()
@@ -103,17 +128,33 @@ extension ProductPhoneModel {
             threadsCapturedComplete = true
             if threadsLoadState == .notRequested { threadsLoadState = .loaded }
             if !threads.contains(where: { $0.id == selected }) { selected = threads.first?.id }
+        } else if let rows = content.threads, !offlineDeniedFeatures.contains(.messages), hasPartialPagedThreads {
+            var next = threads
+            retainMissingThreads(from: rows.uniqueIdentities(), in: &next, excluding: Set(threads.map(\.id)))
+            if next.count != threads.count {
+                next.sort { $0.updatedAtEpochMilliseconds > $1.updatedAtEpochMilliseconds }
+                threads = next
+            }
         }
         for id in content.histories.keys.sorted() {
             guard !Task.isCancelled, context == contextGeneration, retainedReadDevice == device else { return }
             guard !offlineDeniedFeatures.contains(.messages),
                 !threadsCapturedComplete || threads.contains(where: { $0.id == id }),
-                messageHistoryCache[id] == nil, messageHistoryWrites[id] == nil,
                 let rows = content.histories[id], rows.allSatisfy({ $0.threadID == id })
             else { continue }
+            if let live = currentHistory(id, device: device) {
+                guard !live.awaitingRCS.isEmpty else { continue }
+                let merged = Self.retainingRCS(live.awaitingRCS, in: live.rows, from: rows, thread: id)
+                guard merged.count > live.rows.count else { continue }
+                if selected == id, messages == live.rows { messages = merged }
+                await cacheCompletedHistory(
+                    id, rows: merged, freshness: live.freshness, device: device,
+                    scope: live.scope, partial: !live.complete)
+                continue
+            }
             await cacheCompletedHistory(
                 id, rows: rows.uniqueIdentities(), freshness: .stale, device: device,
-                scope: nil, restoring: true)
+                scope: nil, restoring: true, partial: content.partialHistoryIDs?.contains(id) == true)
         }
         guard !Task.isCancelled, context == contextGeneration, retainedReadDevice == device else { return }
         if messagesLoadState == .notRequested || messagesLoadState == .loading && selectionReadTask == nil {

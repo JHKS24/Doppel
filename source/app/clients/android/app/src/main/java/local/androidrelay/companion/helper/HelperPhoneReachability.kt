@@ -79,10 +79,12 @@ internal class HelperPhoneTCPProbe(
     override suspend fun connect(endpoint: HelperProbeEndpoint): HelperProbeTCPResult = withTimeoutOrNull(TIMEOUT_MS) {
         val started = monotonic()
         val io = platform()
-        val address = io.resolve(endpoint.host).firstOrNull() ?: throw PhoneProbeUnreadable("dnsUnavailable")
-        val remaining = TIMEOUT_MS - (monotonic() - started)
-        if (remaining <= 0) throw PhoneProbeUnreadable("deadline")
-        val connected = io.connect(address, endpoint.port, remaining.toInt())
+        val addresses = io.resolve(endpoint.host).ifEmpty { throw PhoneProbeUnreadable("dnsUnavailable") }
+        val connected = addresses.any { address ->
+            val remaining = TIMEOUT_MS - (monotonic() - started)
+            if (remaining <= 0) throw PhoneProbeUnreadable("deadline")
+            io.connect(address, endpoint.port, remaining.toInt())
+        }
         HelperProbeTCPResult(connected, if (connected) (monotonic() - started).coerceAtLeast(0) else null, io.route)
     } ?: throw PhoneProbeUnreadable("timeout")
     companion object { const val TIMEOUT_MS = 10_000L }

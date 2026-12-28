@@ -8,6 +8,7 @@ import Foundation
     var retentionController: NotificationRetentionController? { retention }
     private var retentionChanges: AnyCancellable?
     private var serviceChanges: AnyCancellable?
+    private var identityChanges: AnyCancellable?
     private var synchronizesAfterReconciling = false
     private let capability: (String) -> NotificationReadCapability
     private let setAutomaticRead: (Bool, String) -> Void
@@ -63,7 +64,12 @@ import Foundation
             capability: { collections.notificationReadCapability(for: $0) },
             setAutomaticRead: { collections.setAutomaticRead($0, for: $1) },
             setNotificationEnabled: { collections.setNotificationEnabled($0, for: $1) }, retention: retention)
-        retentionChanges = retention.$rows.sink { [weak collections] in collections?.applyRetainedNotifications($0) }
+        retentionChanges = retention.$rows.combineLatest(retention.$observedProfile.removeDuplicates())
+            .sink { [weak collections] rows, profile in collections?.applyRetainedNotifications(rows, profile: profile)
+            }
+        identityChanges = service.identityChanges.sink { [weak retention] in
+            Task { @MainActor [weak retention] in await retention?.synchronize() }
+        }
         serviceChanges = service.$status.combineLatest(service.$activeTransport).map {
             [weak service] snapshot, transport in
             service?.notificationRetentionAuthority(status: snapshot, transport: transport)
@@ -125,11 +131,10 @@ import Foundation
         if policy.destination == .macOnlyWhileConnected {
             return .blocked(L10n.render("이 연결 전용 정책은 지원하지 않아요"))
         }
-        func canRestoreAutomaticRead() -> Bool {
-            let available = capability(policy.packageName)
-            return available == .markAsRead || ((reconciling || preservingAutoRead) && available != .unsupported)
+        func acceptsAutomaticRead() -> Bool {
+            reconciling || preservingAutoRead || capability(policy.packageName) == .markAsRead
         }
-        if policy.destination == .both && policy.autoRead && !canRestoreAutomaticRead() {
+        if policy.destination == .both && policy.autoRead && !acceptsAutomaticRead() {
             return .blocked(L10n.render("앱이 의미가 확인된 읽음 동작을 제공하지 않아요"))
         }
         if policy.destination == .phoneOnly {
@@ -155,7 +160,7 @@ import Foundation
         case .phoneOnly:
             return .applied
         case .both:
-            guard !policy.autoRead || canRestoreAutomaticRead() else {
+            guard !policy.autoRead || acceptsAutomaticRead() else {
                 return .blocked(L10n.render("앱이 의미가 확인된 읽음 동작을 제공하지 않아요"))
             }
             setNotificationEnabled(true, policy.packageName)

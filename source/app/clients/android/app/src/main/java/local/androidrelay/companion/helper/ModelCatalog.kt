@@ -249,6 +249,11 @@ internal class ModelCatalog(private val store:HelperStore,private val keys:Helpe
         entries[id]?.let {unavailable(it,HelperBilling.API_KEY)?.let {failure->throw failure}}
         models[id] ?: throw HelperFailure(HelperError.MODEL_UNAVAILABLE)
     }
+    suspend fun validateJudge(id:String,effort:String?) {
+        if(lock.withLock {planRows.any {it.id==id && (effort==null || effort in it.efforts)}}) return
+        val key=model(id)
+        if(effort!=null && effort !in key.efforts) throw HelperFailure(HelperError.MODEL_UNAVAILABLE)
+    }
     private fun ordered(values:Collection<HelperCatalogEntry>):List<HelperCatalogEntry> {
         val order=(featured+pageOrder).distinct().withIndex().associate {it.value to it.index}
         return values.sortedWith(compareBy<HelperCatalogEntry> {order[it.pageID] ?: Int.MAX_VALUE}.thenBy {it.id})
@@ -279,8 +284,14 @@ internal class ModelCatalog(private val store:HelperStore,private val keys:Helpe
             try {refresh()} catch (e:Exception) {checkCancellation(e);if (lock.withLock {planRows.isEmpty() || status!=planFor}) throw e}
         }
         return lock.withLock {
-            planError?.let {throw HelperFailure(it)}
-            planRows.firstOrNull {it.id==id && status.state==HelperPlanState.SIGNED_IN} ?: throw HelperFailure(HelperError.MODEL_UNAVAILABLE)
+            val model=planRows.firstOrNull {it.id==id && status==planFor && status.state==HelperPlanState.SIGNED_IN}
+                ?: throw HelperFailure(planError ?: HelperError.MODEL_UNAVAILABLE)
+            when(val error=planError) {
+                null,HelperError.OFFLINE,HelperError.UNAVAILABLE,HelperError.DEADLINE,HelperError.SERVER_UNAVAILABLE,
+                HelperError.RATE_LIMITED,HelperError.RETRY_LATER,HelperError.PROVIDER_DATA_UNREADABLE,
+                HelperError.PROTOCOL_MISMATCH,HelperError.TOO_LARGE->model
+                else->throw HelperFailure(error)
+            }
         }
     }
     private fun snapshot()=obj("formatVersion" to formatVersion,"models" to JSONArray(models.values.sortedBy {it.id}.map(HelperCatalogParser::json)),
@@ -306,6 +317,10 @@ internal class ModelCatalog(private val store:HelperStore,private val keys:Helpe
         entries[id]?.let {if(it.price!=null) entries[id]=it.copy(price=next.price)}
         pendingBases.remove(id);snapshot()
     };try {store.saveCatalog(state)} catch(e:Exception) {load();throw e}}
+    suspend fun refreshAfterKeyChange() {
+        lock.withLock {refreshTask}?.join()
+        refresh(true)
+    }
     suspend fun refresh(force:Boolean=false) {
         checkCancellation();val ticket=workers.register();var ownsTicket=false
         val work=try {lock.withLock {

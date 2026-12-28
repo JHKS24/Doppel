@@ -105,7 +105,7 @@ struct DoppAutoSwitch: View {
                         DatePicker(L10n.render("하루 요약 시각"), selection: digestTime, displayedComponents: .hourAndMinute)
                             .labelsHidden().fixedSize()
                     }
-                    Toggle(L10n.render("하루 요약"), isOn: $settings.digest).labelsHidden().settingsSwitch()
+                    Toggle(L10n.render("하루 요약"), isOn: $settings.digest).settingsSwitchOnly()
                 }
                 Divider()
                 Toggle(L10n.render("소리로 읽기"), isOn: $settings.speak).settingsSwitch()
@@ -143,20 +143,29 @@ struct DoppRingRows: View {
     }
 
     private func menu(_ title: String, order: [DoppRingChoice], value: Binding<Set<DoppRingChoice>>) -> some View {
-        LabeledContent(title) {
-            Menu {
-                ForEach(order, id: \.self) { choice in
-                    Toggle(
-                        choice.title,
-                        isOn: Binding(
-                            get: { value.wrappedValue.contains(choice) },
-                            set: { on in
-                                if on { value.wrappedValue.insert(choice) } else { value.wrappedValue.remove(choice) }
-                            }))
-                }
+        let choices = Menu {
+            ForEach(order, id: \.self) { choice in
+                Toggle(
+                    choice.title,
+                    isOn: Binding(
+                        get: { value.wrappedValue.contains(choice) },
+                        set: { on in
+                            if on { value.wrappedValue.insert(choice) } else { value.wrappedValue.remove(choice) }
+                        }))
+            }
+        } label: {
+            RelayPopUpLabel(value: Self.summary(value.wrappedValue, order: order), wraps: true)
+        }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
+        return ViewThatFits(in: .horizontal) {
+            LabeledContent {
+                choices.fixedSize()
             } label: {
-                RelayPopUpLabel(value: Self.summary(value.wrappedValue, order: order))
-            }.relayPopUpMenu()
+                Text(title).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
+                Text(title)
+                choices.fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -216,7 +225,56 @@ struct DoppTravelMenu: View {
     }
 }
 
+struct DoppAdvanceMenu: View {
+    let advance: Int?
+    let choose: (Int) -> Void
+    @State private var typing = false
+    @State private var typed = ""
+
+    private static let choices = [0, 10, 30, 60, 1440]
+
+    private func title(_ minutes: Int) -> String {
+        switch minutes {
+        case 0: L10n.render("제시간에만")
+        case 10: DoppRingChoice.tenMinutes.title
+        case 30: DoppRingChoice.thirtyMinutes.title
+        case 60: DoppRingChoice.oneHour.title
+        case 1440: L10n.render("하루 전")
+        default: L10n.render("\(DoppRings.travelTitle(minutes)) 전")
+        }
+    }
+
+    var body: some View {
+        Menu {
+            ForEach(Self.choices, id: \.self) { minutes in
+                Toggle(title(minutes), isOn: Binding(get: { advance == minutes }, set: { if $0 { choose(minutes) } }))
+            }
+            Divider()
+            Button {
+                typed = advance.flatMap { $0 > 0 ? String($0) : nil } ?? ""
+                typing = true
+            } label: {
+                if let advance, !Self.choices.contains(advance) {
+                    Label(L10n.render("직접 입력") + " (" + title(advance) + ")", systemImage: "checkmark")
+                } else {
+                    Text(L10n.render("직접 입력"))
+                }
+            }
+        } label: {
+            WorkspaceMenuLabel(title: L10n.render("미리 알림"))
+        }
+        .menuStyle(.button).menuIndicator(.hidden).fixedSize()
+        .sheet(isPresented: $typing) {
+            DoppTravelSheet(title: L10n.render("미리 알림"), minutes: $typed) { value in
+                typing = false
+                if let value { choose(value) }
+            }
+        }
+    }
+}
+
 struct DoppTravelSheet: View {
+    var title = L10n.render("가는 데 걸리는 시간")
     @Binding var minutes: String
     let done: (Int?) -> Void
 
@@ -226,7 +284,7 @@ struct DoppTravelSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
-            Text(L10n.render("가는 데 걸리는 시간")).font(.headline)
+            Text(title).font(.headline)
             HStack {
                 TextField(L10n.render("분"), text: $minutes).frame(width: 80).onSubmit { if let value { done(value) } }
                 Text(L10n.render("분"))
@@ -248,28 +306,25 @@ struct DoppPhoneSwitch: View {
     @ObservedObject var phone: DoppPhoneSync
 
     var body: some View {
-        if settings.enabled {
-            VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
-                Toggle(isOn: $settings.phone) {
-                    VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
-                        Text(L10n.render("폰에서도 알리기"))
-                        Text(L10n.render("챙긴 일과 앱 설정을 폰에 보내요. 미리 알림은 폰에서도 울려요.")).font(.caption).foregroundStyle(
-                            .secondary)
-                    }
-                }.settingsSwitch()
-                if settings.phone && phone.peer == .old {
-                    Text(L10n.render("폰 앱을 새 버전으로 올리면 폰에서도 알려요.")).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
+            Toggle(isOn: $settings.phone) {
+                VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
+                    Text(L10n.render("폰에서도 알리기"))
+                    Text(L10n.render("챙긴 일과 앱 설정을 폰에 보내요. 미리 알림은 폰에서도 울려요.")).font(.caption).foregroundStyle(.secondary)
                 }
-                if phone.silent {
-                    Text(L10n.render("폰 알림이 꺼져 있어서 미리 알림이 울리지 않아요. 폰의 Dopp 알림에서 켜 주세요.")).font(.callout)
-                        .foregroundStyle(RelayStatusColor.warning).fixedSize(horizontal: false, vertical: true)
-                        .task {
-                            while !Task.isCancelled {
-                                phone.nudge()
-                                try? await Task.sleep(for: .seconds(15))
-                            }
+            }.settingsSwitch()
+            if settings.phone && phone.peer == .old {
+                Text(L10n.render("폰 앱을 새 버전으로 올리면 폰에서도 알려요.")).font(.caption).foregroundStyle(.secondary)
+            }
+            if phone.silent {
+                Text(L10n.render("폰 알림이 꺼져 있어서 미리 알림이 울리지 않아요. 폰의 Dopp 알림에서 켜 주세요.")).font(.callout)
+                    .foregroundStyle(RelayStatusColor.warning).fixedSize(horizontal: false, vertical: true)
+                    .task {
+                        while !Task.isCancelled {
+                            phone.askAlerts()
+                            try? await Task.sleep(for: .seconds(15))
                         }
-                }
+                    }
             }
         }
     }
@@ -289,7 +344,7 @@ struct DoppAutoPage: View {
         -> [DoppSortedNotice]
     {
         let entries = Dictionary(state.entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let today = state.visibleSorted.filter { r in
+        let today = state.visibleSorted(at: now, calendar: calendar).filter { r in
             calendar.isDate(r.date, inSameDayAs: now)
                 && r.waitsForMe(r.entry.flatMap { entries[$0] }, memory: state.memory)
         }
@@ -315,8 +370,11 @@ struct DoppAutoPage: View {
             e.outcome == .listed || (e.outcome == .added && e.reminder.map(isOpen) == true)
         }
         let byDay = Dictionary(grouping: scheduled) {
-            calendar.compare($0.due ?? .distantFuture, to: now, toGranularity: .day)
+            $0.restoredPast
+                ? ComparisonResult.orderedAscending
+                : calendar.compare($0.due ?? .distantFuture, to: now, toGranularity: .day)
         }
+        let recent = state.recent(at: now)
         func ordered(_ list: [DoppAutoEntry]) -> [DoppAutoEntry] {
             let facts = Dictionary(
                 uniqueKeysWithValues: list.map {
@@ -368,6 +426,30 @@ struct DoppAutoPage: View {
             } header: {
                 Text(L10n.render("답을 기다리는 대화"))
             }
+            if !recent.isEmpty {
+                Section {
+                    DisclosureGroup(L10n.render("지우거나 끝낸 일 \(recent.count)개")) {
+                        ForEach(recent) { e in
+                            if let ending = e.ending {
+                                let stamp = DoppAutoWords.when(ending.at, hasTime: true, calendar: calendar)
+                                let line = ending.completed ? L10n.render("\(stamp)에 끝냄") : L10n.render("\(stamp)에 지움")
+                                DoppRow(
+                                    level: .low, accent: accent, package: e.package, app: e.app, profile: e.profile,
+                                    isCurrent: e.isCurrent,
+                                    collections: collections, title: e.title, person: nil, rest: e.sender,
+                                    details: [
+                                        e.due.map { DoppAutoWords.when($0, hasTime: e.hasTime, calendar: calendar) },
+                                        line,
+                                    ].compactMap { $0 }
+                                ) {
+                                    Button(L10n.render("되살리기")) { Task { await agent.restoreAuto(e.id) } }
+                                }
+                                .padding(.top, RelayMetrics.Spacing.m)
+                            }
+                        }
+                    }
+                }
+            }
             if !onTop {
                 Section {}
                 Section { DoppAutoSwitch(settings: settings, reminders: agent.reminders, collections: collections) }
@@ -395,10 +477,7 @@ struct DoppAutoPage: View {
         if e.outcome == .listed { details.append(L10n.render("미리 알림 없음")) }
         if let joined = e.joined, !joined.isEmpty { details.append(joined) }
         let who = record?.displayWho(in: agent.auto.memory)
-        let leaves =
-            e.outcome == .added && e.hasTime && DoppRings.appointmentLike(e.kind)
-            && e.package != DoppDecider.chatPackage
-            && (e.due ?? .distantPast) > now
+        let leaves = e.outcome == .added && e.hasTime && (e.due ?? .distantPast) > now
         let row = DoppRow(
             level: DoppLevel.of(e.facts(record: record, memory: agent.auto.memory, open: open), now: now),
             accent: accent, package: e.package, app: e.app, profile: e.profile, isCurrent: e.isCurrent,
@@ -411,14 +490,29 @@ struct DoppAutoPage: View {
                     Task { await agent.turnAuto(e.id) }
                 }
             }
-            if e.canRemind(at: now) {
+            if e.canRemind(at: now, calendar: agent.calendar) {
                 Button(L10n.render("미리 알림 추가"), systemImage: "plus") { Task { await agent.remindAuto(e.id) } }
             } else if e.takesTime {
                 Button(L10n.render("미리 알림 추가"), systemImage: "plus") { choose(.remind(e)) }
             }
+            if e.outcome == .added {
+                Button(L10n.render("시각 바꾸기")) { choose(.reschedule(e)) }
+                DoppAdvanceMenu(advance: e.schedule?.advance) { minutes in
+                    Task { await agent.reschedule(e.id, advance: minutes) }
+                }
+            }
             if leaves {
                 DoppTravelMenu(travel: e.travel, last: agent.auto.lastTravel) { minutes in
                     Task { await agent.setTravel(e.id, minutes: minutes) }
+                }
+            }
+            if e.outcome == .added, !e.earlier(at: now).isEmpty {
+                Menu(L10n.render("이전 시각")) {
+                    ForEach(e.earlier(at: now), id: \.self) { prior in
+                        Button(DoppAutoWords.when(prior.due, hasTime: prior.hasTime, calendar: agent.calendar)) {
+                            Task { await agent.reschedule(e.id, prior: prior) }
+                        }
+                    }
                 }
             }
             Button(L10n.render(e.outcome.undoTitle)) { Task { await agent.undoAuto(e.id) } }
@@ -455,7 +549,7 @@ struct DoppReminderReceipt: View {
     var body: some View {
         HStack(spacing: RelayMetrics.Spacing.m) {
             Label(text, systemImage: "checklist").font(.callout).foregroundStyle(.secondary)
-                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .lineLimit(text.contains("\n") ? nil : 2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if let undo { Button(L10n.render("되돌리기"), action: undo).buttonStyle(RelayActionButtonStyle()) }
         }
@@ -463,37 +557,112 @@ struct DoppReminderReceipt: View {
 }
 
 enum DoppChatShortcut {
-    static func request(_ text: String, now: Date = Date()) -> DoppChatRequest? {
+    typealias Receipt = (text: String, id: UUID?, device: String?)
+
+    private static func withoutRefusals(_ text: String) -> String? {
+        func matches(_ pattern: String, _ words: some StringProtocol) -> Bool {
+            words.lowercased().range(of: pattern, options: .regularExpression) != nil
+        }
+        guard matches(DoppChatRequest.notAsked, text) else { return text }
+        var asked = ""
+        var at = text.startIndex
+        for piece in text.split(whereSeparator: { ".?!\n".contains($0) }) where matches(DoppChatRequest.notAsked, piece)
+        {
+            asked += text[at..<piece.startIndex]
+            at = piece.endIndex
+        }
+        asked = String((asked + text[at...]).drop { ".?! \n".contains($0) })
+        return !matches(DoppChatRequest.notAsked, asked) && matches(DoppChatRequest.made, asked) ? asked : nil
+    }
+
+    static func request(_ original: String, now: Date = Date()) -> DoppChatRequest? {
+        let tidy = original.replacingOccurrences(of: #"[^\S\n]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"(?: ?\n ?)+"#, with: "\n", options: .regularExpression)
+        guard let text = withoutRefusals(tidy) else { return nil }
         let lower = text.lowercased()
-        let reminder = #"(?:미리\s*알림|리마인드|리마인더)"#
-        let edit =
-            reminder
-            + #".*(?:지워|지우|삭제|취소|바꿔|변경|옮겨|수정)|\b(?:delete|remove|cancel|move|change|edit|reschedule)\b.*\breminders?\b"#
-        let status = reminder + #"[이가은는]?\s*(?:(?:설정|등록|추가)\s*(?:돼|되|됐|해\s*(?:놨|뒀))|있|없)"#
-        if lower.range(of: DoppChatRequest.addition, options: .regularExpression) == nil,
-            lower.range(of: edit, options: .regularExpression) != nil
-                || lower.range(of: status, options: .regularExpression) != nil
+        if DoppChatRequest.editing(lower) { return DoppChatRequest.editRequest(original, lower: lower, now: now) }
+        let reminder = #"(?:\#(DoppChatRequest.reminder)|\#(DoppChatRequest.remember))"#
+        let notify = DoppChatRequest.notify
+        func matches(_ pattern: String, in words: String? = nil) -> Bool {
+            (words ?? lower).range(of: pattern, options: .regularExpression) != nil
+        }
+        guard var request = DoppChatRequest.parse(text, now: now) else { return nil }
+        request.text = original
+        let bare = DoppWhen.withoutSchedule(
+            lower.replacingOccurrences(of: DoppWhen.relativePattern, with: " ", options: .regularExpression), base: now)
+        if matches(#"\bremind\s+(?:me|us)\s+(?:(?:of|about)\s+)?(?:what|which|who|when|why|how|where|whether|if)\b"#)
+            || matches(
+                #"(?:^\s*(?:do|did|have|has|was|is|what|when|where|how)|\b(?:if|whether)\s+(?:i|we|you|there))\b.*\breminders?\b"#
+            )
         {
             return nil
         }
-        guard let request = DoppChatRequest.parse(text, now: now) else { return nil }
-        let onlyTell = !["미리 알림", "리마인드", "리마인더", "까먹지", "remind"].contains(where: lower.contains)
-        return onlyTell && (text.contains("일정") || !request.when.hasTime) ? nil : request
+        if matches(DoppChatRequest.reported, in: bare) { return nil }
+        if matches(#"(?:라고|다고|도록)\s*(?:좀\s*)?"# + notify, in: bare) {
+            return request
+        }
+        if matches(reminder) && !matches(DoppChatRequest.addition) {
+            let edit = #"(?:지워|지우|삭제|취소|바꿔|변경|옮겨|수정|미뤄|완료)(?!하기)"#
+            let lookup =
+                #"(?:조회|목록|몇\s*개|뭐|무엇|언제|어디|(?:보여|찾아|읽어|확인해|정리해)(?:서\s*(?:좀\s*)?\#(notify)|\s*\#(DoppChatRequest.please)))"#
+            let itself = #"^\s*(?:(?:[을를이가은는의에로좀것거다]|목록|내용|시간|시각|일정|전부|모두|한번|다시)\s*)*(?:보여|찾아|읽어|확인해|정리해)"#
+            let said =
+                lower.range(of: reminder, options: .regularExpression).map { String(lower[$0.upperBound...]) } ?? ""
+            let after = DoppWhen.withoutSchedule(said, base: now)
+            let already =
+                #"^\s*[을를이가은는]?\s*(?:로\s+)?(?:(?:(?:좀|다|전부|모두)\s+)*(?:꺼(?!내|진\s+(?!것|거|걸|건|게|듯|상태|채|줄)\S)|끄(?!기|는)|해제|없애(?!기))|[가-힣]*[았었했췄렀졌됐왔갔봤켰]는데)"#
+            if matches(itself, in: after) || matches(already, in: said) || matches(already, in: after) { return nil }
+            let last = after.replacingOccurrences(
+                of: #"^.*(?:(?<!까)지|고|나)\s+(?=\S)"#, with: "", options: .regularExpression)
+            if matches(#"(?:^|\s)(?:왜|어째서|어떻게(?!든)|어떡)|^(?:모르|궁금)|(?:이유|원인)(?:[을를]|\s*좀)?\s*알려"#, in: last) {
+                return nil
+            }
+            let asked =
+                #"(?<!(?:고쳐|봐|알려|해결해|가르쳐|도와|말해|설명해)\s{0,2})(?:줘|주[세셔십실시면]|줄\s*(?:래|수|거)|달라)|부탁|필요|좋겠|싶|으면\s*(?:해|하)|(?:추가|등록|설정)할까|만들까|^\s*[이도]?\s*(?:가능|될까|되나|돼요?\s*\?)"#
+            let trouble =
+                #"(?:^|\s)(?!(?<=면\s)안\s*[돼되됩])(?:(?:안|못)\s+[가-힣]+|안(?:돼|되|됩|됐|떠|뜨|울|와|보[여이]|나[와요])[가-힣]*|못[가-힣]+|않[가-힣]*|(?:사라|오류|에러|이상(?:하게|해)|[가-힣]+는\s*(?:방)?법)[가-힣]*(?:\s+[가-힣]+)*)(?<!기|게|록)(?:[\s.!?~]*$|[.!?~]|(?<=요|니다|데)\s)"#
+            if !matches(asked, in: last),
+                matches(DoppChatRequest.reminder + #"[이가]\s"#) || matches(#"(?:[^\s?]\s*\?+|나요|까요)\s*$"#, in: after)
+                    || (said == after && matches(trouble, in: last))
+            {
+                return nil
+            }
+            let status = #"[이가은는]?\s*(?:(?:설정|등록|추가)\s*(?:돼|되|됐|해\s*(?:놨|뒀))|있|없)"#
+            if matches(reminder + #".*(?:\#(edit)|\#(lookup))"#) || matches(reminder + status)
+                || matches(#"(?:보여|찾아|조회해|지워|삭제해|취소해|바꿔|변경해|수정해)\s*(?:줘|주세요).*"# + reminder)
+            {
+                return nil
+            }
+            if matches(DoppChatRequest.reminder + #"(?:을|를)?\s*"# + notify) { return nil }
+        }
+        let question = #"(?:인지|는지|을지|누군지|어디|언제|누구|무엇|어떻게|무슨|어떤|몇\s*(?:건|개|명|시)|얼마|있나|맞나).*"# + notify
+        if matches(question) { return nil }
+        let lookup = #"(?:일정|목록|내용|시간|시각|날씨|장소|방법|주소)(?:을|를)?\s*(?:좀\s*)?"# + notify
+        if matches(lookup) {
+            guard
+                let verb = lower.range(of: #"[가-힣](?=\s*시간(?:을)?\s*(?:좀\s*)?\#(notify))"#, options: .regularExpression),
+                let syllable = lower[verb].unicodeScalars.first, (syllable.value - 0xAC00) % 28 == 8
+            else { return nil }
+        }
+        guard
+            request.when.hasTime || matches(reminder + #"|까먹지|\bremind(?:er)?\b"#) || matches(DoppChatRequest.register)
+        else { return nil }
+        return request
     }
 
-    @MainActor static func add(_ request: DoppChatRequest, agent: DoppAgent) async -> (
+    @MainActor static func add(_ request: DoppChatRequest, agent: DoppAgent, for device: String? = nil) async -> (
         line: String, undo: UUID?, done: Bool
     ) {
-        receipt(await agent.chatReminder(request))
+        receipt(await agent.chatReminder(request, for: device))
     }
 
-    @MainActor static func undo(_ id: UUID, agent: DoppAgent?) async -> (text: String, id: UUID?) {
-        guard let agent else { return (receipt(.noPhone).line, id) }
-        if await agent.undoAuto(id) { return (L10n.render("미리 알림을 되돌렸어요."), nil) }
+    @MainActor static func undo(_ id: UUID, agent: DoppAgent?, for device: String? = nil) async -> Receipt {
+        guard let agent else { return (receipt(.noPhone).line, id, device) }
+        if await agent.undoAuto(id, for: device) { return (L10n.render("미리 알림을 되돌렸어요."), nil, nil) }
         return (
             agent.book == nil
                 ? receipt(.noPhone).line
-                : agent.deliveryIssue ?? DoppNoticeFailure.remove.message(DoppAgent.undoFailure), id
+                : agent.deliveryIssue ?? DoppNoticeFailure.remove.message(DoppAgent.undoFailure), id, device
         )
     }
 
@@ -504,6 +673,13 @@ enum DoppChatShortcut {
             e.title + (e.due.map { ", " + DoppAutoWords.when($0, hasTime: e.hasTime, calendar: calendar) } ?? "")
         }
         switch result {
+        case .edited(let edited, let id): return (stamp(edited), id, true)
+        case .choose(let entries):
+            return (([L10n.render("어느 일인가요?")] + entries.map(stamp)).joined(separator: "\n"), nil, false)
+        case .missing: return (L10n.render("챙긴 일에서 찾지 못했어요."), nil, false)
+        case .past: return (L10n.render("지금보다 뒤의 시각을 골라 주세요."), nil, false)
+        case .moveFailed:
+            return (DoppNoticeFailure.move.message(L10n.render("미리 알림에 저장하지 못했어요. 다시 시도해 주세요.")), nil, false)
         case .added(let made): return (stamp(made), made.id, true)
         case .existing(let there): return (L10n.render("이미 있어요: \(stamp(there))"), nil, true)
         case .noAccess:

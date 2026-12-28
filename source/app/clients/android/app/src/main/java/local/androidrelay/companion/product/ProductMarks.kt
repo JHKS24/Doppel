@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Outline
 import android.graphics.Paint
+import android.graphics.drawable.InsetDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -96,7 +97,9 @@ internal class ProductCheck(context: Context, private val theme: ProductTheme) :
 
 internal class ProductPhotoCell(context: Context, private val theme: ProductTheme) : FrameLayout(context) {
     enum class Look(val line: Int, val number: Int, val corner: Int, val inset: Int, val numberRadius: Int) {
-        GRID(4, 26, 0, 10, 7), STRIP(3, 21, 5, 7, 5), FILM(2, 9, 5, 4, 3)
+        GRID(4, 26, 0, 10, 7), STRIP(3, 21, 5, 7, 5), FILM(2, 9, 5, 4, 3);
+
+        fun orderText(place: Int): String? = if (this == FILM || place == 0) null else place.toString()
     }
 
     val image = object : ImageView(context) {
@@ -127,6 +130,10 @@ internal class ProductPhotoCell(context: Context, private val theme: ProductThem
         look = next
         clipToOutline = look.corner > 0
         foreground = theme.ripple(android.graphics.Color.TRANSPARENT, look.corner)
+        if (look == Look.FILM) {
+            val space = theme.dp(ProductTheme.MIN_TARGET_DP) - theme.dp(42)
+            background = InsetDrawable(theme.rounded(theme.tile, look.corner), space / 2, 0, space - space / 2, 0)
+        }
         number.layoutParams = LayoutParams(-2, theme.dp(look.number), Gravity.TOP or Gravity.END).apply {
             setMargins(0, theme.dp(look.inset), theme.dp(look.inset), 0)
         }
@@ -172,12 +179,12 @@ internal class ProductPhotoCell(context: Context, private val theme: ProductThem
 
     private fun paint() {
         val on = order > 0
+        number.text = look.orderText(order)
         if (look == Look.FILM) {
             line.background = if (!framed) null else theme.rounded(android.graphics.Color.TRANSPARENT, look.corner).apply { setStroke(theme.dp(look.line), MacPalette.ON_VEIL) }
             number.visibility = if (on) VISIBLE else GONE
             number.background = theme.rounded(theme.accent, look.numberRadius).apply { setStroke(theme.dp(1), MacPalette.ON_VEIL) }
             isSelected = framed
-            background = theme.rounded(theme.tile, look.corner)
             return
         }
         line.background = if (!on) null else theme.rounded(android.graphics.Color.TRANSPARENT, 0).apply {
@@ -187,7 +194,6 @@ internal class ProductPhotoCell(context: Context, private val theme: ProductThem
         number.visibility = if (on) VISIBLE else GONE
         number.background = theme.rounded(theme.accent, look.numberRadius)
         number.setTextColor(theme.onAccent)
-        number.text = order.toString()
         isSelected = on
         val inside = on && look == Look.GRID
         background = theme.rounded(if (inside) theme.background else theme.tile, 0).apply { cornerRadius = theme.dp(look.corner).toFloat() }
@@ -343,15 +349,13 @@ internal class ProductSwatches(
     private val theme: ProductTheme,
     selected: AccentPreset,
     choose: (AccentPreset) -> Unit,
-) : LinearLayout(context) {
+) : ProductEqualRow(context, gap = 0, lineGap = 0, grid = true) {
     init {
-        orientation = VERTICAL
-        val columns = if (resources.configuration.screenWidthDp < ONE_LINE_DP) AccentPreset.entries.size / 2 else AccentPreset.entries.size
-        var line = LinearLayout(context)
-        AccentPreset.entries.forEachIndexed { index, preset ->
-            if (index % columns == 0) line = LinearLayout(context).also { addView(it, LayoutParams(-1, -2)) }
+        AccentPreset.entries.forEach { preset ->
             val on = preset == selected
-            line.addView(FrameLayout(context).apply {
+            addView(FrameLayout(context).apply {
+                minimumWidth = theme.dp(ProductTheme.MIN_TARGET_DP)
+                minimumHeight = minimumWidth
                 isFocusable = true
                 contentDescription = UiText.text(preset.label)
                 background = theme.ripple(android.graphics.Color.TRANSPARENT, 24)
@@ -368,13 +372,12 @@ internal class ProductSwatches(
                 }, FrameLayout.LayoutParams(theme.dp(DOT + 2 * RING), theme.dp(DOT + 2 * RING), Gravity.CENTER))
                 if (on) addView(ProductGlyphView(context, "check", theme.onAccent, ProductGlyphs.STROKE_BOLD), FrameLayout.LayoutParams(theme.dp(16), theme.dp(16), Gravity.CENTER))
                 isSelected = on
-            }, LayoutParams(0, theme.dp(ProductTheme.MIN_TARGET_DP), 1f))
+            })
         }
     }
 
     private companion object {
         const val DOT = 28
         const val RING = 5
-        const val ONE_LINE_DP = 360
     }
 }

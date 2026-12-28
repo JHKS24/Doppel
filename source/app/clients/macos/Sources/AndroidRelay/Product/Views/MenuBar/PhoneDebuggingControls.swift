@@ -79,7 +79,7 @@ struct PhoneDebuggingControls: View {
 
     private func control(_ name: String, symbol: String, item: PhoneDebuggingSwitch) -> some View {
         let state = service.debuggingIsOn(item)
-        let press = { _ = Task { await service.switchDebugging(item) } }
+        let press = { onSamePhone({ service.mainDeviceID }) { await service.switchDebugging(item) } }
         return Group {
             if switches {
                 HStack {

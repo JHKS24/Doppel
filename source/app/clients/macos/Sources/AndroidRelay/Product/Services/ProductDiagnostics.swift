@@ -67,12 +67,15 @@ final class ProductDiagnostics: @unchecked Sendable {
         case event(V2Diagnostic, phoneRingMilliseconds: Int64?), bluetooth(V2BluetoothTransition)
         case ring(code: Int64, initiator: DiagnosticRingInitiator, milliseconds: Int64)
         case requestFailure(kind: Int64, automatic: Bool, reason: RequestFailureContext.Reason)
+        case adoptCounting
     }
     private let lock = NSLock()
     private var pending: [Item] = []
     private var dropped: Int64 = 0
     private var draining = false
     private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+    private var episodes = DiagnosticEpisodes()
+    private var admissionFailure: (reason: ScreenPreparationDiagnosticReason, at: Int64)?
     private var ringStarted = false
     private let ringClock: @Sendable () -> Int64
     private let scheduleDrain: @Sendable (@escaping @Sendable () async -> Void) -> Void
@@ -134,6 +137,7 @@ final class ProductDiagnostics: @unchecked Sendable {
                 }
             }
         }
+        if storage.awaitsFirstArchive { enqueue(.adoptCounting) }
         recordRing(.appStarted, initiator)
     }
     func recordRing(_ event: RingEvent, _ initiator: DiagnosticRingInitiator) {
@@ -216,12 +220,6 @@ final class ProductDiagnostics: @unchecked Sendable {
         }
         if counts.apps > 0 && counts.received == 0 { recordDopp(.missingAppKinds) }
     }
-    func recordDoppDropped(_ count: Int) {
-        record(
-            try! V2Diagnostic(
-                category: .bridge, event: .counter, code: 9_740_103, count: Int64(count), lane: -1, byteCount: 0,
-                lastFailureAgeSeconds: 0))
-    }
     func record(_ value: V2Diagnostic) {
         let phoneFailure =
             value.category == .bridge && value.event == .failure && (950_000_000...950_000_099).contains(value.code)
@@ -229,7 +227,8 @@ final class ProductDiagnostics: @unchecked Sendable {
         let phoneBroker =
             value.category == .bridge && value.event == .counter && (952_000_001...952_000_003).contains(value.code)
         let phoneNativeLAN =
-            value.category == .bridge && value.event == .failure && (953_000_001...953_000_014).contains(value.code)
+            value.category == .bridge && (value.event == .failure || value.event == .retry)
+            && (953_000_001...953_000_014).contains(value.code)
         let phoneCapture =
             value.category == .bridge
             && ((value.event == .failure && (954_000_001...954_000_013).contains(value.code))
@@ -240,7 +239,7 @@ final class ProductDiagnostics: @unchecked Sendable {
         let timestamp =
             (phoneFailure || phoneBroker || phoneNativeLAN || phoneCapture || phoneDopp)
                 && lock.withLock({ ringStarted }) ? ringClock() : nil
-        enqueue(.event(value, phoneRingMilliseconds: timestamp))
+        enqueue(.event(DiagnosticCounting.counted(value), phoneRingMilliseconds: timestamp))
     }
     func record(_ value: V2BluetoothTransition) { enqueue(.bluetooth(value)) }
     enum CompanionUpdateDecision: Int64, CaseIterable {
@@ -334,12 +333,19 @@ final class ProductDiagnostics: @unchecked Sendable {
             case V2Error.replay: detail = 7
             case V2Error.expired: detail = 8
             case V2Error.busy: detail = 9
+            case ProductError.remote("stale_action"): detail = 10
             case DecodingError.keyNotFound: detail = 11
             case DecodingError.typeMismatch: detail = 12
             case DecodingError.valueNotFound: detail = 13
             case DecodingError.dataCorrupted: detail = 14
             case RelayWebSocketError.invalidEnvelope: detail = 21
             case RelayWebSocketError.notConnected: detail = 22
+            case CommandRunnerError.commandFailed: detail = 23
+            case CommandRunnerError.launchFailed: detail = 24
+            case CommandRunnerError.oversizedOutput: detail = 25
+            case ProductError.changedDevice: detail = 26
+            case ConnectionEngineError.pairingMissing: detail = 27
+            case is URLError, is POSIXError: detail = 28
             case ConnectionEngineError.waiting: detail = 31
             case ConnectionEngineError.authentication: detail = 32
             case ConnectionEngineError.phoneUpdateRequired: detail = 33
@@ -348,6 +354,7 @@ final class ProductDiagnostics: @unchecked Sendable {
             case ADBServerStartupGate.Failure.verificationTimeout, CommandRunnerError.timeout: detail = 36
             case MobileDataError.timeout: detail = 37
             case MobileDataError.notConnected: detail = 38
+            case ProductError.remote("clipboard_write_unverified"): detail = 39
             case CompanionUpdateBlocker.phoneHeld: detail = 98
             case CompanionUpdateBlocker.updateReceptionDisabled: detail = 99
             case ProductError.remote(let reason):
@@ -392,9 +399,11 @@ final class ProductDiagnostics: @unchecked Sendable {
             }
             code = 9_100_000 + connectionStage.rawValue * 100 + detail
         }
+        let now = Double(ringClock()) / 1_000
+        let event = connectionStage == nil ? .failure : lock.withLock { episodes.event(code, at: now) }
         record(
             try! V2Diagnostic(
-                category: category, event: .failure, code: code, count: 1,
+                category: category, event: event, code: code, count: 1,
                 lane: -1, byteCount: 0, lastFailureAgeSeconds: 0))
         return code
     }
@@ -447,9 +456,14 @@ final class ProductDiagnostics: @unchecked Sendable {
     {
         let reason = ScreenPreparationDiagnosticReason.classify(error)
         let code = 9_600_000 + stage.rawValue * 100 + reason.rawValue
+        let now = ringClock()
+        let repeated = lock.withLock {
+            defer { if stage == .gatewayAdmission { admissionFailure = (reason, now) } }
+            return stage == .stream && admissionFailure.map { $0.reason == reason && now - $0.at < 5_000 } == true
+        }
         record(
             try! V2Diagnostic(
-                category: .bridge, event: .failure, code: code, count: 1,
+                category: .bridge, event: repeated ? .counter : .failure, code: code, count: 1,
                 lane: -1, byteCount: 0, lastFailureAgeSeconds: 0))
         recordRing(code: code, .mac)
         return code
@@ -459,7 +473,10 @@ final class ProductDiagnostics: @unchecked Sendable {
         let kind: Int64 =
             [
                 "status": 1, "watch": 1, "relaySync": 2, "relayPing": 2, "clipboardGet": 3,
-                "clipboardOffer": 3, "threads": 4, "messages": 5, "search": 5, "notifications": 6,
+                "clipboardOffer": 3, "clipboardSet": 3, "clipboardAck": 3, "clipboardImageGet": 3,
+                "clipboardImageRead": 3,
+                "clipboardImageAck": 3, "clipboardImageBegin": 3, "clipboardImagePut": 3, "clipboardImageFinish": 3,
+                "clipboardImageCancel": 3, "threads": 4, "messages": 5, "search": 5, "notifications": 6,
                 "notificationDetail": 6, "calls": 7, "callState": 7, "contacts": 8, "messageContacts": 8,
                 "subscriptions": 8, "messageSubscriptions": 8, "mmsLimits": 8, "apps": 9, "icons": 10,
                 "recent": 11, "photos": 11, "files": 11, "folderAccess": 11, "createFolder": 11,
@@ -519,6 +536,15 @@ final class ProductDiagnostics: @unchecked Sendable {
             recordRing(code: code, .mac)
             return
         }
+        if let index = ["notification.delivery.failed", "temporary.cleanupFailed", "screen.googleDisconnectedTimeout"]
+            .firstIndex(of: legacy)
+        {
+            record(
+                try! V2Diagnostic(
+                    category: .bridge, event: .failure, code: 9_750_001 + Int64(index), count: 1,
+                    lane: -1, byteCount: 0, lastFailureAgeSeconds: 0))
+            return
+        }
         let event: V2DiagnosticEvent
         let category: V2DiagnosticCategory
         switch legacy {
@@ -545,8 +571,8 @@ final class ProductDiagnostics: @unchecked Sendable {
             event = .counter
             category = .transport
         default:
-            event = .dropped
-            category = .format
+            event = .counter
+            category = .lifecycle
         }
         record(
             try! V2Diagnostic(
@@ -599,6 +625,21 @@ final class ProductDiagnostics: @unchecked Sendable {
         await flush()
         return try await storage.export()
     }
+    func recordedSince() async -> Date {
+        await waitForDrain()
+        return await storage.recordedSince()
+    }
+    func setAside() async -> Bool {
+        await waitForDrain()
+        guard await storage.setAside() else { return false }
+        lock.withLock { episodes = DiagnosticEpisodes() }
+        return true
+    }
+    func archive() async -> DiagnosticArchive? {
+        await waitForDrain()
+        return await storage.archive()
+    }
+    func clearArchive() async -> Bool { await storage.clearArchive() }
     func exportRequestFailureDiagnostics() async throws -> Data {
         await flush()
         return try await storage.exportRequestFailures()
@@ -681,7 +722,10 @@ private actor DiagnosticStorage {
             }
             let age = Self.age(meta.contentModificationDate)
             let started = meta.creationDate ?? meta.contentModificationDate ?? .distantPast
-            guard age < 604800, Self.age(started) < 604800 else { return }
+            guard age < 604800, Self.age(started) < 604800 else {
+                _ = keep(url, joining: false)
+                return
+            }
             retentionStarted = started
             try buffer.restore(Data(contentsOf: url), at: ProcessInfo.processInfo.systemUptime - age)
         } catch {
@@ -694,10 +738,7 @@ private actor DiagnosticStorage {
     }
     func consume(_ items: [ProductDiagnostics.Item], dropped: Int64) {
         load()
-        if Self.age(retentionStarted) >= 604800 {
-            buffer = TypedDiagnosticBuffer()
-            retentionStarted = Date()
-        }
+        if Self.age(retentionStarted) >= 604800 { _ = setAside(joining: false) }
         var events = 0
         var terminalScreenUpdate = false
         for item in items {
@@ -722,6 +763,7 @@ private actor DiagnosticStorage {
             case .bluetooth(let value):
                 buffer.record(value)
                 events += 1
+            case .adoptCounting: adoptCounting()
             case .requestFailure(let kind, let automatic, let reason):
                 loadRequestFailures()
                 if Self.age(requestFailuresStarted) >= 604800 {
@@ -823,6 +865,85 @@ private actor DiagnosticStorage {
     func export() throws -> Data {
         load()
         return try buffer.export()
+    }
+    nonisolated var awaitsFirstArchive: Bool {
+        archiveURL.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false
+    }
+    private nonisolated var archiveURL: URL? {
+        url?.deletingLastPathComponent().appending(path: "previous", directoryHint: .isDirectory)
+    }
+    func recordedSince() -> Date {
+        load()
+        return retentionStarted
+    }
+    private func adoptCounting() {
+        guard let archiveURL, !FileManager.default.fileExists(atPath: archiveURL.path) else { return }
+        _ = setAside()
+    }
+    private func keep(_ file: URL, joining: Bool) -> Bool {
+        guard let archiveURL else { return false }
+        let files = FileManager.default
+        let target = archiveURL.appending(path: file.lastPathComponent)
+        do {
+            try files.createDirectory(
+                at: archiveURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            if joining, files.fileExists(atPath: target.path), files.fileExists(atPath: file.path) {
+                var joined = TypedDiagnosticBuffer()
+                try joined.restore(Data(contentsOf: target))
+                try joined.restore(Data(contentsOf: file))
+                let since = try target.resourceValues(forKeys: [.creationDateKey]).creationDate
+                try joined.export().write(to: target, options: .atomic)
+                try files.setAttributes(
+                    [.posixPermissions: 0o600, .creationDate: since ?? Date()], ofItemAtPath: target.path)
+                try files.removeItem(at: file)
+                return true
+            }
+            guard files.fileExists(atPath: file.path) else { return true }
+            if files.fileExists(atPath: target.path) { try files.removeItem(at: target) }
+            try files.moveItem(at: file, to: target)
+            return true
+        } catch { return false }
+    }
+    func setAside(joining: Bool = true) -> Bool {
+        load()
+        loadRequestFailures()
+        loadRing()
+        guard let url, let requestFailuresURL, let ringURL else { return false }
+        dirty = max(1, dirty)
+        guard flushEvents() else { return false }
+        let kept = [(url, joining), (requestFailuresURL, joining), (ringURL, false)].map { keep($0.0, joining: $0.1) }
+            .allSatisfy { $0 }
+        guard kept else { return false }
+        buffer = TypedDiagnosticBuffer()
+        requestFailures = TypedDiagnosticBuffer()
+        ring = DiagnosticRing()
+        retentionStarted = Date()
+        requestFailuresStarted = Date()
+        requestFailuresDirty = false
+        ringDirty = false
+        dirty = 0
+        return true
+    }
+    func archive() -> DiagnosticArchive? {
+        guard let archiveURL else { return nil }
+        let events = archiveURL.appending(path: "events-v2.json")
+        guard let data = try? Data(contentsOf: events),
+            (try? V2JSON.decode(V2DiagnosticExport.self, from: data).events.isEmpty) == false,
+            let meta = try? events.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+        else { return nil }
+        let to = meta.contentModificationDate ?? .distantPast
+        return DiagnosticArchive(
+            events: data, requests: try? Data(contentsOf: archiveURL.appending(path: "requests-v1.json")),
+            from: meta.creationDate ?? to, to: to)
+    }
+    func clearArchive() -> Bool {
+        guard let archiveURL else { return false }
+        do {
+            for file in try FileManager.default.contentsOfDirectory(at: archiveURL, includingPropertiesForKeys: nil) {
+                try FileManager.default.removeItem(at: file)
+            }
+            return true
+        } catch { return false }
     }
     func ringSnapshot() -> DiagnosticRing {
         loadRing()

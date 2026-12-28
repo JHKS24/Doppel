@@ -2,6 +2,18 @@ import AndroidRelayCore
 import AppKit
 import SwiftUI
 
+struct MenuBarDeviceRows<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let column = GridItem(.flexible(), spacing: RelayMetrics.Spacing.m)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: RelayMetrics.Spacing.m) { content }
+            LazyVGrid(columns: [column, column], spacing: RelayMetrics.Spacing.m) { content }
+        }
+    }
+}
+
 struct V4MenuPopover: View {
     let root: ProductRoot
     let showMainWindow: () -> Void
@@ -81,6 +93,10 @@ struct V4MenuContent: View {
         .v4Tint(prefs)
         .onAppear { recentNotifications.start(collection.$notifications.eraseToAnyPublisher()) }
         .onDisappear { recentNotifications.stop() }
+        .onChange(of: service.identityEpoch) {
+            feedback = nil
+            clipboardBusy = false
+        }
         .onChange(of: playerNotice?.id, initial: true) {
             feedback = MenuBarFeedback.updating(feedback, for: playerNotice)
         }
@@ -194,7 +210,7 @@ struct V4MenuContent: View {
     }
 
     private var deviceSelector: some View {
-        HStack(spacing: RelayMetrics.Spacing.m) {
+        MenuBarDeviceRows {
             ForEach(pairings.value.devices.filter { $0.cleanupPending != true }) { device in
                 let selected = device.id == pairings.main?.id
                 Button {
@@ -213,6 +229,7 @@ struct V4MenuContent: View {
                     .background(selected ? Color.accentColor.opacity(0.13) : Color.clear, in: MenuBarSurface.shape)
                 }
                 .buttonStyle(MenuBarButtonStyle(filled: true))
+                .help(device.name)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .disabled(!pairings.isLoaded || pairings.isLoading)
             }
@@ -254,8 +271,11 @@ struct V4MenuContent: View {
             }
             GridRow {
                 Button {
+                    let epoch = service.identityEpoch
                     Task {
-                        guard let outcome = await root.wakePhoneScreen() else { return }
+                        guard epoch == service.identityEpoch, let outcome = await root.wakePhoneScreen(),
+                            epoch == service.identityEpoch
+                        else { return }
                         feedback = .init(PhoneWakePresentation.line(outcome, releasedCover: root.lastWakeReleasedCover))
                     }
                 } label: {
@@ -273,9 +293,13 @@ struct V4MenuContent: View {
         let find = findPresentation
         return Button {
             let stop = findPresentation.stoppable
+            let identity = service.identityEpoch
             Task {
-                if stop { await utilities.stopFinding() } else { await utilities.find(.both) }
-                if utilities.findFailed { feedback = .init(L10n.render("폰 찾기 요청을 처리하지 못했어요. 다시 시도해 주세요.")) }
+                let failed = await PhoneUtilities.perform(for: identity, current: { service.identityEpoch }) {
+                    if stop { await utilities.stopFinding() } else { await utilities.find(.both) }
+                    return utilities.findFailed
+                }
+                if failed == true { feedback = .init(L10n.render("폰 찾기 요청을 처리하지 못했어요. 다시 시도해 주세요.")) }
             }
         } label: {
             V4MenuTile(
@@ -291,14 +315,18 @@ struct V4MenuContent: View {
         let dnd = DndPresentation(state: utilities.dnd, legacy: service.status?.dnd)
         return Button {
             if dnd.canChange {
+                let identity = service.identityEpoch
                 ChoicePopUpMenu.popUp(
                     PhoneUtilities.DndMode.allCases.map { value in
                         ChoicePopUpMenu.Choice(title: DndPresentation.title(value), checked: dnd.isChecked(value)) {
                             Task {
-                                await utilities.setDnd(value)
-                                if utilities.dndFailed {
-                                    feedback = .init(L10n.render("방해 금지 요청을 처리하지 못했어요. 다시 시도해 주세요."))
+                                let failed = await PhoneUtilities.perform(
+                                    for: identity, current: { service.identityEpoch }
+                                ) {
+                                    await utilities.setDnd(value)
+                                    return utilities.dndFailed
                                 }
+                                if failed == true { feedback = .init(L10n.render("방해 금지 요청을 처리하지 못했어요. 다시 시도해 주세요.")) }
                             }
                         }
                     })
@@ -393,9 +421,12 @@ struct V4MenuContent: View {
         clipboardBusy = true
         let identity = service.identityEpoch
         Task {
-            defer { clipboardBusy = false }
-            let outcome = await root.sendCurrentClipboard()
-            guard service.identityEpoch == identity else { return }
+            guard
+                let outcome = await PhoneUtilities.perform(
+                    for: identity,
+                    current: { service.identityEpoch }, root.sendCurrentClipboard)
+            else { return }
+            clipboardBusy = false
             feedback = .init(outcome.message)
         }
     }

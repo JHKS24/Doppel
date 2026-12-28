@@ -18,13 +18,13 @@ struct MacFindCard: View {
             }
             VStack(spacing: RelayMetrics.Spacing.m) {
                 Button(action: stop) {
-                    Text(L10n.render("소리 끄기"))
+                    Text(L10n.render("찾기 끝내기"))
                         .padding(.bottom, L10n.language == .english ? RelayMetrics.Spacing.xxs : 0)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(RelayActionButtonStyle(prominent: true))
                 .keyboardShortcut(.cancelAction)
-                Text(L10n.render("Esc나 음소거 키로도 꺼져요")).font(.caption).foregroundStyle(.secondary)
+                Text(L10n.render("음소거 키로도 찾기를 끝낼 수 있어요")).font(.caption).foregroundStyle(.secondary)
             }
         }
         .multilineTextAlignment(.center)

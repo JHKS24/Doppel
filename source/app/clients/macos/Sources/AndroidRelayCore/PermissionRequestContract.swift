@@ -11,7 +11,7 @@ public enum PermissionRequestContract {
 
 public enum PermissionRequestCategory: String, Codable, CaseIterable, Sendable {
     case phoneCalls, phoneContacts, phoneMessages, phoneNotifications, phonePhotos
-    case phoneBluetooth, phoneDoNotDisturb
+    case phoneBluetooth, phoneDoNotDisturb, phoneFiles, phoneAccessibility
     case macAccessibility, macScreenRecording
     public var isPhone: Bool {
         switch self {

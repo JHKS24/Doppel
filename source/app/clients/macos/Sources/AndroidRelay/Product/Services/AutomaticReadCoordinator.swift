@@ -22,6 +22,7 @@ enum AutomaticReadExecution {
     enum Priority: Int { case screen = 0, prefetch = 1 }
     private struct Key: Hashable {
         let demand: String, scope: String, purposeScope: String
+        let transport: ProductConnectionMode
     }
     private final class Job {
         let id = UUID(), key: Key, lane: Lane, started: TimeInterval
@@ -83,11 +84,12 @@ enum AutomaticReadExecution {
         try await (confirmation ?? recover)()
     }
     func read<T: Sendable>(
-        key: String, lane: Lane, priority: Priority = .screen, changed: Bool = false, scope: String = "",
+        key: String, lane: Lane, priority: Priority = .screen, changed: Bool = false,
+        transport: ProductConnectionMode = .local, scope: String = "",
         operation: @escaping @MainActor () async throws -> T
     ) async throws -> T {
         guard isReady() else { throw ProductError.notConnected }
-        let key = Key(demand: key, scope: scope, purposeScope: AutomaticReadExecution.scope)
+        let key = Key(demand: key, scope: scope, purposeScope: AutomaticReadExecution.scope, transport: transport)
         let waiter = UUID()
         let purpose = AutomaticReadExecution.purpose
         let result = try await withTaskCancellationHandler {
@@ -127,6 +129,15 @@ enum AutomaticReadExecution {
         return value
     }
     func readinessChanged() { pump() }
+    func cancelReads(on transport: ProductConnectionMode) {
+        for job in jobs.values where job.key.transport == transport {
+            job.task?.cancel()
+            if active[job.lane] == job.id { active[job.lane] = nil }
+            remove(job)
+            job.waiters.values.forEach { $0.continuation.resume(throwing: CancellationError()) }
+        }
+        pump()
+    }
     func reset() {
         let old = jobs.values
         jobs = [:]

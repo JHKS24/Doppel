@@ -4,7 +4,6 @@ import Foundation
 public enum PhoneMediaContract {
     public static let capability = "phoneMediaRangesV1"
     public static let maximumRead = 32_768
-    public static let maximumSize: Int64 = 8_589_934_592
 }
 public struct PhoneMediaLease: Codable, Equatable, Sendable {
     public let leaseID: String, mime: String, revision: String
@@ -16,7 +15,7 @@ public struct PhoneMediaLease: Codable, Equatable, Sendable {
         self.size = size
     }
     public func validate() throws {
-        guard UUID(uuidString: leaseID) != nil, (1...PhoneMediaContract.maximumSize).contains(size),
+        guard UUID(uuidString: leaseID) != nil, size > 0,
             mime.range(of: "^(audio|video)/[a-zA-Z0-9.+-]{1,64}$", options: .regularExpression) != nil,
             revision.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
         else { throw PhoneMediaError.invalid }

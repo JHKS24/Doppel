@@ -1,6 +1,7 @@
 package local.androidrelay.companion.sharing
 
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.File
@@ -9,12 +10,27 @@ import java.nio.file.LinkOption
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import local.androidrelay.companion.product.FileManifest
+import local.androidrelay.companion.product.ProductSignals
 import local.androidrelay.companion.product.PublicationCoordinator
 import local.androidrelay.companion.product.PublicationTarget
 import local.androidrelay.companion.product.SafeTransferStore
 import local.androidrelay.companion.product.TransferFailure
 import local.androidrelay.companion.product.UnpublishedFile
 import local.androidrelay.companion.relay.RelayPagedSources
+
+internal fun discardPendingFile(parent: File, file: File) {
+    if (file.parentFile == parent && file.name.startsWith(".doppel-") && file.name.endsWith(".part"))
+        Files.delete(file.toPath())
+}
+
+internal fun scanPublishedMedia(mime: String, scan: ((Boolean) -> Unit) -> Unit) {
+    val visual = mime.startsWith("image/") || mime.startsWith("video/")
+    runCatching {
+        scan { indexed ->
+            if (indexed && visual) ProductSignals.photoLibraryChanged()
+        }
+    }
+}
 
 internal class PhoneFolder(private val context: Context, private val token: String) {
     private val parent = resolveDirectory { RecentShareCatalog.writeTarget(context, token) }
@@ -26,6 +42,8 @@ internal class PhoneFolder(private val context: Context, private val token: Stri
     }
     private val resolver get() = context.contentResolver
     private val local = if (parent.scheme == "file") File(requireNotNull(parent.path)) else null
+    val onPrimaryStorage: Boolean get() = if (local != null) local.startsWith(PhoneVolumes.primary)
+    else parent.authority == "com.android.externalstorage.documents" && DocumentsContract.getDocumentId(parent).startsWith("primary:")
 
     private fun child(name: String): Uri? {
         if (local != null) {
@@ -57,35 +75,40 @@ internal class PhoneFolder(private val context: Context, private val token: Stri
         return created
     }
 
-    fun requireAvailableName(name: String) {
-        SafeTransferStore.validName(name)
-        if (child(name) != null) throw UnpublishedFile("name_taken")
+    private fun availableName(name: String): String {
+        if (local != null) return PhoneFolderNames.available(name) {
+            Files.exists(File(local, it).toPath(), LinkOption.NOFOLLOW_LINKS)
+        }
+        val requested = if (parent.authority == "com.android.externalstorage.documents")
+            PhoneFolderNames.externalName(name) else name
+        return PhoneFolderNames.availableInTree(requested) { add ->
+            RecentDocumentChildren.forEach(context, parent, DocumentsContract.getDocumentId(parent), null) { add(it.name) }
+        }
     }
 
     fun receive(manifest: FileManifest, source: File): String {
         val destination = object : PublicationTarget {
             override fun findPending(token: String): String? = null
             override fun createPending(token: String, manifest: FileManifest): String {
-                requireAvailableName(manifest.name)
                 return if (local != null) Uri.fromFile(File.createTempFile(".doppel-", ".part", local)).toString()
                     else createDocument(token, manifest.mime).toString()
             }
 
-            override fun isPublished(uri: String): Boolean {
-                if (child(manifest.name) != null) return true
+            override fun publishedUri(uri: String, name: String): String? {
                 val pending = Uri.parse(uri)
                 if (local != null) {
-                    if (Files.notExists(File(requireNotNull(pending.path)).toPath())) throw TransferFailure("not_found")
+                    if (!Files.notExists(File(requireNotNull(pending.path)).toPath())) return null
                 } else {
-                    val cursor = resolver.query(pending, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)
-                        ?: throw TransferFailure("unavailable")
+                    val cursor = runCatching {
+                        resolver.query(pending, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+                    }.getOrNull() ?: return child(name)?.toString() ?: throw TransferFailure("unavailable")
                     cursor.use {
                         if (it.extras.getString(DocumentsContract.EXTRA_ERROR) != null) throw TransferFailure("unavailable")
                         if (it.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) throw TransferFailure("busy")
-                        if (!it.moveToFirst()) throw TransferFailure("not_found")
+                        if (it.moveToFirst()) return if (it.getString(0) == name) uri else null
                     }
                 }
-                return false
+                return child(name)?.toString() ?: throw TransferFailure("not_found")
             }
 
             override fun writeAndVerify(uri: String, manifest: FileManifest, source: File) {
@@ -103,34 +126,35 @@ internal class PhoneFolder(private val context: Context, private val token: Stri
             override fun discardPending(uri: String) {
                 val target = Uri.parse(uri)
                 if (local == null) DocumentsContract.deleteDocument(resolver, target)
-                else File(requireNotNull(target.path)).takeIf {
-                    it.parentFile == local && it.name.startsWith(".doppel-") && it.name.endsWith(".part")
-                }?.delete()
+                else discardPendingFile(local, File(requireNotNull(target.path)))
             }
 
-            override fun publish(uri: String, manifest: FileManifest) {
+            override fun publish(uri: String, manifest: FileManifest, rememberName: (String) -> Unit): String {
                 resolveDirectory { RecentShareCatalog.writeTarget(context, token) }
                 val pending = Uri.parse(uri)
-                requireAvailableName(manifest.name)
-                if (local != null) {
-                    Files.move(File(requireNotNull(pending.path)).toPath(), File(local, manifest.name).toPath())
-                } else {
-                    val final = DocumentsContract.renameDocument(resolver, pending, manifest.name)
-                        ?: throw TransferFailure("unavailable")
-                    if (displayName(final) != manifest.name) throw TransferFailure("name_taken")
+                val saved = synchronized(parent.toString().intern()) {
+                    val name = availableName(manifest.name)
+                    rememberName(name)
+                    if (local != null) {
+                        val path = Files.move(File(requireNotNull(pending.path)).toPath(), File(local, name).toPath())
+                        Uri.fromFile(path.toFile())
+                    } else DocumentsContract.renameDocument(resolver, pending, name) ?: throw TransferFailure("unavailable")
                 }
+                if (local != null) scanPublishedMedia(manifest.mime) { complete ->
+                    MediaScannerConnection.scanFile(context, arrayOf(requireNotNull(saved.path)), arrayOf(manifest.mime)) { _, indexed ->
+                        complete(indexed != null)
+                    }
+                }
+                return saved.toString()
             }
 
             override fun verify(uri: String, manifest: FileManifest) {
-                verifyBytes(child(manifest.name) ?: throw TransferFailure("not_found"), manifest)
+                verifyBytes(Uri.parse(uri), manifest)
             }
         }
-        PublicationCoordinator(File(context.filesDir, "file-publications.v2"), destination).publish(manifest, source)
-        if (local != null && (manifest.mime.startsWith("image/") || manifest.mime.startsWith("video/"))) {
-            android.media.MediaScannerConnection.scanFile(context, arrayOf(File(local, manifest.name).path), arrayOf(manifest.mime), null)
-        }
+        val saved = PublicationCoordinator(File(context.filesDir, "file-publications.v2"), destination).publish(manifest, source)
         RelayPagedSources.invalidate("recent")
-        return (child(manifest.name) ?: throw TransferFailure("not_found")).toString()
+        return saved
     }
 
     private fun verifyBytes(uri: Uri, manifest: FileManifest) {

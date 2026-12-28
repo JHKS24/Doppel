@@ -1,5 +1,8 @@
 package local.androidrelay.companion.permissions
 
+internal fun permissionRefreshDelayMillis(elapsedSinceDeadline: Long, minimum: Long): Long =
+    (5_000L * (elapsedSinceDeadline / PermissionRequestContract.MAX_LIFETIME_MS)).coerceIn(minimum, 300_000L)
+
 class PermissionRequestInbox(
     private val supported: (PermissionCategory) -> Boolean,
     private val granted: (PermissionCategory) -> Boolean,
@@ -47,14 +50,11 @@ class PermissionRequestInbox(
         if (input.operation != PermissionOperation.CANCEL && !supported(input.category)) return PermissionRequestSnapshot(input, PermissionRequestStatus.UNSUPPORTED)
         entries.removeAll {
             val status = it.record.snapshot.status
-            (input.operation == PermissionOperation.REQUEST && it.record.owner == owner && it.record.request.category == input.category &&
-                (status == PermissionRequestStatus.GRANTED || (status == PermissionRequestStatus.AWAITING_OS &&
-                    (it.deadline <= monotonicNow() || it.record.request.expiresAtEpochMilliseconds <= wallNow())))) ||
-                (!status.pending && status != PermissionRequestStatus.GRANTED &&
-                    (it.deadline <= monotonicNow() || it.record.request.expiresAtEpochMilliseconds <= wallNow()))
+            if (status.pending || status == PermissionRequestStatus.GRANTED)
+                input.operation == PermissionOperation.REQUEST && it.record.owner == owner && it.record.request.category == input.category
+            else it.deadline <= monotonicNow() || it.record.request.expiresAtEpochMilliseconds <= wallNow()
         }
-        check(entries.size < PermissionRequestContract.MAX_RECORDS &&
-            (input.operation == PermissionOperation.CANCEL || entries.none { it.record.owner == owner && it.record.request.category == input.category && it.record.snapshot.status.pending })) { "busy" }
+        check(entries.size < PermissionRequestContract.MAX_RECORDS) { "busy" }
         val record = PermissionRequestRecord(owner = owner, request = input, snapshot = PermissionRequestSnapshot(input,
             if (input.operation == PermissionOperation.CANCEL) PermissionRequestStatus.CANCELLED else PermissionRequestStatus.PENDING))
         entries += Entry(record, monotonicNow() + remaining) { sessionActive() && live() }
@@ -95,7 +95,7 @@ class PermissionRequestInbox(
             status == PermissionRequestStatus.GRANTED -> minOf(5_000L,
                 entry.deadline - monotonicNow(), entry.record.request.expiresAtEpochMilliseconds - wallNow()).takeIf { it > 0 }
             status == PermissionRequestStatus.AWAITING_OS ->
-                if (monotonicNow() - entry.deadline >= PermissionRequestContract.MAX_LIFETIME_MS) 5_000L else 1_000L
+                permissionRefreshDelayMillis(monotonicNow() - entry.deadline, 1_000L)
             status == PermissionRequestStatus.PENDING -> minOf(5_000L,
                 entry.deadline - monotonicNow(), entry.record.request.expiresAtEpochMilliseconds - wallNow()).coerceAtLeast(0)
             else -> null

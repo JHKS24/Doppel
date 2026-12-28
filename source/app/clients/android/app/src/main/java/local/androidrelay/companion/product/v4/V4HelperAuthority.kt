@@ -183,6 +183,7 @@ internal object HelperAuthorityWords {
         "monthlyLimit" -> UiText.text("이번 달 한도에 도달해 멈췄어요")
         "inputLimit" -> UiText.text("보낼 내용이 너무 많아 보내지 않았어요")
         "responseTooLarge" -> UiText.text("받은 답이 너무 커서 보여 주지 않았어요")
+        "peerOffline" -> UiText.text("Mac이 인터넷에 연결되지 않아 마치지 못했어요")
         "peerRouteLost" -> UiText.text("Mac과 끊겨서 마치지 못했어요")
         "versionMismatch" -> UiText.text("Mac과 폰의 앱 버전이 달라 답하지 못했어요. 두 앱을 업데이트해 주세요.")
         else -> null
@@ -224,9 +225,9 @@ internal object HelperAuthorityWords {
 
     fun grantsCount(count: Int): String = if (count == 0) UiText.text("없음") else UiText.format("{0}개", count)
 
-    fun grantLine(row: HelperGrantRow, now: Long = System.currentTimeMillis()): String = listOfNotNull(
+    fun grantLine(row: HelperGrantRow, now: Long = System.currentTimeMillis(), twentyFour: Boolean = false): String = listOfNotNull(
         row.device,
         row.target?.takeIf { it.isNotBlank() },
-        row.createdAtMillis?.let { HelperWords.inSentence(UiText.format("{0}에 만듦", HelperWords.relativeWhen(it, now, midSentence = true))) },
+        row.createdAtMillis?.let { HelperWords.inSentence(UiText.format("{0}에 만듦", HelperWords.relativeWhen(it, now, midSentence = true, twentyFour = twentyFour))) },
     ).joinToString(", ")
 }

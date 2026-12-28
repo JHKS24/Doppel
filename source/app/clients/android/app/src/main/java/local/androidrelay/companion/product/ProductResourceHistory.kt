@@ -51,8 +51,13 @@ data class ProductResourceHistoryPoint(val startMillis:Long,val endMillis:Long,v
         ProductResourceMetric.entries.mapNotNull { k->m.optJSONObject(k.wire)?.let { k to ProductResourceMetricSummary.parse(it) } }.toMap(),j.optString("measurementIdentity").takeIf { !j.isNull("measurementIdentity") && it.isNotEmpty() },
         ProductResourceMetric.entries.mapNotNull { k->reasons?.optString(k.wire)?.takeIf { it.isNotEmpty() }?.let { k.wire to it } }.toMap()) } }
 }
-data class ProductResourceHistoryWindow(val startMillis:Long,val endMillis:Long,val points:List<ProductResourceHistoryPoint>,val metrics:Map<ProductResourceMetric,ProductResourceMetricSummary>,val summaryUnavailableReason:String?=null,
-    val unsupportedReasons:Map<String,String> = emptyMap())
+data class ProductResourceHistoryWindow(val startMillis:Long,val endMillis:Long,val points:List<ProductResourceHistoryPoint>,val metrics:Map<ProductResourceMetric,ProductResourceMetricSummary>,val sources:Map<ProductResourceMetric, Set<String>> = emptyMap(),
+    val unsupportedReasons:Map<String,String> = emptyMap(),
+    internal val barSummaries: Map<ProductResourceMetric, List<ProductResourceMetricSummary?>> = emptyMap()) {
+    val summaryUnavailableReason get() = if (sources.values.any { it.size > 1 }) "mixed_measurement_segments" else null
+    fun canCompare(metric: ProductResourceMetric, other: ProductResourceHistoryWindow) =
+        (sources[metric].orEmpty() + other.sources[metric].orEmpty()).size <= 1
+}
 data class ProductResourceHistoryComparison(val current:ProductResourceHistoryWindow,val previous:ProductResourceHistoryWindow,val unavailableReason:String?=null)
 internal object ProductResourceRunPolicy {
     fun runs(o:ProductResourceOptions,visible:Boolean,appVisible:Boolean,off:Boolean=false)=!off&&((o.enabled&&visible)||(o.recordEnabled&&(appVisible||o.backgroundRecordEnabled)))
@@ -63,10 +68,6 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
     private var segment=UUID.randomUUID().toString()
     private var measurementIdentity=UUID.randomUUID().toString()
     private var measurementBasis:String?=null
-    private var clockEpoch="initial"
-    private var clockReference:Pair<Long,Long>?=null
-    private var clockAnchorHour:Long?=null
-    private var persistedClockEpoch="initial"
     private var runGeneration=0L
     private var finishedGeneration:Long?=null
     private var lastFlush:Long?=null
@@ -85,17 +86,7 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
         }
     }
     private fun prepare(){verifyAncestors();check(root.mkdirs()||root.isDirectory);verifyAncestors()
-        if(!initialized){
-            for(h in checkNotNull(root.listFiles()).mapNotNull(::hour).sortedDescending()){
-                val clock=try{check(regularSize(file(h))<=1024*1024);decodeShard(file(h)).optJSONObject("clockState")?.let {
-                    val epoch=it.getString("epoch");val wall=it.getLong("wall");val mono=it.getLong("monotonic")
-                    check(epoch.length in 1..64&&wall in 0..32503680000000L&&mono>=0);epoch to (wall to mono)}}catch(_:Exception){continue}
-                clockAnchorHour=h
-                if(clock!=null){clockEpoch=clock.first;persistedClockEpoch=clock.first;clockReference=clock.second}
-                break
-            }
-            initialized=true
-        }
+        initialized=true
     }
     private fun file(hour:Long)=File(root,"$hour.relaymetric")
     private fun hour(f:File):Long?=f.nameWithoutExtension.toLongOrNull()?.takeIf {
@@ -155,13 +146,9 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
             val wall=s.sampledAtMillis
             val basis="android-app-metrics-v1:cpu-core100:memory-pss-bytes:gpu-percent:cpu-power-watts:process-probe-v1:"+s.scope
             val old=last
-            val sameProcess=old?.third==s.scope+":"+s.seriesIdentity
-            val clockChanged=old?.let {sameProcess&&monotonic>it.second&&(wall<it.first||(monotonic-it.second<=o.intervalSeconds*3000L&&abs((wall-it.first)-(monotonic-it.second))>5000))}?:false
-            if(clockChanged)clockEpoch=UUID.randomUUID().toString()
-            if(measurementBasis!=basis||clockChanged){measurementIdentity=java.security.MessageDigest.getInstance("SHA-256")
-                .digest((basis+":"+clockEpoch).toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)};measurementBasis=basis}
-            clockReference=wall to monotonic
-            val continuous=old!=null&&monotonic>old.second&&monotonic-old.second<=o.intervalSeconds*3000L&&abs((wall-old.first)-(monotonic-old.second))<=5000&&old.third==s.scope+":"+s.seriesIdentity
+            if(measurementBasis!=basis){measurementIdentity=java.security.MessageDigest.getInstance("SHA-256")
+                .digest((basis+":initial").toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it)};measurementBasis=basis}
+            val continuous=old!=null&&wall>=old.first&&monotonic>old.second&&monotonic-old.second<=o.intervalSeconds*3000L&&abs((wall-old.first)-(monotonic-old.second))<=5000&&old.third==s.scope+":"+s.seriesIdentity
             if(!continuous)segment=s.scope+":"+build+":"+UUID.randomUUID()
             val seconds=if(continuous)(monotonic-old!!.second)/1000.0 else 0.0;last=Triple(wall,monotonic,s.scope+":"+s.seriesIdentity)
             val hour=wall/3600000;val minute=wall/60000*60000;val rows=dirty.getOrPut(hour){verifyAncestors();readable(hour)?:mutableListOf()}
@@ -181,11 +168,8 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
         last=null
     }
     private fun encode(rows: List<ProductResourceHistoryPoint>): ByteArray {
-        val clock = clockReference?.let {
-            JSONObject().put("epoch", clockEpoch).put("wall", it.first).put("monotonic", it.second)
-        }
         val raw = JSONObject().put("version", 1).put("points", JSONArray(rows.map { it.json() }))
-            .put("clockState", clock ?: JSONObject.NULL).toString().toByteArray(Charsets.UTF_8)
+            .toString().toByteArray(Charsets.UTF_8)
         check(raw.size <= 1024 * 1024)
         if (raw.size < 2048) return raw
         val packed = ByteArrayOutputStream()
@@ -203,9 +187,6 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
     }
     fun flush(now:Long,o:ProductResourceOptions){if(dirty.isEmpty()&&!initialized&&!root.exists())return
         try {prepare();val index = inventory()
-            val anchor=clockAnchorHour;val newestDirty=dirty.keys.maxOrNull()
-            if(clockEpoch!=persistedClockEpoch&&anchor!=null&&newestDirty!=null&&anchor>newestDirty&&file(anchor).exists())dirty[anchor]=read(anchor)
-            val highestWritten=dirty.keys.maxOrNull()
             for (hour in dirty.keys.sortedDescending()) {
                 val bytes = encode(dirty.getValue(hour))
                 check(bytes.size.toLong() <= o.maximumBytes)
@@ -213,7 +194,6 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
                 write(file(hour), bytes)
                 index.record(hour, bytes.size.toLong())
             }
-            if(highestWritten!=null){clockAnchorHour=maxOf(clockAnchorHour?.takeIf {file(it).exists()}?:highestWritten,highestWritten);persistedClockEpoch=clockEpoch}
             dirty.clear();prune(index,now,o);unavailableReason=null}
         catch(_:Exception){unavailableReason="history_unavailable";dirty.clear()} }
     private fun prune(index: Inventory, now: Long, o: ProductResourceOptions, reserve: Long = 0, excluding: Long? = null) {
@@ -264,15 +244,37 @@ internal class ProductResourceHistoryStore(private val root:File,private val bui
             }
             for ((hour, rows) in dirty) if (hour !in index.hours) all.addAll(rows)
         }catch(_:Exception){unavailableReason="history_unavailable"}
-        val metricSegments=mutableMapOf<ProductResourceMetric,MutableSet<String>>()
-        all.filter { it.startMillis>=now-duration*2&&it.startMillis>=now-o.retentionDays*86400000L&&it.startMillis<now }.forEach { row ->
-            row.metrics.keys.forEach { metric -> metricSegments.getOrPut(metric){mutableSetOf()}.add(row.measurementIdentity?:"legacy:"+row.segment) } }
-        val mixedMetrics=metricSegments.filterValues { it.size>1 }.keys
-        fun window(start:Long,end:Long):ProductResourceHistoryWindow { val summaries=mutableMapOf<ProductResourceMetric,ProductResourceMetricSummary>();val reasons=linkedMapOf<String,String>();val bins=linkedMapOf<Pair<Long,String>,ProductResourceHistoryPoint>();val width=max(60000L,ceil((end-start)/720.0/60000).toLong()*60000)
-            all.filter { it.startMillis>=start&&it.startMillis>=now-o.retentionDays*86400000L&&it.startMillis<end }.sortedBy { it.startMillis }.forEach { row->row.metrics.filterKeys { it !in mixedMetrics }.forEach { (k,v)->summaries[k]=(summaries[k]?:ProductResourceMetricSummary()).merge(v) };reasons.putAll(row.unsupportedReasons)
-                val t=(row.startMillis-start)/width*width+start;val key=t to row.segment;val m=bins[key]?.metrics?.toMutableMap()?:mutableMapOf();row.metrics.forEach { (k,v)->m[k]=(m[k]?:ProductResourceMetricSummary()).merge(v) };bins[key]=ProductResourceHistoryPoint(t,min(t+width,end),row.segment,m.toMap(),row.measurementIdentity,row.unsupportedReasons) }
-            return ProductResourceHistoryWindow(start,end,bins.values.sortedBy { it.startMillis }.takeLast(720),summaries.toMap(),if(mixedMetrics.isEmpty())null else "mixed_measurement_segments",
-                reasons.filterKeys { key->summaries.keys.none { it.wire==key } }) }
+        fun window(start: Long, end: Long): ProductResourceHistoryWindow {
+            val cutoff = maxOf(start, now - o.retentionDays * 86_400_000L)
+            val rows = all.filter { it.startMillis in cutoff until end }.sortedBy { it.startMillis }
+            val sources = mutableMapOf<ProductResourceMetric, MutableSet<String>>()
+            for (row in rows) {
+                val source = row.measurementIdentity ?: "legacy:" + row.segment
+                for (metric in row.metrics.keys) sources.getOrPut(metric) { mutableSetOf() }.add(source)
+            }
+            val summaries = mutableMapOf<ProductResourceMetric, ProductResourceMetricSummary>()
+            val reasons = linkedMapOf<String, String>()
+            val bins = linkedMapOf<Pair<Long, String>, ProductResourceHistoryPoint>()
+            val width = max(60_000L, ceil((end - start) / 720.0 / 60_000).toLong() * 60_000)
+            for (row in rows) {
+                for ((k, v) in row.metrics) {
+                    if (sources[k]?.size == 1) summaries[k] = (summaries[k] ?: ProductResourceMetricSummary()).merge(v)
+                }
+                reasons.putAll(row.unsupportedReasons)
+                val key = (row.startMillis - start) / width to row.segment
+                val first = bins[key]
+                val metrics = first?.metrics?.toMutableMap() ?: mutableMapOf()
+                row.metrics.forEach { (k, v) -> metrics[k] = (metrics[k] ?: ProductResourceMetricSummary()).merge(v) }
+                bins[key] = row.copy(startMillis = first?.startMillis ?: row.startMillis, metrics = metrics)
+            }
+            val window = ProductResourceHistoryWindow(start, end, bins.values.toList(), summaries.toMap(),
+                sources,
+                reasons.filterKeys { key -> summaries.keys.none { it.wire == key } })
+            if (window.points.size <= 720) return window
+            val count = ProductLoadBin.count(period)
+            val bars = ProductResourceMetric.entries.associateWith { ProductLoadBin.summaries(window, it, count) }
+            return window.copy(points = window.points.takeLast(720), barSummaries = bars)
+        }
         return ProductResourceHistoryComparison(window(now-duration,now),window(now-duration*2,now-duration),unavailableReason) }
     fun clear():Boolean=try{verifyAncestors();if(root.exists())checkNotNull(root.listFiles()).filter { hour(it)!=null }.forEach { removeShard(it) };dirty.clear();last=null;unavailableReason=null;true}catch(_:Exception){unavailableReason="history_unavailable";false}
 }

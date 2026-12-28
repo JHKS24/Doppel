@@ -209,10 +209,14 @@ private struct QuickView: View {
             }.padding(.horizontal, RelayMetrics.Spacing.xl).padding(.vertical, RelayMetrics.Spacing.xl)
             Divider()
             ScrollViewReader { proxy in
+                let rows = candidates
+                let selectedID = selection.selected(in: rows)?.id
                 ScrollView {
-                    VStack(spacing: RelayMetrics.Spacing.xxs) {
-                        ForEach(candidates) { candidate in row(candidate).id(candidate.id) }
-                        if candidates.isEmpty {
+                    LazyVStack(spacing: RelayMetrics.Spacing.xxs) {
+                        ForEach(rows) { candidate in
+                            row(candidate, selected: candidate.id == selectedID).id(candidate.id)
+                        }
+                        if rows.isEmpty {
                             Text(
                                 input.query.isEmpty
                                     ? L10n.render("이름이나 번호를 입력해 전화를 걸거나 문자를 보낼 수 있어요.")
@@ -303,9 +307,8 @@ private struct QuickView: View {
         }
     }
 
-    private func row(_ candidate: QuickDialCandidate) -> some View {
-        let selected = selection.selected(in: candidates)?.id == candidate.id
-        return HStack(spacing: RelayMetrics.Spacing.l) {
+    private func row(_ candidate: QuickDialCandidate, selected: Bool) -> some View {
+        HStack(spacing: RelayMetrics.Spacing.l) {
             Button {
                 selection.select(candidate)
             } label: {
@@ -445,6 +448,7 @@ private struct QuickView: View {
         feedback.begin()
         selection.cancelConfirmation()
         Task { @MainActor in
+            guard service.identityEpoch == epoch else { return }
             await model.dial(number: number, name: candidate.name)
             let error = model.callCommandOutcome == .unknown ? nil : model.callActionError
             guard service.identityEpoch == epoch, input.presentationID == presentationID else { return }

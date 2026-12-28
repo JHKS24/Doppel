@@ -44,6 +44,7 @@ abstract class SendActivity : LocalizedActivity() {
     internal lateinit var flight: SendFlight
         private set
     private var submitted = LinkedHashSet<String>()
+    private val idle get() = submitted.isEmpty() && chosenCount == 0
     private var mac: String? = null
     private lateinit var foot: View
     private lateinit var choose: LinearLayout
@@ -61,7 +62,7 @@ abstract class SendActivity : LocalizedActivity() {
             sending.visibility = if (now != null) View.VISIBLE else View.GONE
             if (now == null) return
             val linked = ShareFilePreparation.connected(mac)
-            sending.show(SendWords.going(now.kinds, now.total - if (linked) 0 else now.failed, now.received, linked), now.share)
+            sending.show(now.message(linked), now.share)
             handler.postDelayed(this, if (now.preparing) TICK_MS else SLOW_TICK_MS)
         }
     }
@@ -97,8 +98,8 @@ abstract class SendActivity : LocalizedActivity() {
         }
         foot = page.foot(choose, sending)
         results = V4SendResults(this, ::say, submitted, leave = { done ->
-            val close = done.summary.failed.isEmpty() && submitted.remove(done.order) && submitted.isEmpty() && chosenCount == 0
-            if (close && !flight.whenOver(::finish)) finish()
+            val close = done.summary.failed.isEmpty() && submitted.remove(done.order) && idle
+            if (close && !flight.whenOver(::finishIfIdle)) finish()
             close
         }, keep = { done, summary ->
             if (done.photos == photos) restore(summary.failed)
@@ -142,6 +143,8 @@ abstract class SendActivity : LocalizedActivity() {
         permissions.onRequestPermissionsResult(code)
         load()
     }
+
+    internal fun finishIfIdle() { if (idle) finish() }
 
     internal open fun back() = finish()
 

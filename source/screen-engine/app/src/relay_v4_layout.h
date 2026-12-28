@@ -161,6 +161,7 @@ static inline float sc_relay_v4_button_width(float box, enum sc_relay_v4_mode mo
 static const int sc_relay_v4_collapse_order[3] = {SC_RELAY_V4_SHOT, SC_RELAY_V4_ROTATE, SC_RELAY_V4_DRAWER};
 
 struct sc_relay_v4_title_fit {
+    float tool_icon_width;
     float name;
     bool tool_in_bar[SC_RELAY_V4_MAX_ITEMS];
     bool fps;
@@ -175,7 +176,10 @@ static inline float sc_relay_v4_title_need(const struct sc_relay_v4_title_fit *f
     if (f->link) { total += link; ++n; }
     if (f->fps) { total += fps; ++n; }
     float tools = 0; int tn = 0;
-    for (int i = 0; i < SC_RELAY_V4_MAX_ITEMS; ++i) if (f->tool_in_bar[i]) { tools += tool[i]; ++tn; }
+    for (int i = 0; i < SC_RELAY_V4_MAX_ITEMS; ++i) if (f->tool_in_bar[i]) {
+        tools += f->tool_icon_width > 0 ? f->tool_icon_width : tool[i];
+        ++tn;
+    }
     total += tools;
     if (n > 1) total += (float)(n - 1) * SC_RELAY_V4_GAP;
     if (tn > 1) total += (float)(tn - 1) * 2;
@@ -208,12 +212,14 @@ static inline struct sc_relay_v4_title_fit sc_relay_v4_fit_title(const struct sc
     f.fps = false;
     if (sc_relay_v4_title_need(&f, -1, link_full, fps_text, tool) <= available) return f;
     if (f.link) f.link_mode = SC_RELAY_V4_ICON;
-    (void)link_icon;
+    if (sc_relay_v4_title_need(&f, -1, link_icon, 0, tool) > available)
+        f.tool_icon_width = sc_relay_v4_tool_box(look->top);
     return f;
 }
 
 static inline float sc_relay_v4_title_minimum(const struct sc_relay_v4_look *look, float link_icon, const float tool[SC_RELAY_V4_MAX_ITEMS]) {
     struct sc_relay_v4_title_fit f; memset(&f, 0, sizeof f);
+    f.tool_icon_width = sc_relay_v4_tool_box(look->top);
     f.link = sc_relay_v4_shown(look, SC_RELAY_V4_TITLE, SC_RELAY_V4_LINK);
     f.tool_in_bar[SC_RELAY_V4_COVER] = sc_relay_v4_shown(look, SC_RELAY_V4_TOOLS, SC_RELAY_V4_COVER);
     f.tool_in_bar[SC_RELAY_V4_MORE] = true;

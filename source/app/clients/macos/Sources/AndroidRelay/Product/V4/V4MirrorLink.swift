@@ -37,7 +37,7 @@ enum MirrorLinkPath: String, Codable, CaseIterable, Sendable {
 
     var connectedSentence: String {
         switch self {
-        case .hotspot: L10n.render("폰 핫스팟으로 연결됨")
+        case .hotspot: L10n.render("핫스팟으로 연결됨")
         case .internet: L10n.render("인터넷으로 연결됨")
         case .lan: L10n.render("\(label)으로 연결됨")
         default: L10n.render("\(label)로 연결됨")
@@ -56,7 +56,7 @@ enum MirrorLinkPath: String, Codable, CaseIterable, Sendable {
     var label: String {
         switch self {
         case .wifi: "Wi-Fi"
-        case .hotspot: L10n.render("폰 핫스팟")
+        case .hotspot: L10n.render("핫스팟")
         case .usb: "USB"
         case .lan: "LAN"
         case .internet: L10n.render("인터넷")

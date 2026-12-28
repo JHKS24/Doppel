@@ -36,8 +36,9 @@ object IncomingClipboardImage {
             val clip = runCatching { context.getSystemService(ClipboardManager::class.java).primaryClip }.getOrNull()
             val currentID = if (clip == null) ClipboardBridgeStore.lastReceivedImage(context)
                 else clip.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri?.takeIf { ReceivedClipboardProvider.isReceived(it) }?.lastPathSegment
-            reclaim(context, currentID, clip?.itemCount == 1)
-            ReceivedClipboardFiles.requireCapacity(File(context.filesDir, "clipboard-received"), size)
+            val received = File(context.filesDir, "clipboard-received")
+            if (!File(received, "$id.png").exists()) reclaim(context, currentID, clip?.itemCount == 1)
+            ReceivedClipboardFiles.requireCapacity(received, id, size)
             val observedAt = p.optString("observedAtMilliseconds").toLongOrNull()?.also {
                 require(it > 0 && it <= System.currentTimeMillis() + 5_000)
                 check(!ClipboardPendingLifetime.expired(it, System.currentTimeMillis())) { "expired" }
@@ -75,6 +76,7 @@ object IncomingClipboardImage {
             require(bounds.outMimeType == "image/png" && bounds.outWidth > 0 && bounds.outHeight > 0
                 && bounds.outWidth.toLong() * bounds.outHeight <= 40_000_000)
             val root = File(context.filesDir, "clipboard-received").apply { mkdirs() }
+            val reused = File(root, "$id.png").exists()
             val destination = ReceivedClipboardFiles.write(root, id, bytes)
             val uri = ReceivedClipboardProvider.uri(id)
             val publication = ClipboardPublicationState()
@@ -99,7 +101,7 @@ object IncomingClipboardImage {
                     }
                 }) { "stale_action" }
             } catch (error: Exception) {
-                if (publication.mayDelete) {
+                if (!reused && publication.mayDelete) {
                     context.revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     destination.delete()
                 }

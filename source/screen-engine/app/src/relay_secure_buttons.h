@@ -84,7 +84,8 @@ sc_relay_dark_step(struct sc_relay_dark *dark, int share, bool *again) {
     }
     if (!still) { *again = true; return SC_RELAY_DARK_SAME; }
     const enum sc_relay_dark_news now = share >= SC_RELAY_DARK_WHOLE_SHARE ? SC_RELAY_DARK_WHOLE : SC_RELAY_DARK_PART;
-    const bool rose = share >= dark->share + SC_RELAY_DARK_RISE;
+    const int gain = share - dark->share;
+    const bool rose = gain > SC_RELAY_DARK_STILL && gain * 100 >= (100 - dark->share) * SC_RELAY_DARK_RISE;
     if (share < dark->share) dark->share = share;
     if (dark->told == now && !rose) return SC_RELAY_DARK_SAME;
     dark->told = now; dark->share = share;

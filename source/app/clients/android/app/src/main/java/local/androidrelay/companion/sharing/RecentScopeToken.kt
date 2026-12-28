@@ -28,7 +28,7 @@ internal object RecentScopeToken {
     private fun encode(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 }
 
-internal class RecentCatalogBudget(private val limit: Long = 8L * 1024 * 1024) {
+internal class RecentCatalogBudget(private val limit: Long = 32L * 1024 * 1024) {
     var bytes = 0L; private set
     fun claim(cost: Long) { require(cost >= 0 && cost <= limit - bytes) { "size" }; bytes += cost }
 }

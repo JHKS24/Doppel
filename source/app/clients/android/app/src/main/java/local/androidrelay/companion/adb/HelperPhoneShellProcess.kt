@@ -3,6 +3,7 @@ package local.androidrelay.companion.adb
 import android.os.Process
 import android.system.Os
 import android.system.OsConstants
+import local.androidrelay.companion.helper.HelperPhoneShellOutputAccumulator
 import local.androidrelay.companion.helper.HelperPhoneShellProcessIdentity
 import local.androidrelay.companion.helper.HelperPhoneShellProtocol
 import local.androidrelay.companion.helper.HelperExecutionIdentity
@@ -82,7 +83,7 @@ internal object HelperPhoneShellProcess {
         val fields = text.substring(close + 1).trim().split(Regex("\\s+"))
         require(fields.size >= 20) { "proc_stat" }
         return HelperPhoneProcStat(pid, fields[1].toLong(), fields[2].toLong(), fields[3].toLong(), fields[19])
-            .also { require(listOf(it.pid, it.ppid, it.pgid, it.sid).all { value -> value > 0 } && it.startedAt.toLong() >= 0) }
+            .also { require(it.pid > 0 && it.ppid >= 0 && it.pgid >= 0 && it.sid >= 0 && it.startedAt.toLong() >= 0) }
     }
 
     fun bootID(): String = File("/proc/sys/kernel/random/boot_id").readText().trim()
@@ -110,7 +111,7 @@ internal object HelperPhoneShellProcess {
 
     fun matchesLeader(identity: HelperPhoneShellProcessIdentity, current: HelperPhoneProcStat, expectedParent: Long?): Boolean =
         current.pid == identity.pid && current.pgid == identity.pgid && current.sid == identity.sid &&
-            current.startedAt == identity.processStartedAt && (expectedParent == null || current.ppid == expectedParent)
+            current.startedAt == identity.processStartedAt && current.ppid > 0 && (expectedParent == null || current.ppid == expectedParent)
 
     fun exactLeader(identity: HelperPhoneShellProcessIdentity, expectedParent: Long?): Boolean {
         if (identity.bootID != runCatching(::bootID).getOrNull() || identity.pid != identity.pgid || identity.pid != identity.sid) return false
@@ -151,7 +152,17 @@ internal object HelperPhoneShellProcess {
         return runCatching { Os.kill(-identity.pgid.toInt(), signal); true }.getOrDefault(false)
     }
 
-    fun groupGone(identity: HelperPhoneShellProcessIdentity): Boolean = groupMembers(identity)?.isEmpty() == true
+    fun groupGone(identity: HelperPhoneShellProcessIdentity): Boolean =
+        when (sameBoot(identity.bootID, runCatching(::bootID).getOrNull())) {
+            null -> false
+            false -> true
+            true -> try {
+                Os.kill(-identity.pgid.toInt(), 0)
+                false
+            } catch (error: android.system.ErrnoException) {
+                error.errno == OsConstants.ESRCH
+            }
+        }
 
     internal fun descendants(root: HelperPhoneShellProcessIdentity,
                              processes: Collection<HelperPhoneProcStat>): List<HelperPhoneProcStat>? {
@@ -244,13 +255,49 @@ internal object HelperPhoneShellProcess {
         return canonical + "\nprintf '\\036DOPPEL_" + nonce + ":%s:%s\\037' \"\$?\" \"\${PIPESTATUS[*]}\""
     }
 
+    private fun markerPrefix(nonce: String) = ("\u001eDOPPEL_" + nonce + ":").toByteArray(Charsets.US_ASCII)
+
+    class CommandOutput(private val nonce: String) {
+        val content = HelperPhoneShellOutputAccumulator()
+        private val prefix = markerPrefix(nonce)
+        private var pending = byteArrayOf()
+
+        fun append(stdout: Boolean, bytes: ByteArray): Boolean {
+            if (!stdout) return content.append(false, bytes)
+            val start = bytes.lastIndexOf(prefix[0])
+            if (start < 0 && pending.isEmpty()) return content.append(true, bytes)
+            val overflow = start >= 0 && flushPending()
+            val candidate = if (start >= 0) bytes.copyOfRange(start, bytes.size) else pending + bytes
+            if (candidate.size > prefix.size + "255:255 255 255 255\u001f".length ||
+                (0 until minOf(candidate.size, prefix.size)).any { candidate[it] != prefix[it] }) {
+                val flushed = flushPending()
+                return content.append(true, bytes) || flushed || overflow
+            }
+            pending = candidate
+            return (start > 0 && content.append(true, bytes.copyOf(start))) || overflow
+        }
+
+        private fun flushPending(): Boolean {
+            if (pending.isEmpty()) return false
+            val overflow = content.append(true, pending)
+            pending = byteArrayOf()
+            return overflow
+        }
+
+        fun finish(stages: Int): Telemetry? {
+            val result = telemetry(pending, nonce, stages)
+            if (result == null) flushPending()
+            return result
+        }
+    }
+
     data class Telemetry(val stdout: ByteArray, val exitCode: Long, val stageExitCodes: List<Long?>)
     fun telemetry(stdout: ByteArray, nonce: String, stages: Int): Telemetry? {
         HelperPhoneShellProtocol.requireNonce(nonce); require(stages in 1..4)
-        val prefix = ("\u001eDOPPEL_" + nonce + ":").toByteArray(Charsets.US_ASCII)
-        var position = stdout.size - prefix.size
-        while (position >= 0 && !stdout.copyOfRange(position, position + prefix.size).contentEquals(prefix)) position--
-        if (position < 0 || stdout.lastOrNull() != 0x1f.toByte()) return null
+        val prefix = markerPrefix(nonce)
+        val position = stdout.lastIndexOf(prefix[0])
+        if (position < 0 || position + prefix.size >= stdout.size || stdout.lastOrNull() != 0x1f.toByte() ||
+            prefix.indices.any { stdout[position + it] != prefix[it] }) return null
         val body = runCatching { String(stdout, position + prefix.size, stdout.size - position - prefix.size - 1, Charsets.US_ASCII) }.getOrNull() ?: return null
         val split = body.split(':', limit = 2); if (split.size != 2) return null
         val exit = split[0].toLongOrNull()?.takeIf { it in 0..255 } ?: return null

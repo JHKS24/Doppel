@@ -14,6 +14,10 @@ struct SettingsOfflineContentSection: View {
         root_ = root
     }
 
+    private var automatic: Bool {
+        root.contentSyncSettings.displayedValue(.automaticContentSync, fallback: prefs.policy.automaticContentSync)
+    }
+
     private var canUpdateNow: Bool { service.isConnected && !root_.isUpdatingOfflineContent }
 
     var body: some View {
@@ -21,23 +25,29 @@ struct SettingsOfflineContentSection: View {
             Toggle(
                 L10n.render("자동으로 내려받기"),
                 isOn: Binding(
-                    get: { root.preferences.policy.automaticContentSync }, set: { root.setAutomaticContentSync($0) })
+                    get: { automatic }, set: { root.setAutomaticContentSync($0) })
             )
             .disabled(!prefs.canEdit)
             Toggle(
                 L10n.render("모바일 데이터에서도 받기"),
                 isOn: Binding(
-                    get: { root.preferences.policy.allowCellularContentSync },
+                    get: {
+                        root.contentSyncSettings.displayedValue(
+                            .allowCellularContentSync, fallback: prefs.policy.allowCellularContentSync)
+                    },
                     set: { root.setAllowCellularContentSync($0) })
             )
-            .disabled(!prefs.canEdit || !prefs.policy.automaticContentSync)
+            .disabled(!prefs.canEdit || !automatic)
             Toggle(
                 L10n.render("핫스팟과 데이터 제한 Wi-Fi에서도 받기"),
                 isOn: Binding(
-                    get: { root.preferences.policy.allowMeteredContentSync },
+                    get: {
+                        root.contentSyncSettings.displayedValue(
+                            .allowMeteredContentSync, fallback: prefs.policy.allowMeteredContentSync)
+                    },
                     set: { root.setAllowMeteredContentSync($0) })
             )
-            .disabled(!prefs.canEdit || !prefs.policy.automaticContentSync)
+            .disabled(!prefs.canEdit || !automatic)
             if !root_.contentSyncSettingsStatus.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: RelayMetrics.Spacing.xs) {
                     Text(verbatim: root_.contentSyncSettingsStatus)

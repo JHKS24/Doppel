@@ -14,6 +14,7 @@ enum class PermissionCategory(val wire: String, val phone: Boolean = true) {
     PHONE_CALLS("phoneCalls"), PHONE_CONTACTS("phoneContacts"), PHONE_MESSAGES("phoneMessages"),
     PHONE_NOTIFICATIONS("phoneNotifications"), PHONE_PHOTOS("phonePhotos"),
     PHONE_BLUETOOTH("phoneBluetooth"), PHONE_DND("phoneDoNotDisturb"),
+    PHONE_FILES("phoneFiles"), PHONE_ACCESSIBILITY("phoneAccessibility"),
     MAC_ACCESSIBILITY("macAccessibility", false), MAC_SCREEN_RECORDING("macScreenRecording", false);
     companion object { fun parse(value: String) = entries.firstOrNull { it.wire == value } ?: error("invalid") }
 }

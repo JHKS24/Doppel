@@ -20,10 +20,11 @@ internal object ReceivedClipboardFiles {
         }
     }
 
-    fun requireCapacity(root: File, incomingBytes: Long) {
+    fun requireCapacity(root: File, id: String, incomingBytes: Long) {
         val files = if (root.exists()) checkNotNull(root.listFiles()) { "clipboard_write_unverified" }
-            .filter { it.extension == "png" } else emptyList()
-        check(files.size < MAX_FILES && incomingBytes in 1..ImageClipboardStore.MAX_BYTES) { "space" }
+            .filter { it.extension == "png" && it.nameWithoutExtension != id } else emptyList()
+        check(files.size < MAX_FILES) { "busy" }
+        check(incomingBytes in 1..ImageClipboardStore.MAX_BYTES) { "space" }
         var remaining = MAX_BYTES - incomingBytes
         for (file in files) {
             val size = file.length()
@@ -33,10 +34,15 @@ internal object ReceivedClipboardFiles {
     }
 
     fun write(root: File, id: String, bytes: ByteArray): File {
-        requireCapacity(root, bytes.size.toLong())
+        requireCapacity(root, id, bytes.size.toLong())
         root.mkdirs()
         val destination = File(root, "$id.png")
-        check(!destination.exists()) { "clipboard_write_unverified" }
+        if (destination.exists()) {
+            check(destination.length() == bytes.size.toLong() && destination.readBytes().contentEquals(bytes)) {
+                "clipboard_write_unverified"
+            }
+            return destination
+        }
         val partial = File(root, "$id.tmp")
         try {
             FileOutputStream(partial).use { output -> output.write(bytes); output.fd.sync() }

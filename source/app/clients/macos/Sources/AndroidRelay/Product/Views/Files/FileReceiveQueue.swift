@@ -16,7 +16,15 @@ struct FileReceiveTransfer: Identifiable {
     var startedAt: Date?
     var updatedAt: Date?
     var savedURL: URL?
-    var failure: String?
+    var recoveryIssue: FileTransferIssue?
+    var failure: String? { failure(phone: nil) }
+    private func failure(phone: String?) -> String? {
+        if let recoveryIssue { return recoveryIssue.message(direction, phone: phone) }
+        if case .failed(let reason) = status {
+            return reason.message(direction, shared: itemID.hasPrefix("shared:"), phone: phone)
+        }
+        return nil
+    }
     var direction = FileTransferDirection.receive
     var deviceID = ""
     var status = FileTransferRowStatus.queued
@@ -45,11 +53,13 @@ struct FileReceiveTransfer: Identifiable {
         return max(1, Int(estimate.rounded(.up)))
     }
 
-    @MainActor var detail: String {
-        if status.needsAttention, let failure { return failure }
+    @MainActor var detail: String { detail(phone: nil) }
+    @MainActor func detail(phone: String?) -> String {
+        if status.needsAttention, let failure = failure(phone: phone) { return failure }
         if withdrawn { return L10n.render("취소했어요. 받으려면 폰에서 다시 보내 주세요.") }
         if status == .preparing, let preparedPercent { return L10n.render("파일 준비 중, \(preparedPercent)%") }
-        return FileTransferRowText.detail(status, direction: direction, remainingSeconds: remainingSeconds)
+        return FileTransferRowText.detail(
+            status, direction: direction, remainingSeconds: remainingSeconds, phone: phone)
     }
 
     static func state(_ status: FileTransferRowStatus) -> State {
@@ -79,6 +89,7 @@ struct FileTransferJob {
     var run: @MainActor (FileTransferAttempt) async throws -> URL?
     var reconcile: (@MainActor (FileTransferAttempt, _ cancel: Bool) async throws -> FileTransferPhase)?
     var again: (@MainActor (_ folder: URL?) -> FileTransferJob?)?
+    var enqueueRetry: (@MainActor (FileTransferJob) -> UUID?)?
 
     init(
         direction: FileTransferDirection, name: String, deviceID: String, receipt: FileReceiptKey? = nil,
@@ -114,6 +125,7 @@ struct FileTransferJob {
     fileprivate var receiptRevision: String?
     var registration: SavedMediaRegistration?
     var total: Int64? { queue?.total(of: id) }
+    var origin: FileTransferOrigin? { queue?.receipt(of: id).map { .init(item: $0.itemID, revision: receiptRevision) } }
 
     fileprivate init(id: UUID, queue: FileReceiveQueue) {
         self.id = id
@@ -151,11 +163,13 @@ struct FileTransferJob {
         queue?.refresh()
     }
     func observed(id transferID: String, phase: FileTransferPhase) {
+        let replacesFailedTransfer = backendPhase == .failed && backendID != transferID
         backendID = transferID
         if [.preparing, .transferring, .paused, .cancelling].contains(phase) { journaled = true }
+        if replacesFailedTransfer { moving = false }
         if phase == .transferring { moving = true }
         backendPhase = phase
-        queue?.observed(id, transferID: transferID)
+        queue?.observed(id, transferID: transferID, replacesFailedTransfer: replacesFailedTransfer)
     }
     fileprivate func noteBackend(_ transferID: String) {
         if backendID == nil, !transferID.isEmpty {
@@ -243,6 +257,26 @@ private struct FileTransferStopped: Error { let issue: FileTransferIssue }
     }
 
     @discardableResult func enqueue(_ job: FileTransferJob) -> UUID? {
+        if job.direction == .receive, let item = job.receipt?.itemID, item.hasPrefix("shared:"),
+            let row = work.rows.last(where: {
+                $0.deviceID == job.deviceID && $0.checkpoint?.stagingURL != nil
+                    && $0.transferID == String(item.dropFirst("shared:".count))
+                    && ![.failed, .cancelled].contains($0.phase)
+            })
+        {
+            guard row.displayedPhase == .paused, let checkpoint = row.checkpoint else { return row.id }
+            let attempt = FileTransferAttempt(id: row.id, queue: self)
+            let sameFolder =
+                checkpoint.stagingURL?.deletingLastPathComponent().standardizedFileURL
+                == job.destination?.standardizedFileURL
+            entries[row.id] = Entry(
+                attempt: attempt, job: job, direction: .receive, name: job.name, deviceID: job.deviceID,
+                total: job.knownTotal, confirmed: sameFolder ? row.confirmedBytes : 0)
+            attempt.observed(id: checkpoint.id, phase: .paused)
+            if !sameFolder, let total = job.knownTotal { try? work.prepared(row.id, total: total) }
+            resume(row.id)
+            return row.id
+        }
         guard let id = reserve(direction: job.direction, name: job.name, deviceID: job.deviceID) else { return nil }
         resolve(id, job)
         return id
@@ -278,7 +312,7 @@ private struct FileTransferStopped: Error { let issue: FileTransferIssue }
         entry.name = job.name
         entry.direction = job.direction
         entry.deviceID = job.deviceID
-        if let issue = FileNamePolicy.issue(job.name) {
+        if let issue = FileNamePolicy.issue(job.name, direction: job.direction) {
             entry.issue = issue
             entries[id] = entry
             work.reject(id, reason: .provider)
@@ -409,7 +443,12 @@ private struct FileTransferStopped: Error { let issue: FileTransferIssue }
 
     @discardableResult func retry(_ id: UUID, into folder: URL? = nil) -> UUID? {
         guard let job = entries[id]?.job, let next = job.again?(folder) else { return nil }
-        return enqueue(next)
+        let queued = (job.enqueueRetry ?? enqueue)(next)
+        if queued != nil {
+            entries[id]?.job?.again = nil
+            refresh()
+        }
+        return queued
     }
 
     func clearCompleted() { work.clearCompleted() }
@@ -442,6 +481,7 @@ private struct FileTransferStopped: Error { let issue: FileTransferIssue }
     }
 
     fileprivate func total(of id: UUID) -> Int64? { entries[id]?.total }
+    fileprivate func receipt(of id: UUID) -> FileReceiptKey? { entries[id]?.job?.receipt }
 
     fileprivate func prepared(_ id: UUID, total: Int64, fromStart: Bool) {
         guard var entry = entries[id], total >= 0 else { return }
@@ -474,8 +514,12 @@ private struct FileTransferStopped: Error { let issue: FileTransferIssue }
 
     fileprivate func refresh() { rebuild(work.rows) }
 
-    fileprivate func observed(_ id: UUID, transferID: String) {
-        guard entries[id] != nil else { return }
+    fileprivate func observed(_ id: UUID, transferID: String, replacesFailedTransfer: Bool = false) {
+        guard let entry = entries[id] else { return }
+        if replacesFailedTransfer, entry.direction == .send {
+            work.retirePausedUpload(matching: id)
+            if let total = entry.total { prepared(id, total: total, fromStart: true) }
+        }
         work.observed(id, transferID: transferID, phase: .transferring)
     }
 
@@ -528,14 +572,19 @@ private struct FileTransferStopped: Error { let issue: FileTransferIssue }
         }
         switch FileTransferOutcome.resolve(
             error, direction: job.direction, journaled: attempt?.journaled ?? false,
-            name: job.name, pending: pending)
+            name: job.name, pending: pending, recorded: attempt?.backendPhase)
         {
-        case .unresolved(.paused): return BulkTransferError.paused
+        case .unresolved(.paused):
+            entries[id]?.issue = FileTransferIssue.classify(error, direction: job.direction, name: job.name)
+            return BulkTransferError.paused
         case .unresolved(.cancelling): return BulkTransferError.cancellationPending(attempt?.backendID ?? "")
         case .unresolved: return BulkTransferError.checking(attempt?.backendID ?? "")
         case .cancelled: return CancellationError()
         case .failed(let issue):
             entries[id]?.issue = issue
+            if issue == .sourceChanged, job.receipt?.itemID.hasPrefix("shared:") == true {
+                entries[id]?.job?.again = nil
+            }
             return FileTransferStopped(issue: issue)
         }
     }
@@ -566,14 +615,12 @@ private struct FileTransferStopped: Error { let issue: FileTransferIssue }
             id: row.id, itemID: entry.job?.receipt?.itemID ?? "", name: entry.name,
             totalBytes: entry.total ?? 0, destination: entry.job?.destination ?? entry.job?.source)
         transfer.status = status
+        if status == .paused { transfer.recoveryIssue = entry.issue }
         transfer.state = FileReceiveTransfer.state(status)
         transfer.completedBytes = status == .completed ? (entry.total ?? entry.confirmed) : entry.confirmed
         transfer.startedAt = entry.startedAt
         transfer.updatedAt = entry.updatedAt
         transfer.savedURL = entry.savedURL
-        if case .failed(let reason) = status {
-            transfer.failure = reason.message(entry.direction, shared: transfer.itemID.hasPrefix("shared:"))
-        }
         transfer.direction = entry.direction
         transfer.deviceID = entry.deviceID
         transfer.totalKnown = entry.total != nil
@@ -614,7 +661,7 @@ enum FileTransferOutcome {
 
     static func resolve(
         _ error: Error, direction: FileTransferDirection, journaled: Bool, name: String? = nil,
-        pending: FileTransferPhase? = nil
+        pending: FileTransferPhase? = nil, recorded: FileTransferPhase? = nil
     ) -> Resolution {
         if error is CancellationError { return pending.map { .unresolved($0) } ?? .cancelled }
         if case SharingError.commitUncertain = error { return .unresolved(.checking) }
@@ -631,7 +678,14 @@ enum FileTransferOutcome {
             }
         }
         let issue = FileTransferIssue.classify(error, direction: direction, name: name)
-        guard let pending else { return .failed(issue) }
+        if direction == .receive, issue == .macStorage, recorded == .paused { return .unresolved(.paused) }
+        if direction == .send, recorded == .paused, issue == .unreadable || issue == .notRegularFile {
+            return .unresolved(.paused)
+        }
+        guard let pending else {
+            let resumable = (recorded == .paused || recorded == .preparing) && issue.continues
+            return resumable ? .unresolved(.paused) : .failed(issue)
+        }
         switch issue {
         case .expired, .verification, .sourceChanged, .macStorage, .phoneStorage, .destination, .nameTaken,
             .phoneFolderMissing:

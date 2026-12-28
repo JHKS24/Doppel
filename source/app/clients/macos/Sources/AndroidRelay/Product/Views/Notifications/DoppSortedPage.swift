@@ -57,7 +57,7 @@ struct DoppSortedPage: View {
         let since =
             week ? now.addingTimeInterval(-Double(DoppSortedNotice.days) * 86_400) : calendar.startOfDay(for: now)
         let memory = agent.auto.memory
-        let scoped = agent.auto.visibleSorted.filter { $0.date >= since }
+        let scoped = agent.auto.visibleSorted(at: now, calendar: calendar).filter { $0.date >= since }
         let (state, alarms) = agent.auto.scheduled(agent.reminders.time)
         let entries = Dictionary(state.entries.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let open: (String) -> Bool = { alarms[$0] != nil }
@@ -74,21 +74,13 @@ struct DoppSortedPage: View {
         return VStack(spacing: 0) {
             if blank {
                 Form {
-                    if offers {
-                        Section {
-                            DoppAutoSwitch(settings: settings, reminders: agent.reminders, collections: collections)
-                        }
-                    }
+                    readingSection(offers)
                     Section { Text(L10n.render("알림이 오면 여기에 종류별로 모여요.")).foregroundStyle(.secondary) }
                 }.formStyle(.grouped)
             } else {
                 let folded = groups.filter { $0.0.folded }
                 Form {
-                    if offers {
-                        Section {
-                            DoppAutoSwitch(settings: settings, reminders: agent.reminders, collections: collections)
-                        }
-                    }
+                    readingSection(offers)
                     if !mine.isEmpty {
                         Section {
                             ForEach(showMine ? mine : Array(mine.prefix(Self.shown))) { r in
@@ -125,6 +117,14 @@ struct DoppSortedPage: View {
         }
         .onChange(of: offers, initial: true) { _, value in if value { offered = true } }
         .sheet(item: $choosing) { choice in DoppMeetSheet(agent: agent, choice: choice, at: $meetAt) { choosing = nil }
+        }
+    }
+
+    @ViewBuilder private func readingSection(_ offers: Bool) -> some View {
+        if offers {
+            Section { DoppAutoSwitch(settings: settings, reminders: agent.reminders, collections: collections) }
+        } else if let issue = agent.readingIssue {
+            Section { Text(issue).font(.callout).foregroundStyle(RelayStatusColor.warning) }
         }
     }
 

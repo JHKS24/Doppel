@@ -1,8 +1,12 @@
 package local.androidrelay.companion.product
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.widget.LinearLayout
 import local.androidrelay.companion.MainActivity
@@ -10,10 +14,32 @@ import local.androidrelay.companion.UiText
 import local.androidrelay.companion.permissions.MacPermissionRequests
 import local.androidrelay.companion.permissions.PermissionCategory
 import local.androidrelay.companion.permissions.PermissionRequestRecord
+import local.androidrelay.companion.permissions.PermissionRequestStatus
 import local.androidrelay.companion.permissions.PhonePermissionRequests
 import local.androidrelay.companion.relay.RelayConfigurationStore
 import local.androidrelay.companion.maccontrol.MacControlClient
 import local.androidrelay.companion.maccontrol.MacControlUiState
+import local.androidrelay.companion.product.send.FolderChoice
+import local.androidrelay.companion.sharing.RecentFileAccess
+import local.androidrelay.companion.sharing.RecentShareCatalog
+
+internal class PermissionRequestFront(private val activity: Activity) {
+    private val arrivals = PermissionRequestArrivals()
+    private val listener: (List<PermissionRequestRecord>) -> Unit = { rows ->
+        arrivals.next(rows)?.let { activity.startActivity(ProductPermissionRequestActivity.askIntent(activity, it)) }
+    }
+
+    fun resume() {
+        arrivals.restart()
+        MacRequestNotice.inFront = true
+        PhonePermissionRequests.addListener(listener)
+    }
+
+    fun pause() {
+        MacRequestNotice.inFront = false
+        PhonePermissionRequests.removeListener(listener)
+    }
+}
 
 class ProductPermissionRequestActivity : local.androidrelay.companion.LocalizedActivity() {
     private lateinit var ui: ProductComponents
@@ -22,6 +48,7 @@ class ProductPermissionRequestActivity : local.androidrelay.companion.LocalizedA
     private lateinit var outgoingList: LinearLayout
     private var incoming: List<PermissionRequestRecord> = emptyList()
     private var outgoing: PermissionRequestRecord? = null
+    private var macTakesRequests = false
     private var macState = MacControlUiState()
     private val macStateListener: (MacControlUiState) -> Unit = { state ->
         val old = macState
@@ -32,13 +59,21 @@ class ProductPermissionRequestActivity : local.androidrelay.companion.LocalizedA
     }
     private var focus: PermissionRequestContinuation? = null
     private var focusProblem = false
+    private lateinit var fileAccess: ProductFileAccess
+    private val main = Handler(Looper.getMainLooper())
+    private val arrivals = PermissionRequestArrivals()
+    private var asked: String? = null
+    private var openedByRequest = false
+    private var inFront = false
+    private var continuing = false
+    private val close = Runnable { if (answered() && hasWindowFocus()) finish() }
     private val decisions = IncomingPermissionDecisions(
         currentFlow = { permissions.currentFlow },
         approve = { ticket ->
-            PhonePermissionRequests.approve(ticket, this, permissions) { feature -> revealFeature(feature, ticket) }
+            PhonePermissionRequests.approve(ticket, this, permissions, { openFiles(ticket) }) { feature -> revealFeature(feature, ticket) }
         },
         continueAttempt = { ticket ->
-            PhonePermissionRequests.continueLocalAttempt(ticket, this, permissions) { feature -> revealFeature(feature, ticket) }
+            PhonePermissionRequests.continueLocalAttempt(ticket, this, permissions, { openFiles(ticket) }) { feature -> revealFeature(feature, ticket) }
         },
         deny = { PhonePermissionRequests.deny(it) },
         cancel = { PhonePermissionRequests.cancel(it) },
@@ -48,8 +83,16 @@ class ProductPermissionRequestActivity : local.androidrelay.companion.LocalizedA
         incoming = rows
         decisions.update(rows)
         renderIncoming()
+        answer()
     }
-    private val outgoingListener: (PermissionRequestRecord?) -> Unit = { record -> if (record != outgoing) { outgoing = record; renderOutgoing() } }
+    private val outgoingListener: (PermissionRequestRecord?) -> Unit = { record ->
+        val supported = MacPermissionRequests.supported
+        if (record != outgoing || supported != macTakesRequests) {
+            outgoing = record
+            macTakesRequests = supported
+            renderOutgoing()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,6 +100,14 @@ class ProductPermissionRequestActivity : local.androidrelay.companion.LocalizedA
         ui = ProductComponents(this, theme)
         permissions = ProductPermissions(this) { renderIncoming() }
         permissions.flowEnded = { flow -> decisions.localFlowFinished(flow) }
+        fileAccess = ProductFileAccess(this, ProductSettings(this), FILE_FOLDER, ALL_FILES_ACCESS,
+            { RecentShareCatalog.fileAccess(this) == RecentFileAccess.PERMISSION_REQUIRED },
+            { FileAccessPresentation.appliesAllFiles(explicitChoice = true, granted = RecentShareCatalog.hasAllFilesAccess()) },
+            ::applyAllFilesChoice) { ui.toast(it) }
+        fileAccess.allFilesChoicePending = savedInstanceState?.getBoolean(FILES_PENDING) == true
+        savedInstanceState?.getString(FILES_TICKET)?.let(decisions::settingsOpened)
+        if (savedInstanceState == null) asked = intent.getStringExtra(ASKED)
+        openedByRequest = asked != null || savedInstanceState?.getBoolean(ASKED) == true
         focus = PermissionRequestContinuation.read { savedInstanceState?.getString(it) }
             ?: PermissionRequestContinuation.read { intent.getStringExtra(it) }
         incomingList = ui.column()
@@ -81,9 +132,23 @@ class ProductPermissionRequestActivity : local.androidrelay.companion.LocalizedA
         MacControlClient.addListener(macStateListener)
         MacControlClient.requestState(refreshPermissions = true)
         renderOutgoing()
+        inFront = true
+        decisions.resumed()
+        MacRequestNotice.inFront = true
+        arrivals.returned(continuing, incoming)
+        continuing = false
+        answer()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) closeWhenAnswered()
     }
 
     override fun onPause() {
+        inFront = false
+        continuing = decisions.opening
+        MacRequestNotice.inFront = false
         MacControlClient.removeListener(macStateListener)
         macState = MacControlUiState()
         super.onPause()
@@ -95,8 +160,30 @@ class ProductPermissionRequestActivity : local.androidrelay.companion.LocalizedA
         PhonePermissionRequests.resume()
     }
 
+    @Deprecated("Dependency-free activity result adapter")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        super.onActivityResult(code, result, data)
+        when (code) {
+            ALL_FILES_ACCESS -> {
+                val chosen = fileAccess.allFilesChoicePending
+                fileAccess.allFilesChoicePending = false
+                if (FileAccessPresentation.appliesAllFiles(chosen, RecentShareCatalog.hasAllFilesAccess())) applyAllFilesChoice()
+            }
+            FILE_FOLDER -> if (result == RESULT_OK && data != null) {
+                FolderChoice.take(this, ProductSettings(this), data)?.let { ui.toast(it) }
+                PhonePermissionRequests.resume()
+                ProductSignals.changed()
+            }
+            else -> return
+        }
+        decisions.settingsClosed()
+    }
+
     override fun onSaveInstanceState(out: Bundle) {
         focus?.write { key, value -> out.putString(key, value) }
+        out.putBoolean(ASKED, openedByRequest)
+        out.putBoolean(FILES_PENDING, fileAccess.allFilesChoicePending)
+        out.putString(FILES_TICKET, decisions.settingsTicket)
         super.onSaveInstanceState(out)
     }
 
@@ -104,8 +191,41 @@ class ProductPermissionRequestActivity : local.androidrelay.companion.LocalizedA
         PhonePermissionRequests.removeListener(incomingListener)
         MacPermissionRequests.removeListener(outgoingListener)
         permissions.flowEnded = null
+        main.removeCallbacks(close)
         decisions.detachFlows()
         super.onDestroy()
+    }
+
+    private fun answer() {
+        if (inFront && !decisions.opening) {
+            asked = arrivals.pick(asked, incoming)
+            asked?.let { if (decisions.perform(it, PermissionRequestChoice.APPROVE)) { asked = null; renderIncoming() } }
+        }
+        closeWhenAnswered()
+    }
+
+    private fun answered() = openedByRequest && PermissionRequestPresentation.waiting(incoming).isEmpty()
+
+    private fun closeWhenAnswered() {
+        main.removeCallbacks(close)
+        if (answered()) main.postDelayed(close, CLOSE_DELAY_MILLIS)
+    }
+
+    private fun openFiles(ticket: String) {
+        val summary = FileAccessPresentation.summary(RecentShareCatalog.fileAccess(this),
+            RecentShareCatalog.chosenScope(this), RecentShareCatalog.hasRememberedFolder(this))
+        when (FileAccessPresentation.requestStep(summary, Build.VERSION.SDK_INT)) {
+            FileRequestStep.FEATURE_PAGE -> revealFeature("files", ticket)
+            FileRequestStep.FOLDER -> { decisions.settingsOpened(ticket); fileAccess.chooseRecentFilesFolder() }
+            FileRequestStep.ALL_FILES -> { decisions.settingsOpened(ticket); fileAccess.chooseAllFilesScope() }
+        }
+    }
+
+    private fun applyAllFilesChoice() {
+        runCatching { RecentShareCatalog.chooseAllFiles(this) }
+            .onFailure { ui.toast(UiText.text("모든 파일 접근을 확인하지 못했어요. 다시 시도해 주세요.")) }
+        PhonePermissionRequests.resume()
+        ProductSignals.changed()
     }
 
     private fun peerName(record: PermissionRequestRecord) =
@@ -116,7 +236,7 @@ class ProductPermissionRequestActivity : local.androidrelay.companion.LocalizedA
         if (!::incomingList.isInitialized || isFinishing) return
         incomingList.removeAllViews()
         val pairingID = RelayConfigurationStore.load(this)?.pairingID
-        var rows = incoming.takeLast(PermissionRequestPresentation.VISIBLE_RECORDS).asReversed()
+        var rows = PermissionRequestPresentation.listed(incoming)
         focus?.let { continued ->
             when (continued.state(incoming, pairingID)) {
                 PermissionRequestContinuation.State.CURRENT -> {
@@ -220,7 +340,16 @@ class ProductPermissionRequestActivity : local.androidrelay.companion.LocalizedA
     companion object {
         const val ACTION_REVEAL_FEATURE = "local.androidrelay.action.REVEAL_PERMISSION_FEATURE"
 
+        private const val ASKED = "permissionRequestAsked"
+        private const val FILES_PENDING = "allFilesChoicePending"
+        private const val FILES_TICKET = "filesRequestTicket"
+        private const val FILE_FOLDER = 912
+        private const val ALL_FILES_ACCESS = 914
+        private const val CLOSE_DELAY_MILLIS = 1_500L
+
         fun intent(context: Context) = Intent(context, ProductPermissionRequestActivity::class.java)
+
+        internal fun askIntent(context: Context, ticket: String) = intent(context).putExtra(ASKED, ticket)
 
         internal fun continueIntent(context: Context, continuation: PermissionRequestContinuation) =
             intent(context).also { target -> continuation.write { key, value -> target.putExtra(key, value) } }

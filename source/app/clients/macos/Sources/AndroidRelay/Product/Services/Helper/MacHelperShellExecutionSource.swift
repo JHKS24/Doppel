@@ -71,6 +71,15 @@ import Foundation
                 throw HelperMacShellExecutionError.adbUnavailable
             }
             try await ADBServerStartupGate.prepare(executableURL: adb)
+            if let root {
+                if root.connection.devicesAreStale { await root.connection.refresh(reported: false) }
+                let status = root.service.status
+                if status?.connected != true || status?.helperInstallationID?.isEmpty != false
+                    || status?.appUserId == nil
+                {
+                    await root.service.refresh(force: true, waitForFreshStatus: true)
+                }
+            }
             let initial = try Self.target(root, adb: adb)
             let environment = RelayIdentity.current.adbEnvironment(configuration.cleanEnvironment)
             let serial = initial.serial
@@ -90,10 +99,7 @@ import Foundation
                     ).run(
                         executableURL: adb,
                         arguments: ["-s", serial, "shell", "id -u"])
-                    guard result.exitCode == 0, result.standardError.isEmpty else {
-                        throw HelperMacShellExecutionError.targetChanged
-                    }
-                    return result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return try Self.shellUID(result)
                 })
         } catch {
             configuration.discardUnusedWorkingDirectory()
@@ -101,23 +107,46 @@ import Foundation
         }
     }
 
+    nonisolated static func shellUID(_ result: CommandResult) throws -> String {
+        guard result.exitCode == 0 else { throw HelperMacShellExecutionError.targetChanged }
+        return result.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private nonisolated static func unavailable(_ reason: String) -> HelperRouteFailure {
+        .init(code: .peerRouteLost, detail: .object(["reason": .string(reason)]))
+    }
+
+    nonisolated static func selectedDevice(_ snapshot: HelperADBDeviceSnapshot, pairedDeviceID: String) throws
+        -> AndroidDevice
+    {
+        guard !snapshot.devicesAreStale else { throw unavailable("deviceListStale") }
+        guard let device = snapshot.device, device.isReady else { throw unavailable("noSelectedDevice") }
+        guard snapshot.targetVerification == "verifiedCached", snapshot.mainDeviceID == pairedDeviceID else {
+            throw unavailable("targetNotVerified")
+        }
+        return device
+    }
+
     private static func target(_ root: ProductRoot?, adb: URL) throws -> HelperMacADBTarget {
         guard let root, !root.isPhone, root.preferences.isAuthority,
             let paired = root.pairings.main, let pairingID = paired.pairingID,
-            let pairedDeviceID = paired.deviceID,
-            let status = root.service.status, status.connected,
-            status.deviceID == pairedDeviceID,
-            let installationID = status.helperInstallationID, !installationID.isEmpty,
-            status.appPackage == RelayIdentity.current.companionPackage,
-            let appUserID = status.appUserId, appUserID >= 0,
-            let trust = ADBServerStartupGate.helperExecutionIdentity(executableURL: adb),
-            let snapshot = Optional(root.connection.helperADBDeviceSnapshot()),
-            !snapshot.devicesAreStale, snapshot.targetVerification == "verifiedCached",
-            snapshot.mainDeviceID == pairedDeviceID,
-            let device = snapshot.device, device.isReady
+            let pairedDeviceID = paired.deviceID
         else {
             throw HelperMacShellExecutionError.adbUnavailable
         }
+        guard let status = root.service.status, status.connected else { throw unavailable("phoneStatusUnavailable") }
+        guard status.deviceID == pairedDeviceID, status.appPackage == RelayIdentity.current.companionPackage else {
+            throw HelperMacShellExecutionError.targetChanged
+        }
+        guard let installationID = status.helperInstallationID, !installationID.isEmpty else {
+            throw unavailable("phoneInstallationUnavailable")
+        }
+        guard let appUserID = status.appUserId, appUserID >= 0 else { throw unavailable("phoneUserUnavailable") }
+        guard let trust = ADBServerStartupGate.helperExecutionIdentity(executableURL: adb) else {
+            throw unavailable("adbServerUnavailable")
+        }
+        let snapshot = root.connection.helperADBDeviceSnapshot()
+        let device = try selectedDevice(snapshot, pairedDeviceID: pairedDeviceID)
         return .init(
             installationID: installationID, pairingID: pairingID,
             deviceID: pairedDeviceID, serial: device.serial,

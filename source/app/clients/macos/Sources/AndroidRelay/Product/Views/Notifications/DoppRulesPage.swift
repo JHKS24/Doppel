@@ -148,7 +148,7 @@ struct DoppRulesPage: View {
                                     }
                                 }
                             })
-                    ).labelsHidden().settingsSwitch()
+                    ).settingsSwitchOnly()
                     Button(L10n.render("규칙 편집")) { editor = rule }
                     Button(role: .destructive) {
                         removing = rule

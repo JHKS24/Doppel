@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import local.androidrelay.companion.protocolv2.V2Domain
+import local.androidrelay.companion.relay.RelayPagedSources
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -18,6 +20,8 @@ object ProductSignals {
     private val media=AtomicLong(0)
     private val clipboardImages=AtomicLong(System.currentTimeMillis())
     private val outgoing=AtomicLong(System.currentTimeMillis())
+    private val photoLibrary=AtomicLong(System.currentTimeMillis())
+    @Volatile private var fileLibrary=photoLibrary.get()
     private const val OUTGOING_GAP_MILLIS=1_000L
     private val monitor=Object()
     private val listeners=CopyOnWriteArraySet<() -> Unit>()
@@ -25,6 +29,7 @@ object ProductSignals {
     private val pairingListeners=CopyOnWriteArraySet<() -> Unit>()
     private val localListeners=CopyOnWriteArraySet<() -> Unit>()
     private val transferListeners=CopyOnWriteArraySet<() -> Unit>()
+    private val volumeListeners=CopyOnWriteArraySet<() -> Unit>()
     private val callListeners=CopyOnWriteArraySet<(local.androidrelay.companion.protocolv2.V2Event) -> Unit>()
     fun addCallListener(listener:(local.androidrelay.companion.protocolv2.V2Event)->Unit){callListeners.add(listener)}
     fun removeCallListener(listener:(local.androidrelay.companion.protocolv2.V2Event)->Unit){callListeners.remove(listener)}
@@ -70,6 +75,21 @@ object ProductSignals {
     fun addTransferListener(listener:()->Unit){transferListeners.add(listener)}
     fun removeTransferListener(listener:()->Unit){transferListeners.remove(listener)}
     private val outgoingNews=SignalGroup(OUTGOING_GAP_MILLIS){ outgoing.incrementAndGet(); changed() }
+    fun photoLibraryRevision()=photoLibrary.get()
+    fun fileLibraryRevision()=fileLibrary
+    fun addVolumeListener(listener:()->Unit){volumeListeners.add(listener)}
+    fun removeVolumeListener(listener:()->Unit){volumeListeners.remove(listener)}
+    fun volumesChanged(){
+        RelayPagedSources.invalidate("recent")
+        fileLibrary = photoLibrary.incrementAndGet()
+        changed()
+        volumeListeners.forEach { it() }
+    }
+    fun photoLibraryChanged(){
+        RelayPagedSources.invalidate("recent", V2Domain.PHOTOS)
+        photoLibrary.incrementAndGet()
+        changed()
+    }
     fun outgoingRevision()=outgoing.get()
     fun outgoingTransfersChanged(){ transferListeners.forEach { runCatching(it) }; outgoingNews.within(0) }
     fun outgoingTaken(){ transferListeners.forEach { runCatching(it) } }

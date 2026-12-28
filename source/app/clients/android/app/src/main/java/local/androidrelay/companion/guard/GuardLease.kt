@@ -11,6 +11,11 @@ class GuardLease(private val now: () -> Long, private val token: () -> String) {
     private var deadline = 0L
     private var lastSequence = 0L
 
+    @Synchronized fun recall(id: String, cause: String) {
+        if (phase != Phase.IDLE) return
+        session = id; phase = Phase.RELEASED; reason = cause
+        lastReleaseReason = GuardReleaseReason.fromWire(cause)
+    }
     @Synchronized fun prepare(): Snapshot {
         expire()
         session = token(); phase = Phase.PREPARING; reason = "preparing"

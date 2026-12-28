@@ -88,9 +88,9 @@ internal class ProductCrumbs(activity: Activity, private val ui: ProductBasicPar
             minimumHeight = theme.dp(ProductTheme.MIN_TARGET_DP)
             setPadding(theme.dp(6), 0, theme.dp(6), 0)
             if (here) return@apply
+            minimumWidth = theme.dp(ProductTheme.MIN_TARGET_DP)
             isFocusable = true
             background = theme.ripple(android.graphics.Color.TRANSPARENT, 9)
-            setPadding(theme.dp(6), 0, theme.dp(6), 0)
             setOnClickListener { open() }
         }
 }

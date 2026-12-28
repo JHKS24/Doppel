@@ -13,6 +13,7 @@ import android.os.Looper
 import java.io.Closeable
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.CancellationException
 
 internal class ProjectionAudioCapture(private val projection: MediaProjection, ended: () -> Unit) : Closeable {
     private val callback = object : MediaProjection.Callback() {
@@ -21,6 +22,7 @@ internal class ProjectionAudioCapture(private val projection: MediaProjection, e
     private var record: AudioRecord? = null
     private var encoder: MediaCodec? = null
     private var closed = false
+    private var reading = false
     private var channels = 2
     private var frames = 0L
     private val info = MediaCodec.BufferInfo()
@@ -52,6 +54,19 @@ internal class ProjectionAudioCapture(private val projection: MediaProjection, e
     }
 
     fun read(bytes: ByteArray): Int {
+        synchronized(this) {
+            if (closed) throw CancellationException()
+            reading = true
+        }
+        try { return encode(bytes) } finally {
+            synchronized(this) {
+                reading = false
+                if (closed) release()
+            }
+        }
+    }
+
+    private fun encode(bytes: ByteArray): Int {
         val codec = encoder!!
         val input = codec.dequeueInputBuffer(10000)
         if (input >= 0) {
@@ -78,7 +93,11 @@ internal class ProjectionAudioCapture(private val projection: MediaProjection, e
         if (closed) return
         closed = true
         projection.unregisterCallback(callback)
-        try { record?.stop() }
-        finally { record?.release(); encoder?.release() }
+        try { record?.stop() } finally { if (!reading) release() }
+    }
+
+    private fun release() {
+        record?.release(); encoder?.release()
+        record = null; encoder = null
     }
 }

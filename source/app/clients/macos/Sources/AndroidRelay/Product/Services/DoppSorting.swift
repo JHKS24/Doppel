@@ -6,22 +6,54 @@ struct DoppCorrection: Codable, Equatable, Sendable {
     let package: String
     var profile: String?
     var isCurrent: Bool?
-    let sender: String
+    var sender: String
     var spam: Bool?
     var ad: Bool?
+
+    static func senderKey(
+        _ name: String, package: String, profile: String? = nil, isCurrent: Bool? = nil,
+        threads: [AndroidMessageThread] = []
+    ) -> String {
+        guard NotificationRoute.smsPackages.contains(package.lowercased()) else {
+            return DoppNames.number(name) ?? name
+        }
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sender = NotificationRoute.messageSender(title)
+        if let number = DoppNames.number(sender) { return number }
+        guard title != sender, isCurrent ?? (profile == nil) else { return sender }
+        func number(_ name: String) -> String? {
+            let matches = threads.filter {
+                $0.displayName == name && $0.fieldsV2?.group != true && $0.participantsResolved != false
+            }
+            return matches.count == 1 ? DoppNames.number(matches[0].address) : nil
+        }
+        let label = threads.contains { $0.displayName == title } ? title : sender
+        let plain = NotificationRoute.messageSender(label)
+        if label != plain, let named = number(label), let other = number(plain), named != other { return named }
+        return sender
+    }
 }
 
 extension DoppMemory {
-    func correction(package: String, profile: String?, sender: String) -> DoppCorrection? {
-        let key = DoppNames.number(sender) ?? sender
-        return corrections.first { $0.package == package && $0.profile == profile && $0.sender == key }
+    func correction(
+        package: String, profile: String?, sender: String, isCurrent: Bool? = nil, threads: [AndroidMessageThread] = []
+    ) -> DoppCorrection? {
+        let key = DoppCorrection.senderKey(
+            sender, package: package, profile: profile, isCurrent: isCurrent, threads: threads)
+        return correction(package: package, profile: profile, key: key)
     }
 
-    mutating func correct(_ row: DoppSortedNotice, change: DoppCorrection.Change) {
-        let sender = DoppNames.number(row.author) ?? row.author
+    private func correction(package: String, profile: String?, key: String) -> DoppCorrection? {
+        corrections.last { $0.package == package && $0.profile == profile && $0.sender == key }
+    }
+
+    mutating func correct(_ row: DoppSortedNotice, change: DoppCorrection.Change, threads: [AndroidMessageThread] = [])
+    {
+        let key = DoppCorrection.senderKey(
+            row.author, package: row.package, profile: row.profile, isCurrent: row.isCurrent, threads: threads)
         var choice =
-            correction(package: row.package, profile: row.profile, sender: sender)
-            ?? DoppCorrection(package: row.package, profile: row.profile, isCurrent: row.isCurrent, sender: sender)
+            correction(package: row.package, profile: row.profile, key: key)
+            ?? DoppCorrection(package: row.package, profile: row.profile, isCurrent: row.isCurrent, sender: key)
         switch change {
         case .spam: choice.spam = true
         case .notSpam: choice.spam = false
@@ -30,7 +62,7 @@ extension DoppMemory {
             choice.ad = true
         case .notAd: choice.ad = false
         }
-        corrections.removeAll { $0.package == row.package && $0.profile == row.profile && $0.sender == sender }
+        corrections.removeAll { $0.package == row.package && $0.profile == row.profile && $0.sender == choice.sender }
         corrections.append(choice)
     }
 }
@@ -59,7 +91,7 @@ struct DoppScreening {
     private let item: DoppIncoming
     let sender: DoppSender
     let message: (speaker: String?, rest: String)
-    private let correction: DoppCorrection?
+    let correction: DoppCorrection?
     private let sales: Bool
     private let paid: Bool
     private let receipt: Bool
@@ -67,14 +99,21 @@ struct DoppScreening {
     private var unlessGenuine: DoppSpamReason?
     private var ifScam: DoppSpamReason?
 
-    init(_ item: DoppIncoming, memory: DoppMemory, region: String? = Locale.current.region?.identifier) {
+    init(
+        _ item: DoppIncoming, memory: DoppMemory, region: String? = Locale.current.region?.identifier,
+        threads: [AndroidMessageThread] = []
+    ) {
         self.item = item
-        let name = item.sender.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sms = NotificationRoute.smsPackages.contains(item.package.lowercased())
+        let name =
+            sms
+            ? NotificationRoute.messageSender(item.sender) : item.sender.trimmingCharacters(in: .whitespacesAndNewlines)
         let number = DoppNames.number(name)
         let parts = item.conversation ? DoppWhen.dropSpeaker(item.body) : (speaker: nil, rest: item.body)
         message = parts.speaker.map(DoppNames.readerTitles.contains) == true ? (nil, item.body) : parts
         correction = memory.correction(
-            package: item.package, profile: item.profile, sender: message.speaker ?? item.sender)
+            package: item.package, profile: item.profile, sender: message.speaker ?? item.sender,
+            isCurrent: item.isCurrent, threads: threads)
         let text = (name + "\n" + item.body).precomposedStringWithCompatibilityMapping.lowercased()
             .replacingOccurrences(of: #"[a-z0-9._%+-]+@[a-z0-9.-]+"#, with: "", options: .regularExpression)
         let words = text.replacingOccurrences(
@@ -89,7 +128,6 @@ struct DoppScreening {
         let homes = [memory.country, region].compactMap { $0?.uppercased() }
         let inKorea = homes.first == "KR"
 
-        let sms = NotificationRoute.smsPackages.contains(item.package.lowercased())
         if sms && number == nil {
             sender = .contact
         } else if memory.sender(name) != nil || message.speaker.flatMap(memory.sender) != nil
@@ -127,11 +165,12 @@ struct DoppScreening {
             return
         }
         let label = #"^(?:\s*\[(?:web|국제)발신\]\s*)*[(\[]\s*광\s*고\s*[)\]]"#
-        if item.body.precomposedStringWithCompatibilityMapping.range(
-            of: label, options: [.regularExpression, .caseInsensitive]) != nil
-            || item.body.lowercased().range(of: DoppEnglish.label, options: .regularExpression) != nil
-            || (says(DoppEnglish.optOut) && sales && !receipt)
-            || (has("무료(?:수신)?거부|수신거부") && item.body.contains("080") && !receipt)
+        if correction?.ad != false,
+            item.body.precomposedStringWithCompatibilityMapping.range(
+                of: label, options: [.regularExpression, .caseInsensitive]) != nil
+                || item.body.lowercased().range(of: DoppEnglish.label, options: .regularExpression) != nil
+                || (says(DoppEnglish.optOut) && sales && !receipt)
+                || (has("무료(?:수신)?거부|수신거부") && item.body.contains("080") && !receipt)
         {
             direct = .ad
             return
@@ -252,7 +291,9 @@ struct DoppScreening {
             }
         }
         var second: DoppVerdict?
-        if !restoring && !sender.familiar && sender != .app {
+        if !restoring, !sender.familiar, sender != .app,
+            ifScam != nil || unlessGenuine != nil || decision(second: .advertising, first: nil) != .real
+        {
             second = try await check()
             let early = decision(second: second, first: nil)
             if early != .real { return (early, []) }
@@ -265,15 +306,26 @@ struct DoppScreening {
         for part in pieces {
             try Task.checkCancellation()
             do {
-                let reading = try await reader.read(app: item.app, sender: item.sender, body: body, part: part)
-                readings.append((part ?? body, reading))
+                let text = part ?? body
+                var reading = try await reader.read(app: item.app, sender: item.sender, body: body, part: part)
+                if reading.kind == .deadline
+                    && DoppWhen.isOwnPromise(text, base: item.date, calendar: calendar ?? .current)
+                {
+                    reading.kind = .update
+                }
+                readings.append((text, reading))
             } catch  where DoppNoticeFailure.reportable(error) {
                 throw DoppNoticeFailure.reading
             }
         }
         let promotion = readings.allSatisfy { $0.1.kind == .promotion }
-        if !restoring && sender == .app && promotion != sales { second = try await check() }
-        let result = restoring ? .real : decision(second: second, first: promotion ? .promotion : nil)
+        let first: DoppKind? = promotion ? .promotion : nil
+        if !restoring, second == nil,
+            decision(second: .advertising, first: first) != decision(second: nil, first: first)
+        {
+            second = try await check()
+        }
+        let result = restoring ? .real : decision(second: second, first: first)
         if result != .real { return (result, []) }
         for i in readings.indices where readings[i].1.kind == .promotion { readings[i].1.kind = .update }
         return (.real, readings)

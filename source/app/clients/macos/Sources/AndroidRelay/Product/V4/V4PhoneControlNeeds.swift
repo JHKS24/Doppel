@@ -200,7 +200,8 @@ struct PhoneControlNeed: Equatable {
                 detail: accessibilityOpened
                     ? ScreenProtectionController.accessibilityOpenedLine
                     : L10n.render(
-                        "폰의 ‘화면 보호’ 설정에서 접근성을 켠 뒤 다시 눌러요. ‘제한된 설정’ 창이 뜨면 폰 앱 정보의 ⋮ 메뉴에서 ‘제한된 설정 허용’을 먼저 눌러요."),
+                        "폰 설정의 접근성에서 ‘\(ProductName.app) 화면 보호’를 켠 뒤 다시 눌러 주세요. 갤럭시에서는 ‘설치된 앱’ 안에 있어요. ‘제한된 설정’ 창이 뜨면 폰 앱 정보의 ⋮ 메뉴에서 ‘제한된 설정 허용’을 먼저 눌러 주세요."
+                    ),
                 fix: nil)
         }
         if phase == .unavailable, failure == "guard_disabled" {
@@ -271,10 +272,15 @@ struct PhoneControlNeedRow: View {
     let need: PhoneControlNeed
     let perform: (PhoneControlNeed.Fix) -> Void
     var failureSignal = 0
+    var actionBelow = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(alignment: .center, spacing: RelayMetrics.Spacing.xs) {
+        let layout =
+            actionBelow
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: RelayMetrics.Spacing.m))
+            : AnyLayout(HStackLayout(spacing: RelayMetrics.Spacing.xs))
+        layout {
             if need.fix == .retryCover {
                 VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
                     HStack(spacing: RelayMetrics.Spacing.l) {
@@ -312,9 +318,9 @@ struct PhoneControlNeedRow: View {
                             }
                         }
                     }
-                }
+                }.frame(maxWidth: actionBelow ? .infinity : nil, alignment: .leading)
             }
-            Spacer(minLength: RelayMetrics.Spacing.m)
+            if !actionBelow { Spacer(minLength: RelayMetrics.Spacing.m) }
             if let fix = need.fix, let title = need.fixTitle {
                 Button(title) { perform(fix) }.buttonStyle(RelayActionButtonStyle()).fixedSize()
             }

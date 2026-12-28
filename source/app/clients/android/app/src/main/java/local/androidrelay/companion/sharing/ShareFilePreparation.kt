@@ -6,11 +6,12 @@ import android.net.Uri
 import local.androidrelay.companion.UiText
 import local.androidrelay.companion.relay.RelayPhoneSessions
 
-internal data class ShareFileOutcome(val staged: Int, val problem: ShareFileProblem?) {
-    constructor(sent: Int, failed: Int, error: Throwable?) : this(sent,
-        if (failed == 0) null else error?.let { ShareFileProblems.classify(it, null) } ?: ShareFileProblem.UNREADABLE)
+internal data class ShareFileOutcome(val staged: Int, val problem: ShareFileProblem?, val waiting: Int = 0) {
+    constructor(sent: Int, failed: Int, error: Throwable?, waiting: Int = 0) : this(sent,
+        if (failed == 0) null else error?.let { ShareFileProblems.classify(it, null) } ?: ShareFileProblem.UNREADABLE, waiting)
 
     fun line(connected: Boolean): String = when {
+        waiting > 0 -> ShareFilePreparation.waiting(waiting, problem?.let(ShareFileProblems::message))
         problem == null && !connected -> UiText.text("보낼 준비를 마쳤어요. Mac이 연결되면 받아요")
         problem == null -> ShareClipboardPresentation.toast(connected)
         staged > 0 -> UiText.format("{0}개만 보낼 준비를 했어요.", staged) + " " + ShareFileProblems.message(problem)
@@ -41,6 +42,9 @@ internal data class ShareFileRequest(val uris: List<Uri>, val declaredType: Stri
 
 internal object ShareFilePreparation {
     const val STARTED = "보낼 파일을 준비하고 있어요"
+
+    fun waiting(count: Int, problem: String?) = listOfNotNull(
+        UiText.format("{0}개가 대기 중이에요. Mac이 받을 때까지 원본을 남겨 주세요.", count), problem).joinToString(" ")
 
     fun connected(mac: String?): Boolean = RelayPhoneSessions.current()?.let {
         (mac == null || it.pairingID == mac) && it.paths?.current != null

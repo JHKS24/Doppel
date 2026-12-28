@@ -25,6 +25,20 @@ internal data class HelperExecutionIdentity(val bootID:String,val pid:Long?=null
     }
 }
 
+internal fun shellExitState(exitCode:Long?,observedSignal:Long?):String = when {
+    observedSignal!=null -> "failed"
+    exitCode==null -> "unknown"
+    exitCode==0L -> "applied"
+    else -> "failed"
+}
+
+internal fun JSONObject.receiptState():String {
+    val state=optString("state")
+    if(state!="applied" || optString("kind")!="shell") return state
+    val result=optJSONObject("result")
+    return shellExitState(result?.longOrNull("exitCode"),result?.longOrNull("observedSignal"))
+}
+
 internal data class HelperRunOperation(val operationID:String,val kind:String,val state:String="ready",val authorizationUse:AuthorizationUse?=null,
     val preparedAtUtcMs:Long,val startedAtUtcMs:Long?=null,val finishedAtUtcMs:Long?=null,val executionIdentity:HelperExecutionIdentity?=null,
     val receipt:JSONObject?=null,val terminationReason:String?=null,val receiptRevision:Long?=null,
@@ -75,9 +89,10 @@ internal data class HelperRunStep(
     val undoAvailable:Boolean=false,val preparedAtUtcMs:Long?=null,val startedAtUtcMs:Long?=null,val finishedAtUtcMs:Long?=null
 ) {
     companion object {
-        fun operation(value:HelperRunOperation,replacement:JSONObject?=null):HelperRunStep {
+        fun operation(value:HelperRunOperation,replacement:JSONObject?=null,closing:Boolean=false):HelperRunStep {
             val receipt=replacement ?: value.receipt
-            return HelperRunStep(value.operationID,value.kind,project(value,receipt),receipt?.stringOrNull("label"),
+            val state=if(closing && value.kind=="shell" && value.state=="started") HelperRunStepState.UNKNOWN else project(value,receipt)
+            return HelperRunStep(value.operationID,value.kind,state,receipt?.stringOrNull("label"),
                 receipt?.stringOrNull("classification"),receipt?.stringOrNull("approvedBy"),receipt?.optJSONObject("explanation")?.let(::explanation),
                 receipt?.copy(),receipt?.optBoolean("undoAvailable")==true,value.preparedAtUtcMs,value.startedAtUtcMs,value.finishedAtUtcMs)
         }
@@ -93,18 +108,29 @@ internal data class HelperRunStep(
                     "unknown"->return HelperRunStepState.UNKNOWN
                 }
             }
+            if(value.state=="unknown") {
+                if(value.kind!="mutation" && value.kind!="restore") return HelperRunStepState.UNKNOWN
+                if(receipt==null || receipt.optString("completion")!="confirmed" || receipt.optString("verification")=="pending") return HelperRunStepState.UNKNOWN
+                if(receipt.optJSONArray("restore")?.values()?.any {it is JSONObject && (it.optString("state")=="unknown" || it.optString("completion")=="unknown")}==true) return HelperRunStepState.UNKNOWN
+            }
             return when(value.state) {
                 "ready"->HelperRunStepState.PREPARED
-                "started"->HelperRunStepState.RUNNING
+                "started"->when {
+                    value.kind!="mutation" && value.kind!="restore"->HelperRunStepState.RUNNING
+                    receipt?.optString("state")=="unknown"->HelperRunStepState.UNKNOWN
+                    receipt?.optString("state")=="failed"->HelperRunStepState.FAILED
+                    else->HelperRunStepState.RUNNING
+                }
                 "cancelledBeforeStart"->HelperRunStepState.CANCELLED_BEFORE_START
                 "expired"->HelperRunStepState.EXPIRED
                 "denied"->HelperRunStepState.REFUSED
-                "unknown"->HelperRunStepState.UNKNOWN
-                else->when(receipt?.optString("state")) {
+                else->when(receipt?.receiptState()) {
                     "unknown"->HelperRunStepState.UNKNOWN
-                    "denied","refused"->HelperRunStepState.REFUSED
+                    "cancelledBeforeStart"->HelperRunStepState.CANCELLED_BEFORE_START
+                    "denied","refused","refusedBeforeStart","needsUser"->HelperRunStepState.REFUSED
                     "expired"->HelperRunStepState.EXPIRED
                     "failed","conflict"->HelperRunStepState.FAILED
+                    "noOp"->if(receipt?.optString("completion")=="partial") HelperRunStepState.FAILED else HelperRunStepState.FINISHED
                     else->HelperRunStepState.FINISHED
                 }
             }

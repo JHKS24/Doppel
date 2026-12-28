@@ -32,21 +32,25 @@ internal class SendOrderFiles(private val root: File) {
 
     fun note(id: String, index: Int, end: SendEnd) = append(id, "$index ${end.mark}\n")
 
-    fun stop(id: String) = append(id, "$STOP\n")
+    fun stop(id: String) {
+        if (body(id).isFile && !body(id).renameTo(stopped(id))) append(id, "$STOP\n")
+    }
 
     fun remove(id: String) {
         body(id).delete()
+        stopped(id).delete()
         log(id).delete()
     }
 
     fun all(): List<Saved> {
         val files = root.listFiles().orEmpty()
-        val orders = files.filter { it.extension == "json" }.mapNotNull { file ->
+        val bodies = files.filter { it.extension == "json" || it.extension == STOP }
+        val orders = bodies.mapNotNull { file ->
             val text = runCatching(file::readText).getOrNull() ?: return@mapNotNull null
             runCatching { SendOrder.parse(JSONObject(text)) }.onFailure { file.delete() }.getOrNull()
         }
-        val known = files.filter { it.extension == "json" }.map { it.nameWithoutExtension }.toSet()
-        files.filter { it.extension != "json" && it.nameWithoutExtension !in known }.forEach(File::delete)
+        val known = bodies.map { it.nameWithoutExtension }.toSet()
+        files.filter { it.nameWithoutExtension !in known }.forEach(File::delete)
         return orders.sortedBy { it.at }.map(::read)
     }
 
@@ -60,7 +64,7 @@ internal class SendOrderFiles(private val root: File) {
             val mark = row.substringAfter(' ', "").singleOrNull()
             SendEnd.entries.firstOrNull { it.mark == mark }?.let { index to it }
         }
-        return Saved(order, marks, STOP in rows)
+        return Saved(order, marks, STOP in rows || stopped(order.id).isFile)
     }
 
     private fun append(id: String, row: String) {
@@ -68,6 +72,7 @@ internal class SendOrderFiles(private val root: File) {
     }
 
     private fun body(id: String) = File(root, "$id.json")
+    private fun stopped(id: String) = File(root, "$id.$STOP")
     private fun log(id: String) = File(root, "$id.log")
 
     companion object {

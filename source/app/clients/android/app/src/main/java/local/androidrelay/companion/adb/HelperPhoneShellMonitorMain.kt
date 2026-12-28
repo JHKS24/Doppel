@@ -12,7 +12,6 @@ import local.androidrelay.companion.helper.HelperPhoneShellAction
 import local.androidrelay.companion.helper.HelperPhoneShellConfig
 import local.androidrelay.companion.helper.HelperPhoneShellFrames
 import local.androidrelay.companion.helper.HelperPhoneShellLifecycle
-import local.androidrelay.companion.helper.HelperPhoneShellOutputAccumulator
 import local.androidrelay.companion.helper.HelperPhoneShellPhase
 import local.androidrelay.companion.helper.HelperPhoneShellProcessIdentity
 import local.androidrelay.companion.helper.HelperPhoneShellProtocol
@@ -77,7 +76,7 @@ object HelperPhoneShellMonitorMain {
         private var delivered = false
         private var ownerAccepted = false
         private var descendantCleanupConfirmed = false
-        private val output = HelperPhoneShellOutputAccumulator()
+        private val output = HelperPhoneShellProcess.CommandOutput(nonce)
         private var startedAtMs = 0L
         private val startupTask = scheduler.schedule({
             val stalled = synchronized(lock) { !ownerAccepted && !delivered }
@@ -112,7 +111,7 @@ object HelperPhoneShellMonitorMain {
             caller(); if (value != nonce || sequence < 0) return false
             return synchronized(lock) {
                 val accepted = lifecycle.renew(sequence, android.os.SystemClock.elapsedRealtime())
-                if (accepted) armLeaseLocked()
+                if (accepted && lifecycle.phase != HelperPhoneShellPhase.FINISHED) armLeaseLocked()
                 accepted
             }
         }
@@ -310,17 +309,17 @@ object HelperPhoneShellMonitorMain {
             val exact = childIdentity
             val cleanup = (exact == null || HelperPhoneShellProcess.groupGone(exact)) &&
                 synchronized(lock) { descendantCleanupConfirmed }
-            val out = output.stdout(); val err = output.stderr()
             val elapsed = if (frame != null) HelperPhoneShellProtocol.long(frame, "elapsedMs")
                 else if (startedAtMs == 0L) 0 else (android.os.SystemClock.elapsedRealtime() - startedAtMs).coerceAtLeast(0)
-            val telemetry = if (reason == null && frame?.optBoolean("started") == true && exact != null)
-                HelperPhoneShellProcess.telemetry(out, nonce, checkNotNull(config).executablePaths.size) else null
+            val marker = output.finish(config?.executablePaths?.size ?: 1)
+            val telemetry = marker?.takeIf { (reason == null || reason == HelperPhoneShellStop.OUTPUT_LIMIT) &&
+                frame?.optBoolean("started") == true && exact != null }
             val state = when {
                 reason == HelperPhoneShellStop.TIMEOUT -> HelperShellResultState.TIMED_OUT
                 reason == HelperPhoneShellStop.REJECTED || reason == HelperPhoneShellStop.PROTOCOL && !committed -> HelperShellResultState.REFUSED
                 reason == HelperPhoneShellStop.LEASE_LOST && !committed -> HelperShellResultState.EXPIRED
                 !committed && reason != null -> HelperShellResultState.CANCELLED_BEFORE_START
-                reason == null && telemetry != null -> HelperShellResultState.FINISHED
+                telemetry != null -> HelperShellResultState.FINISHED
                 else -> HelperShellResultState.UNKNOWN
             }
             val facts = buildList {
@@ -328,8 +327,8 @@ object HelperPhoneShellMonitorMain {
                 if (state == HelperShellResultState.UNKNOWN) add(HelperShellResultFact.REMOTE_END_UNKNOWN)
             }
             return HelperPhoneShellRawResult(HelperShellResultMetadata(state, telemetry?.exitCode, null,
-                state == HelperShellResultState.TIMED_OUT, output.truncated, elapsed, telemetry?.stageExitCodes.orEmpty(), facts),
-                telemetry?.stdout ?: out, err)
+                state == HelperShellResultState.TIMED_OUT, output.content.truncated, elapsed, telemetry?.stageExitCodes.orEmpty(), facts),
+                output.content.stdout(), output.content.stderr())
         }
 
         private fun deliver(result: HelperPhoneShellRawResult) {

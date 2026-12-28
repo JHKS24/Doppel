@@ -307,8 +307,10 @@ struct HelperPanelView: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
             if let receipt = model.reminderReceipt {
-                DoppReminderReceipt(text: receipt.text, undo: receipt.id.map { id in { undoReminder(id) } })
-                    .disabled(model.reminderRequest != nil)
+                DoppReminderReceipt(
+                    text: receipt.text, undo: receipt.id.map { id in { undoReminder(id, device: receipt.device) } }
+                )
+                .disabled(model.reminderRequest != nil)
             }
             if !model.chips.isEmpty {
                 HelperFlowLayout {
@@ -382,11 +384,11 @@ struct HelperPanelView: View {
         }
     }
 
-    private func undoReminder(_ id: UUID) {
+    private func undoReminder(_ id: UUID, device: String?) {
         let operation = UUID()
         model.reminderRequest = operation
         Task {
-            let result = await DoppChatShortcut.undo(id, agent: APIManagerWindow.shared.root?.doppAgent)
+            let result = await DoppChatShortcut.undo(id, agent: APIManagerWindow.shared.root?.doppAgent, for: device)
             model.finishReminder(operation, receipt: result)
         }
     }
@@ -396,16 +398,8 @@ struct HelperPanelView: View {
         guard let actions = model.actions, !text.isEmpty, model.reminderRequest == nil, !model.isWorking,
             !model.attachmentsHoldSending
         else { return }
+        if let agent = APIManagerWindow.shared.root?.doppAgent, model.submitReminder(text, agent: agent) { return }
         model.reminderReceipt = nil
-        if let agent = APIManagerWindow.shared.root?.doppAgent, let request = DoppChatShortcut.request(text) {
-            let operation = UUID()
-            model.reminderRequest = operation
-            Task {
-                let (line, id, done) = await DoppChatShortcut.add(request, agent: agent)
-                model.finishReminder(operation, receipt: (line, id), sent: done ? text : nil)
-            }
-            return
-        }
         model.draft = ""
         actions.ask(text, purpose: .free)
     }
@@ -483,19 +477,26 @@ struct HelperPanelView: View {
                 HelperMenuRow(title: name, detail: L10n.render("지금 쓸 수 없어요"), checked: true, fill: fill) {}
                     .disabled(true)
             }
-            ForEach(model.accounts.filter { !model.menuModels($0).isEmpty }) { account in
-                accountHeader(account)
-                ForEach(model.menuModels(account)) { option in
-                    HelperMenuRow(
-                        title: option.name,
-                        detail: account.route == .apiKey ? option.costPerQuestion.map(HelperWords.approxMoney) : nil,
-                        checked: option.id == model.selectedModelID && account.route == model.checkedAccount, fill: fill
-                    ) {
-                        model.actions?.chooseModel(option.id, account: account.route)
+            ScrollsWhenTall(maximum: HelperLook.modelRoom) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.accounts.filter { !model.menuModels($0).isEmpty }) { account in
+                        accountHeader(account)
+                        ForEach(model.menuModels(account)) { option in
+                            HelperMenuRow(
+                                title: option.name,
+                                detail: account.route == .apiKey
+                                    ? option.costPerQuestion.map(HelperWords.approxMoney) : nil,
+                                checked: option.id == model.selectedModelID && account.route == model.checkedAccount,
+                                fill: fill
+                            ) {
+                                model.actions?.chooseModel(option.id, account: account.route)
+                            }
+                            .disabled(account.problem != nil)
+                        }
                     }
-                    .disabled(account.problem != nil)
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
             if !model.efforts.isEmpty {
                 Divider().padding(.horizontal, RelayMetrics.Spacing.m).padding(.vertical, RelayMetrics.Spacing.xs)
                 menuHeader(L10n.render("추론"), trailing: nil)

@@ -47,6 +47,27 @@ struct FileTransfersButton: View {
     }
 }
 
+struct FileTransfersLayout<Content: View>: View {
+    @ObservedObject var queue: FileReceiveQueue
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RelayMetrics.Spacing.l) {
+            HStack(spacing: RelayMetrics.Spacing.l) {
+                Text(queue.waitingCount > 0 ? L10n.render("\(queue.waitingCount)개 대기 중") : L10n.render("파일 전송"))
+                    .font(.headline).fixedSize()
+                Spacer()
+                if queue.hasHistory {
+                    Button(L10n.render("완료, 실패, 취소 기록 지우기")) { queue.clearCompleted() }
+                        .buttonStyle(RelayActionButtonStyle()).fixedSize()
+                }
+            }
+            content.frame(
+                idealWidth: RelayMetrics.Size.filePopoverWidth - 2 * RelayMetrics.Spacing.xl, alignment: .leading)
+        }.padding(RelayMetrics.Spacing.xl)
+    }
+}
+
 struct FileTransfersPopover: View {
     let root: ProductRoot
     @ObservedObject var queue: FileReceiveQueue
@@ -54,16 +75,7 @@ struct FileTransfersPopover: View {
     var body: some View { styledBody.buttonStyle(RelayActionButtonStyle()) }
 
     @ViewBuilder private var styledBody: some View {
-        VStack(alignment: .leading, spacing: RelayMetrics.Spacing.l) {
-            HStack(spacing: RelayMetrics.Spacing.l) {
-                Text(queue.waitingCount > 0 ? L10n.render("\(queue.waitingCount)개 대기 중") : L10n.render("파일 전송"))
-                    .font(.headline)
-                Spacer()
-                if queue.hasHistory {
-                    Button(L10n.render("완료, 실패, 취소 기록 지우기")) { queue.clearCompleted() }.buttonStyle(
-                        RelayActionButtonStyle())
-                }
-            }
+        FileTransfersLayout(queue: queue) {
             if let failure = queue.restorationFailure {
                 HStack {
                     Text(queue.notice ?? L10n.render("전송 기록을 읽지 못했어요.")).font(.caption).foregroundStyle(.secondary)
@@ -80,10 +92,11 @@ struct FileTransfersPopover: View {
                     .frame(maxWidth: .infinity)
             } else if !queue.transfers.isEmpty {
                 ScrollView {
+                    let names = FileTransferRowText.phoneNames(queue.transfers, devices: root.pairings.value.devices)
                     LazyVStack(spacing: RelayMetrics.Spacing.l) {
                         ForEach(queue.transfers.reversed()) { transfer in
                             FileTransferStatusRow(
-                                transfer: transfer,
+                                transfer: transfer, phone: names[transfer.deviceID],
                                 reachable: service.isConnected && service.status?.deviceID == transfer.deviceID
                             ) { perform($0, transfer) }
                             Divider()
@@ -91,7 +104,7 @@ struct FileTransfersPopover: View {
                     }
                 }.frame(maxHeight: RelayMetrics.Size.filePopoverHeight)
             }
-        }.padding(RelayMetrics.Spacing.xl).frame(idealWidth: RelayMetrics.Size.filePopoverWidth)
+        }
     }
 
     private func recoverRecords() {
@@ -127,12 +140,13 @@ struct FileTransfersPopover: View {
 
 private struct FileTransferStatusRow: View {
     let transfer: FileReceiveTransfer
+    let phone: String?
     let reachable: Bool
     let perform: (FileTransferRowAction) -> Void
     @State private var verifiedSavedURL: URL?
     var body: some View {
         FileTransferRow(
-            transfer: transfer,
+            transfer: transfer, phone: phone,
             actions: FileTransferRowAction.available(
                 for: transfer.status, direction: transfer.direction,
                 resumable: transfer.resumable, reachable: reachable,
@@ -151,6 +165,7 @@ private struct FileTransferStatusRow: View {
 
 private struct FileTransferRow: View {
     let transfer: FileReceiveTransfer
+    let phone: String?
     let actions: [FileTransferRowAction]
     let perform: (FileTransferRowAction) -> Void
     var body: some View {
@@ -163,7 +178,7 @@ private struct FileTransferRow: View {
             VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
                 Text(transfer.name).lineLimit(1).truncationMode(.middle)
                 progress
-                Text(transfer.detail)
+                Text(transfer.detail(phone: phone))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if transfer.status == .completed, let note = ReceiveOutcomePresentation.note(transfer.registration) {
                     Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -400,9 +415,10 @@ private struct PhoneFileDropDelegate: DropDelegate {
 enum FileDisplay {
     static func previewable(_ item: ProductRecentItem) -> Bool {
         let name = item.name.lowercased()
-        return item.mime.lowercased() != "image/svg+xml" && !name.hasSuffix(".svg") && !name.hasSuffix(".svgz")
+        return item.mime.baseMIMEType != "image/svg+xml" && !name.hasSuffix(".svg") && !name.hasSuffix(".svgz")
     }
     static func icon(mime: String) -> String {
+        let mime = mime.baseMIMEType
         if mime == "vnd.android.document/directory" { return "folder" }
         if mime.hasPrefix("image/") { return "photo" }
         if mime.hasPrefix("video/") { return "video" }
@@ -410,11 +426,14 @@ enum FileDisplay {
         return "doc"
     }
     static func kind(mime: String) -> String {
+        let mime = mime.baseMIMEType
         if mime == "vnd.android.document/directory" { return L10n.render("폴더") }
         if mime.hasPrefix("image/") { return L10n.render("이미지") }
         if mime.hasPrefix("video/") { return L10n.render("동영상|item") }
         if mime.hasPrefix("audio/") { return L10n.render("오디오") }
         switch mime {
+        case "text/plain": return L10n.render("텍스트")
+        case "application/octet-stream": return L10n.render("파일|item")
         case "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
             return L10n.render("스프레드시트|item")
         case "application/vnd.ms-powerpoint",
@@ -422,7 +441,7 @@ enum FileDisplay {
             return L10n.render("프레젠테이션|item")
         default: break
         }
-        return UTType(mimeType: mime)?.localizedDescription ?? L10n.render("파일|item")
+        return UTType(mimeType: mime)?.preferredFilenameExtension?.uppercased() ?? L10n.render("파일|item")
     }
 }
 

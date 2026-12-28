@@ -65,6 +65,7 @@ enum NotificationCustomizationError: Error {
         let key: NotificationCustomizationKey
         let value: NotificationCustomization
         let appName: String
+        let currentProfile: Bool?
     }
     private var loadError: Error?
     private var currentProfiles: [String: String] = [:]
@@ -103,6 +104,9 @@ enum NotificationCustomizationError: Error {
             else { continue }
             entries[row.key] = row.value
             sourceNames[row.key] = row.appName
+            if row.currentProfile == true, let profile = row.key.profileID {
+                observeCurrentProfile(deviceID: row.key.deviceID, profileID: profile)
+            }
         }
     }
     func observeCurrentProfile(deviceID: String, profileID: String) {
@@ -115,6 +119,7 @@ enum NotificationCustomizationError: Error {
         }
         currentProfiles[deviceID] = profileID
     }
+    func currentProfile(for deviceID: String) -> String? { currentProfiles[deviceID] }
     func isCurrentProfile(_ key: NotificationCustomizationKey) -> Bool? {
         key.profileID.flatMap { profile in currentProfiles[key.deviceID].map { $0 == profile } }
     }
@@ -157,10 +162,7 @@ enum NotificationCustomizationError: Error {
         guard key.isValid else { throw NotificationCustomizationError.invalidSource }
         var value = customization
         let name = value.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard
-            name.map({ $0.count <= 128 && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) })
-                ?? true
-        else {
+        guard name.map(Self.validDisplayName) ?? true else {
             throw NotificationCustomizationError.invalidName
         }
         value.displayName = name?.isEmpty == false ? name : nil
@@ -238,13 +240,14 @@ enum NotificationCustomizationError: Error {
                     ?? 0)
             guard total <= Self.maximumIconBytes else { throw NotificationCustomizationError.capacity }
         }
-        let rows = next.map {
+        let rows = next.map { key, value in
             (
-                id: $0.key.storageID,
-                row: Saved(key: $0.key, value: $0.value, appName: names[$0.key] ?? $0.key.packageName)
+                id: key.storageID,
+                row: Saved(
+                    key: key, value: value, appName: names[key] ?? key.packageName,
+                    currentProfile: isCurrentProfile(key) == true ? true : nil)
             )
-        }
-        .sorted { $0.id < $1.id }.map(\.row)
+        }.sorted { $0.id < $1.id }.map(\.row)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let data = try encoder.encode(rows)
@@ -271,6 +274,18 @@ enum NotificationCustomizationError: Error {
         where file.pathExtension == "png" && !digests.contains(file.deletingPathExtension().lastPathComponent) {
             try? FileManager.default.removeItem(at: file)
         }
+    }
+    nonisolated private static func validDisplayName(_ name: String) -> Bool {
+        name.count <= 128
+            && name.allSatisfy { character in
+                character.unicodeScalars.allSatisfy { scalar in
+                    if scalar == "\u{200D}" {
+                        return character.unicodeScalars.last != scalar
+                            && character.unicodeScalars.first?.properties.isEmoji == true
+                    }
+                    return !CharacterSet.controlCharacters.contains(scalar)
+                }
+            }
     }
     nonisolated private static func validDigest(_ value: String) -> Bool {
         value.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
@@ -304,11 +319,14 @@ extension AndroidNotificationSnapshot {
     func customizationKey(device: String) -> NotificationCustomizationKey {
         .init(deviceID: device, profileID: sourceProfileID, packageName: packageName)
     }
+    func preview(_ policy: NotificationPreviewPolicy, customization: NotificationCustomization) -> Self {
+        applying(customization).preview(customization.hideContent ? .hideContent : policy)
+    }
     func applying(_ customization: NotificationCustomization) -> Self {
         let name = customization.displayName ?? NotificationSource.displayName(appName, package: packageName)
         return .init(
             id: id, packageName: packageName, appName: name,
-            title: customization.hideContent
+            title: customization.hideContent || title == appName
                 || (NotificationSource.isWebApp(packageName) && NotificationSource.isWebApp(title)) ? name : title,
             body: customization.hideContent ? "" : body,
             postedAtEpochMilliseconds: postedAtEpochMilliseconds, isClearable: isClearable, actions: actions,
@@ -317,7 +335,10 @@ extension AndroidNotificationSnapshot {
             hasExpandedContent: hasExpandedContent, fieldsV2: fieldsV2, groupAlertBehavior: groupAlertBehavior,
             sourceProfileID: sourceProfileID, sourceIsCurrentProfile: sourceIsCurrentProfile,
             sourceProfileKind: sourceProfileKind,
-            category: category, appPart: appPart, hasMediaSession: hasMediaSession, hiddenByAndroid: hiddenByAndroid)
+            category: category, hasMessages: hasMessages, appPart: appPart, hasMediaSession: hasMediaSession,
+            hiddenByAndroid: hiddenByAndroid,
+            contentHidden: contentHidden, ownReply: customization.hideContent ? nil : ownReply,
+            incomingRevision: incomingRevision)
     }
 }
 

@@ -1,7 +1,6 @@
 package local.androidrelay.companion.product.v4
 
 import android.graphics.Bitmap
-import local.androidrelay.companion.maccontrol.MacArtworkSize
 import local.androidrelay.companion.maccontrol.MacControlClient
 import local.androidrelay.companion.maccontrol.MacMediaArtwork
 import local.androidrelay.companion.maccontrol.MacMediaPlayer
@@ -24,6 +23,4 @@ internal object V4Covers {
     private val notes = V4CoverNotes()
 
     fun of(player: MacMediaPlayer): Bitmap? = notes.of(player)?.let { MacControlClient.artwork(it.id) }
-
-    fun coming(player: MacMediaPlayer): Boolean = player.artwork?.pixels == MacArtworkSize.HOME.pixels
 }

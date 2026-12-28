@@ -3,6 +3,7 @@
 
 #include "common.h"
 
+#include <stdatomic.h>
 #include <stdbool.h>
 
 #include "control_msg_queue.h"
@@ -25,6 +26,8 @@ struct sc_controller {
     bool unlock_output_failed;
     unsigned user_touches;
     uint32_t user_input_epoch;
+    unsigned unlock_releases;
+    atomic_bool unlock_shortcut;
 
     struct sc_control_msg_queue queue;
 

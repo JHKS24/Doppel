@@ -1,5 +1,6 @@
 package local.androidrelay.companion.helper
 
+import local.androidrelay.companion.UiText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -75,7 +76,7 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
             .put("attachments",peerInference?.supportsAttachments()==true)
         value.put("peer",peer)
         if (peerInference?.available()==true && (question?.attachmentIDs.isNullOrEmpty() || peer.optBoolean("attachments"))) value.put("next","peer").put("blocked",JSONObject.NULL)
-        else if (peer.optBoolean("enabled") && value.isNull("next")) value.put("blocked",HelperError.PEER_ROUTE_UNAVAILABLE.wireCode)
+        else if (peer.optBoolean("enabled") && value.optString("blocked")==HelperError.CREDENTIAL_REQUIRED.wireCode) value.put("blocked",HelperError.PEER_ROUTE_UNAVAILABLE.wireCode)
         return value
     }
     suspend fun retryPlan()=inference.credentials.retryPlan()
@@ -92,7 +93,7 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
         val collected = backend.context(question.invocation, window)
         val peerInstallation = store.peerInstallation(question.invocation.target.peerBinding)
         val context = collected.copy(knownLiterals = collected.knownLiterals + listOfNotNull(peerInstallation?.let { it to "기기" }).toMap())
-        val saved = store.conversation(question.conversationID)
+        val saved = store.conversationTurns(question.conversationID,context.knownLiterals)
         val map = store.correspondence(question.conversationID)
         val redactor = HelperRedactor(map, source = "폰")
         val selected = context.payload.copy().apply { question.excludedContext.forEach(::remove) }
@@ -104,20 +105,23 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
         val content=listOf(obj("type" to "input_text", "text" to canonical((redactor.redact(selected, context.knownLiterals) as JSONObject).put("request",request))))+
             attached+listOf(obj("type" to "input_text", "text" to redactor.redact(question.text, context.knownLiterals)))
         val user = obj("role" to "user", "content" to JSONArray(content))
-        val allTurns=materializeAttachments(saved?.optJSONArray("turns")?.values().orEmpty(),question.conversationID,question.model).filterIsInstance<JSONObject>()
+        val allTurns=materializeAttachments(saved,question.conversationID,question.model).filterIsInstance<JSONObject>()
+        val replay=HelperReplay(HelperHistory.answers(allTurns))
         val peer=peerInference?.takeIf {it.available() && (question.attachmentIDs.isEmpty() || it.supportsAttachments())}
+        val peerBody=try {peer?.preview(question,earlierHistory(allTurns)+user,store.setting("webSearchEnabled") as Boolean,replay)}
+            catch(e:HelperFailure) {if(e.code!=HelperError.PEER_ROUTE_UNAVAILABLE) throw e;null}
         val turns:List<JSONObject>;val body:JSONObject
-        if (peer!=null) {
-            turns=allTurns;body=peer.preview(question,turns.flatMap {HelperHistory.plain(it.getJSONArray("items").values())}+user,store.setting("webSearchEnabled") as Boolean)
+        if (peerBody!=null) {
+            turns=allTurns;body=peerBody
         } else {
-            val model=try {inference.choose(question,shared) {model->fitted(question,allTurns,user,model,previewFullAuthority).let {it.history to it.reasoning}}}
-                catch (e:HelperFailure) {if (previewFullAuthority && e.code==HelperError.QUESTION_LIMIT) throw e else if (peerInference?.status()?.optBoolean("enabled")==true) throw HelperFailure(HelperError.PEER_ROUTE_UNAVAILABLE,e.detail) else throw e}
-            val fitted=fitted(question,allTurns,user,model,previewFullAuthority);turns=fitted.turns
-            body=model.body(HelperRequestBuilder(rules,rules.actions.map {it.getString("id")}.toSet(),previewFullAuthority,includePeerActions=peerActionsAvailable(),webSearchEnabled=store.setting("webSearchEnabled") as Boolean),model.effort(question.effort),fitted.history)
+            val model=try {inference.choose(question,shared,replay=replay) {model->fitted(question,allTurns,user,model,replay,previewFullAuthority).let {it.history to it.reasoning}}}
+                catch (e:HelperFailure) {if(e.code==HelperError.CREDENTIAL_REQUIRED && peerInference?.status()?.optBoolean("enabled")==true) throw HelperFailure(HelperError.PEER_ROUTE_UNAVAILABLE,e.detail) else throw e}
+            val fitted=fitted(question,allTurns,user,model,replay,previewFullAuthority);turns=fitted.turns
+            body=model.body(HelperRequestBuilder(rules,rules.actions.map {it.getString("id")}.toSet(),previewFullAuthority,includePeerActions=peerActionsAvailable(),webSearchEnabled=store.setting("webSearchEnabled") as Boolean),model.effort(question.effort),fitted.history,replay=replay)
         }
         prepared = Prepared(question, context, user, redactor, turns.toList(),previewFullAuthority,window)
         val display=HelperRedactor(redactor.correspondence.toMutableMap(),source=redactor.source)
-        return obj("request" to requestPreview(body,display,context.knownLiterals), "maskedCounts" to JSONObject(redactor.counts.toMap()), "maximumNanoUSD" to question.capNanoUSD, "retainedTurns" to if(peer==null) turns.size else peerTurns(body))
+        return obj("request" to requestPreview(body,display,context.knownLiterals,replay.displayedAnswers), "maskedCounts" to JSONObject(redactor.counts.toMap()), "maximumNanoUSD" to question.capNanoUSD, "retainedTurns" to if(peerBody==null) turns.size else peerTurns(body))
     }
 
     private fun peerTurns(body:JSONObject):Int {
@@ -125,20 +129,25 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
         return (users-1).coerceAtLeast(0)
     }
 
-    private fun requestPreview(body:JSONObject,display:HelperRedactor,known:Map<String,String>):Any {
-        val masked=display.redactProviderInput(body,known) as JSONObject
+    private fun requestPreview(body:JSONObject,display:HelperRedactor,known:Map<String,String>,answers:List<JSONObject>):JSONObject {
+        val masked=HelperHistory.redactedRequest(body,answers) {display.redactProviderInput(it,known)}
         body.optJSONArray("input")?.optJSONObject(0)?.takeIf {it.optString("role")=="developer"}?.let {prefix->
             masked.getJSONArray("input").put(0,prefix.copy())
         }
-        return helperAttachmentPreview(masked)
+        return helperAttachmentPreview(masked) as JSONObject
     }
 
     private suspend fun materializeAttachments(values:List<Any>,conversationID:String,model:String):List<Any> =
         values.map {materializeAttachment(it,conversationID,model)}
     private suspend fun materializeAttachment(value:Any,conversationID:String,model:String):Any=when(value) {
         is JSONObject->if(value.has(HelperAttachmentReference.ID_KEY)) {
-            attachmentParts(conversationID,listOf(value.getString(HelperAttachmentReference.ID_KEY)),model).firstOrNull()
-                ?: throw HelperAttachmentFailure.NOT_FOUND
+            val id=value.getString(HelperAttachmentReference.ID_KEY)
+            try {
+                attachmentParts(conversationID,listOf(id),model).firstOrNull() ?: throw HelperAttachmentFailure.NOT_FOUND
+            } catch (_:HelperAttachmentFailure) {
+                val text = MISSING_ATTACHMENT + UiText.text("이전 첨부를 보내지 못함")
+                HelperAttachmentReference.annotated(obj("type" to "input_text","text" to text),id)
+            }
         } else JSONObject().also {out->for(key in value.keys()) out.put(key,materializeAttachment(value.get(key),conversationID,model))}
         is JSONArray->JSONArray(materializeAttachments(value.values(),conversationID,model))
         else->value
@@ -192,10 +201,13 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                     if(failure?.detail?.optString("reason")==HelperWebSearch.REJECTION_REASON) {
                         trySend(HelperEvent("partial",HelperWebSearch.REJECTION_MESSAGE))
                         trySend(HelperEvent("error",value=failure.detail?.let(HelperSecretRedaction::apply),error=HelperError.REFUSED))
-                    } else if(record.fullAuthority && (versionMismatch || error in setOf(HelperError.QUESTION_LIMIT,HelperError.MONTHLY_LIMIT,HelperError.INPUT_LIMIT,HelperError.RESPONSE_TOO_LARGE,HelperError.PEER_ROUTE_LOST))) {
+                    } else if(record.fullAuthority && (versionMismatch || error in setOf(HelperError.QUESTION_LIMIT,HelperError.MONTHLY_LIMIT,HelperError.INPUT_LIMIT,HelperError.RESPONSE_TOO_LARGE,HelperError.PEER_ROUTE_LOST) ||
+                        activeInferenceViaPeer && error in setOf(HelperError.OFFLINE,HelperError.UNAVAILABLE) && store.run(record.runID).operations.any {it.kind in CHANGING && it.used})) {
                         if(versionMismatch) endReason="versionMismatch"
+                        else if(error==HelperError.OFFLINE) endReason="peerOffline"
+                        else if(error==HelperError.UNAVAILABLE) endReason=HelperError.PEER_ROUTE_LOST.wireCode
                         withContext(NonCancellable) {finishSummary(question,record.runID,endReason,emit={trySend(it)})}
-                    } else trySend(HelperEvent("error", value=failure?.detail?.let(HelperSecretRedaction::apply), error=error))
+                    } else if(error!=HelperError.INCOMPLETE) trySend(HelperEvent("error", value=failure?.detail?.let(HelperSecretRedaction::apply), error=error))
                 }
                 finally {
                     if(record.fullAuthority) runCatching {cancelShellOperations()}
@@ -203,11 +215,15 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                         try {
                             if(endReason==HelperError.INCOMPLETE.wireCode && longer?.runID==record.runID && store.run(record.runID).open) store.waitForLonger(record.runID)
                             else {longer?.takeIf {it.runID==record.runID}?.let {longer=null};store.closeRun(record.runID,endReason);cancelPeerOperations(record.runID);loopProposals.remove(record.runID)}
-                        } catch (_:Exception) { trySend(HelperEvent("error",error=HelperError.STORE_ERROR)) }
+                        } catch (_:Exception) {
+                            endReason=HelperError.STORE_ERROR.wireCode
+                            trySend(HelperEvent("error",error=HelperError.STORE_ERROR))
+                        }
                         gate.withLock {
                             active = null; activeRun=null;activeFullAuthority=false;activeInferenceViaPeer=false; job = null
                         }
                     }
+                    if(endReason==HelperError.INCOMPLETE.wireCode) trySend(HelperEvent("error",error=HelperError.INCOMPLETE))
                     trySend(HelperEvent("stopped"));close()
                 }
             }
@@ -273,27 +289,38 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
         emit(HelperEvent("collecting"))
         if (next==null && (prepared?.question != q || prepared?.window != store.setting("logWindow"))) emit(HelperEvent("preview",preview(q,shared)))
         val frozen=checkNotNull(next?.frozen ?: prepared);prepared=null
-        val redactor=frozen.redactor;val saved=store.conversation(q.conversationID)
+        val redactor=frozen.redactor
         val display=HelperRedactor(redactor.correspondence.toMutableMap(),source=redactor.source)
         val completeTurns=(next?.turns ?: frozen.turns).toMutableList()
+        val earlier=HelperReplay(HelperHistory.answers(completeTurns))
         var admissionFrom:HelperBilling?=null;var admissionReason:HelperError?=null
-        var model:HelperRouteModel?=if (peer==null) inference.choose(q,shared,preferred=if(peerVersionMismatch && next?.route==HelperBilling.API_KEY.wire) HelperBilling.API_KEY else null,replay=next?.replay ?: HelperReplay(),selected={from,reason->admissionFrom=from;admissionReason=reason}) {model->
-            if (next!=null && !next.viaPeer && next.payer==store.installationID && next.route==model.billing.wire) next.history to 0L
-            else fitted(q,completeTurns,frozen.user,model).let {it.history to it.reasoning}
+        var rounds=record.toolCallsUsed.toInt()
+        val outputCeiling=next?.let {if(peer!=null) longerQuote(it).first else it.previousOutput*2} ?: 12000
+        var largerThan=next?.previousOutput
+        val localPrevious=next?.takeIf {!it.viaPeer && it.payer==store.installationID}
+        var model:HelperRouteModel?=if (peer==null) try {inference.choose(q,shared,
+            preferred=if(peerVersionMismatch && next?.route==HelperBilling.API_KEY.wire) HelperBilling.API_KEY else null,
+            output=outputCeiling,largerThan=largerThan,finalOnly=!fullAuthority && rounds==4,previousRoute=localPrevious?.route,
+            previousInput=localPrevious?.input,previousTextEstimate=localPrevious?.textEstimate,historyReasoning=localPrevious?.turnReasoning ?: 0,
+            replay=next?.replay ?: earlier,selected={from,reason->admissionFrom=from;admissionReason=reason}) {model->
+            if (localPrevious!=null && localPrevious.route==model.billing.wire) localPrevious.history to 0L
+            else fitted(q,completeTurns,frozen.user,model,earlier).let {it.history to it.reasoning}
+        }} catch(e:HelperFailure) {
+            if(e.code==HelperError.CREDENTIAL_REQUIRED && peerSkipped!=null) throw HelperFailure(HelperError.PEER_ROUTE_UNAVAILABLE,e.detail)
+            throw e
         } else null
-        var fitted=if (model!=null) fitted(q,completeTurns,frozen.user,model) else Fitted(completeTurns.toList(),completeTurns.flatMap {HelperHistory.plain(it.getJSONArray("items").values())}+frozen.user,0)
+        var fitted=if (model!=null) fitted(q,completeTurns,frozen.user,model,earlier) else Fitted(completeTurns.toList(),earlierHistory(completeTurns)+frozen.user,0)
         val continuing=next?.takeIf {if (peer!=null) it.viaPeer && it.payer==peer?.payer() else !it.viaPeer && it.payer==store.installationID && it.route==model?.billing?.wire}
         val history=(continuing?.history ?: fitted.history).toMutableList()
         val webSources=next?.webSources.orEmpty().toMutableSet()
-        var replay=continuing?.replay?.snapshot() ?: next?.replay?.takeIf {fullAuthority}?.switched() ?: HelperReplay()
+        var replay=continuing?.replay?.snapshot() ?: next?.replay?.takeIf {fullAuthority}?.switched() ?: HelperReplay(earlier.displayedAnswers)
         var turnReasoning=continuing?.turnReasoning ?: 0L
-        var sent=emptyList<Any>()
-        var rounds=store.run(runID).toolCallsUsed.toInt();var effort:String?=if (continuing==null) {if (model!=null) model.effort(q.effort) else q.effort} else continuing.effort
-        var outputCeiling=continuing?.let {if (peer!=null) longerQuote(it).first else it.previousOutput*2} ?: 12000;var largerThan=continuing?.previousOutput
+        var sent=emptyList<JSONObject>()
+        var effort:String?=if (continuing==null) {if (model!=null) model.effort(q.effort) else q.effort} else continuing.effort
         var reasoning=if (continuing==null) fitted.reasoning else 0;var previousInput:Long?=continuing?.input;var previousTextEstimate:Long?=continuing?.textEstimate
         val retries=HelperRetryBudget();var fellBack=false;var payer=store.installationID
         var repairs=next?.repairs ?: 0;var repairing:String?=null;var repairNote:JSONObject?=null
-        activeMeta=(if (continuing!=null && peer!=null) saved?.optJSONObject("answerMeta")?.copy() else null) ?: obj("route" to model?.billing?.wire,"viaPeer" to false,"fellBackFrom" to if(peerSkipped!=null) "peer" else admissionFrom?.wire,"fellBackReason" to (peerSkipped ?: admissionReason?.wireCode))
+        activeMeta=(if (continuing!=null && peer!=null) store.conversation(q.conversationID)?.optJSONObject("answerMeta")?.copy() else null) ?: obj("route" to model?.billing?.wire,"viaPeer" to false,"fellBackFrom" to if(peerSkipped!=null) "peer" else admissionFrom?.wire,"fellBackReason" to (peerSkipped ?: admissionReason?.wireCode))
         if(next!=null && continuing==null) store.recordPathSwitch(runID,if(next.viaPeer) "peer:${next.route}" else next.route,model?.billing?.wire ?: "peer","routeChanged")
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -319,7 +346,7 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                     val caller=CoroutineScope(currentCoroutineContext());val client=peer
                     val remote=try {
                         val value=store.commitRunOperation(runID,operation.operationID) {caller.async(start=CoroutineStart.UNDISPATCHED) {runCatching {
-                            currentCoroutineContext().ensureActive();client.perform(q,history,finalOnly,outputCeiling=if(largerThan!=null) outputCeiling else null,replay=replay,requestBudget=budget,
+                            currentCoroutineContext().ensureActive();client.perform(q,history,finalOnly,outputCeiling=if(next!=null) outputCeiling else null,replay=replay,requestBudget=budget,
                                 settleAttempts={used->store.finishRunOperation(runID,operation.operationID,obj("operationID" to operation.operationID,"state" to "finished","route" to "peer"),attemptsUsed=used)})
                         }}}.await().getOrThrow()
                         store.finishRunOperation(runID,operation.operationID,obj("operationID" to operation.operationID,"state" to "finished","route" to "peer"),attemptsUsed=value.attemptsUsed);value
@@ -337,8 +364,8 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                     }
                     val previousRoute=activeMeta.stringOrNull("route");val remoteRoute=remote.metadata.getString("route")
                     if (remoteRoute!=previousRoute && (previousRoute!=null || !remote.metadata.isNull("fellBackFrom"))) {
-                        history.clear();history.addAll(frozen.turns.flatMap {HelperHistory.plain(it.getJSONArray("items").values())}+frozen.user)
-                        replay=if(fullAuthority) replay.switched() else HelperReplay()
+                        history.clear();history.addAll(earlierHistory(frozen.turns)+frozen.user)
+                        replay=if(fullAuthority) replay.switched() else HelperReplay(replay.displayedAnswers)
                         turnReasoning=0;reasoning=0;previousInput=null;previousTextEstimate=null
                         repairNote?.let(history::add)
                         store.recordPathSwitch(runID,previousRoute ?: "peer",remoteRoute,"providerChanged")
@@ -348,7 +375,7 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                     val refused=remote.terminal.optString("status")=="refused" || remote.terminal.optJSONArray("output")?.values().orEmpty().filterIsInstance<JSONObject>()
                         .flatMap {it.optJSONArray("content")?.values().orEmpty()}.filterIsInstance<JSONObject>().any {it.optString("type")=="refusal"}
                     val actual=remote.request
-                    val shown=requestPreview(actual,display,frozen.context.knownLiterals)
+                    val shown=requestPreview(actual,display,frozen.context.knownLiterals,replay.displayedAnswers)
                     sent=listOf(shown)
                     emit(HelperEvent("preview",obj("request" to shown,"maskedCounts" to JSONObject(redactor.counts.toMap()),"maximumNanoUSD" to q.capNanoUSD,"retainedTurns" to peerTurns(actual))))
                     if(fullAuthority && !peer.supportsBudgetContinuation() && store.run(runID).count("request")>=peer.requestBudgetMaximum()) actual.put("tool_choice","none")
@@ -356,7 +383,7 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                 } else inference.perform(q,model!!,history,effort,shared,retries,reasoning,previousInput,previousTextEstimate,outputCeiling,largerThan,finalOnly=finalOnly,replay=replay,historyReasoning=turnReasoning,runID=runID,
                     allowance=awaitAllowance,
                     onRequest={actual,sentEffort->
-                        if (rounds==0) emit(HelperEvent("preview",obj("request" to requestPreview(actual,display,frozen.context.knownLiterals),"maskedCounts" to JSONObject(redactor.counts.toMap()),"maximumNanoUSD" to q.capNanoUSD,"retainedTurns" to completeTurns.size)))
+                        if (rounds==0) emit(HelperEvent("preview",obj("request" to requestPreview(actual,display,frozen.context.knownLiterals,replay.displayedAnswers),"maskedCounts" to JSONObject(redactor.counts.toMap()),"maximumNanoUSD" to q.capNanoUSD,"retainedTurns" to completeTurns.size)))
                         sent=listOf(actual);save(q,history,sent,redactor,completeTurns,sentEffort,known=frozen.context.knownLiterals)
                     },emit={ event ->
                         if(event.kind=="retrying" && (event.value as? JSONObject)?.optString("code")==HelperError.UNSUPPORTED_EFFORT.wireCode) activeMeta.put("effortRejected",true)
@@ -380,8 +407,9 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                     emit(HelperEvent("partial", display.redact(text, frozen.context.knownLiterals)))
                     throw HelperFailure(if (result.refused) HelperError.REFUSED else HelperError.INCOMPLETE)
                 }
+                val observedIDs=if(fullAuthority) store.run(runID).observationIDs else emptyList()
                 val validated=try {validateModelTurn(terminal,actual,activeMeta.stringOrNull("route"),peer!=null && finalOnly,fullAuthority,rounds,
-                    frozen.context.evidenceIDs + if(fullAuthority) store.run(runID).observationIDs else emptyList())}
+                    frozen.context.evidenceIDs + observedIDs)}
                 catch(violation:RepairableModelFailure) {
                     if(repairing!=null || repairs>=2) throw violation.failure
                     val note=HelperModelRepair.note(violation.violation);history+=note
@@ -390,10 +418,10 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                     val measuredInput=providerLong(repairUsage,"input_tokens","$.response.usage.input_tokens")
                     val measuredTextEstimate=HelperRequestBuilder.estimate(actual,0)
                     try {admitRepair(q,runID,fullAuthority,peer,model,history,effort,shared,
-                        0,measuredInput,measuredTextEstimate,12000,null,turnReasoning,rounds,replay)}
+                        0,measuredInput,measuredTextEstimate,outputCeiling,largerThan,turnReasoning,rounds,replay)}
                     catch(e:Exception) {history.remove(note);throw e}
                     repairNote=note;repairing=violation.violation;repairs++
-                    previousInput=measuredInput;previousTextEstimate=measuredTextEstimate;reasoning=0;outputCeiling=12000;largerThan=null
+                    previousInput=measuredInput;previousTextEstimate=measuredTextEstimate;reasoning=0
                     emit(HelperEvent("retrying",obj("reason" to HelperModelRepair.REASON,"violation" to violation.violation)))
                     emit(HelperEvent("text",""));continue
                 }
@@ -411,7 +439,7 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                 reasoning = usage.optJSONObject("output_tokens_details")?.longOrNull("reasoning_tokens")
                     ?: providerLong(usage,"output_tokens","$.response.usage.output_tokens")
                 turnReasoning += reasoning
-                outputCeiling=12000;largerThan=null
+                largerThan=null
                 val call=validated.call
                 if (call != null) {
                     val callID=checkNotNull(validated.callID);val name=checkNotNull(validated.callName);store.recordToolCall(runID);rounds++
@@ -420,12 +448,16 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                         val tool = (if(fullAuthority) rules.tools else rules.toolsFor()).values().map { it as JSONObject }.firstOrNull { it.getString("name") == name } ?: throw HelperFailure(HelperError.UNSUPPORTED)
                         HelperRules.validate(args, tool.getJSONObject("parameters"))
                         emit(HelperEvent("checking", name))
-                        if(fullAuthority) executeTool(q,runID,name,callID,args,redactor,emit) else withTimeout(2000) { backend.read(ValidatedReadCall(name, callID, args), q.invocation.target) }
+                        if(fullAuthority) executeTool(q,runID,name,callID,args,redactor,emit) else {
+                            val read=ValidatedReadCall(name,callID,args,if(name=="peer_status") 10_000L else 2_000L)
+                            withTimeout(read.timeoutMs) { backend.read(read,q.invocation.target) }
+                        }
                     } catch (e: Exception) {
                         currentCoroutineContext().ensureActive()
                         val failure=when(e) {
                             is HelperFailure -> e
                             is kotlinx.coroutines.TimeoutCancellationException -> HelperFailure(HelperError.UNAVAILABLE)
+                            is CancellationException -> throw e
                             else -> throw HelperFailure(HelperError.UNEXPECTED_LOCAL_FAILURE,helperFailureDetail("engine.tool",e,"$.tool"))
                         }
                         obj("ok" to false, "reason" to if(fullAuthority) failure.detail?.stringOrNull("reason") ?: failure.code.wireCode else failure.code.name)
@@ -439,10 +471,10 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                             store.recordRunDenial(runID,operationID,receipt);result.put("receipt",receipt);emit(HelperEvent("operation",receipt))
                         }
                     }
-                    val masked = if(fullAuthority && name=="run_probe") result else redactor.redact(result, frozen.context.knownLiterals).also {if(fullAuthority) preserveHelperFactIDs(result,it,name,rules)}
-                    val bounded = if (canonical(masked).toByteArray().size <= if (name == "peer_status") 32 * 1024 else 16 * 1024) masked else obj("ok" to false, "reason" to "tooLarge")
+                    val masked = if(fullAuthority && name=="run_probe") result else (if(name=="run_shell") redactor.redactShellResult(result,frozen.context.knownLiterals) else redactor.redact(result, frozen.context.knownLiterals)).also {if(fullAuthority) preserveHelperFactIDs(result,it,name,rules)}
+                    val bounded = if (canonical(masked).toByteArray().size <= if (name == "peer_status" || name == "run_shell") 32 * 1024 else 16 * 1024) masked else obj("ok" to false, "reason" to "tooLarge")
                     val item = obj("type" to "function_call_output", "call_id" to callID, "output" to canonical(bounded))
-                    if(fullAuthority) replay.captureFact(name,bounded,rules)
+                    if(fullAuthority) replay.captureFact(name,bounded,rules,item)
                     emit(HelperEvent("readResult", obj("name" to name, "result" to bounded)))
                     history += item; save(q, history, sent, redactor, completeTurns, effort,known=frozen.context.knownLiterals)
                     if(fullAuthority && name=="ask_user" && (bounded as? JSONObject)?.optBoolean("ok")==true) {
@@ -464,10 +496,10 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                     HelperProposal("$answerID:$index", answerID, q.conversationID, display.redact(row.getString("reason"),frozen.context.knownLiterals), ValidatedChange(action.getString("id"), row.get("value"), target), expected, evidence, if (remote) observation?.getJSONObject("expectation") else null)
                 }
                 accepted.forEach { proposals[it.id] = it }
-                val shownAnswer=display.redact(answer,frozen.context.knownLiterals).also {if(fullAuthority) preserveHelperFactIDs(answer,it,"answer",rules)} as JSONObject
+                val shownAnswer=display.redact(answer,frozen.context.knownLiterals).also {if(fullAuthority) preserveHelperFactIDs(answer,it,"answer",rules,observedIDs)} as JSONObject
+                completeTurns.add(obj("questionID" to q.id,"items" to JSONArray(HelperHistory.plain(listOf(frozen.user))+answerMessage(shownAnswer)), "reasoningAllowance" to "0","route" to activeMeta.getString("route"),"payer" to payer,"outputCeiling" to activeMeta.opt("outputCeiling"),"incompleteReason" to activeMeta.opt("incompleteReason")))
                 references.attach(shownAnswer)
-                completeTurns.add(obj("questionID" to q.id,"items" to JSONArray(HelperHistory.plain(listOf(frozen.user,answerMessage(shownAnswer)))), "reasoningAllowance" to "0","route" to activeMeta.getString("route"),"payer" to payer,"outputCeiling" to activeMeta.opt("outputCeiling"),"incompleteReason" to activeMeta.opt("incompleteReason")))
-                save(q, history, sent, redactor, completeTurns, effort, answer = if(fullAuthority) shownAnswer else answer, proposals = accepted,known=frozen.context.knownLiterals)
+                save(q, history, sent, redactor, completeTurns, effort, answer = shownAnswer, proposals = accepted,known=frozen.context.knownLiterals)
                 currentCoroutineContext()[HelperInferenceWorkers.Work]?.check();currentCoroutineContext().ensureActive()
                 emit(HelperEvent("answer",shownAnswer)); accepted.forEach { emit(HelperEvent("proposal", it)) }
                 if (!fullAuthority && store.setting("applyMode") == "auto") for (p in accepted) {
@@ -482,6 +514,7 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                 return
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
+                if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
                 val failure=(e as? HelperFailure) ?: HelperFailure(HelperError.UNEXPECTED_LOCAL_FAILURE,helperFailureDetail("engine.run",e,"$"))
                 val code=failure.code
                 if(failure.detail?.optString("reason")==HelperWebSearch.REJECTION_REASON) {
@@ -497,30 +530,31 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                 if (peer!=null && (code==HelperError.PEER_ROUTE_UNAVAILABLE || versionMismatch || attachmentUnsupported)) {
                     if (!fullAuthority && rounds>0) throw HelperFailure(HelperError.PEER_ROUTE_LOST)
                     shared=sync();sharedBudget=shared
-                    val replacement=try {inference.choose(q,shared) {candidate->fitted(q,frozen.turns,frozen.user,candidate).let {it.history to it.reasoning}}}
-                        catch (replacementFailure:HelperFailure) {if(versionMismatch || attachmentUnsupported) throw failure else throw HelperFailure(HelperError.PEER_ROUTE_UNAVAILABLE,replacementFailure.detail)}
-                    peer=null;activeInferenceViaPeer=false;model=replacement;effort=model.effort(q.effort);fitted=fitted(q,frozen.turns,frozen.user,model)
+                    val replacement=try {inference.choose(q,shared,output=outputCeiling,largerThan=largerThan,finalOnly=!fullAuthority && rounds==4,replay=earlier) {candidate->fitted(q,frozen.turns,frozen.user,candidate,earlier).let {it.history to it.reasoning}}}
+                        catch (replacementFailure:HelperFailure) {throw if(versionMismatch || attachmentUnsupported || replacementFailure.code==HelperError.CREDENTIAL_REQUIRED) failure else replacementFailure}
+                    peer=null;activeInferenceViaPeer=false;model=replacement;effort=model.effort(q.effort);fitted=fitted(q,frozen.turns,frozen.user,model,earlier)
                     val left=when {versionMismatch->"versionMismatch";attachmentUnsupported->"attachmentUnsupported";else->code.wireCode}
                     store.recordPathSwitch(runID,"peer",replacement.billing.wire,left)
                     completeTurns.clear();completeTurns.addAll(fitted.turns);history.clear();history.addAll(fitted.history);reasoning=fitted.reasoning
+                    turnReasoning=0;previousInput=null;previousTextEstimate=null
                     repairNote?.let(history::add)
-                    replay=if(fullAuthority) replay.switched() else HelperReplay()
+                    replay=if(fullAuthority) replay.switched() else HelperReplay(replay.displayedAnswers)
                     activeMeta=obj("route" to model.billing.wire,"viaPeer" to false,"fellBackFrom" to "peer","fellBackReason" to left)
                     emit(HelperEvent("retrying",obj("reason" to code.wireCode,"route" to replacement.billing.wire)));emit(HelperEvent("text",""))
                     continue
                 }
                 if (peer==null && model!=null && !fellBack && HelperCredentials.canFallBack(code,model.billing)) {
                     val other=if (model.billing==HelperBilling.API_KEY) HelperBilling.CHATGPT_PLAN else HelperBilling.API_KEY
-                    val replacement=try {inference.choose(q,shared,only=other) {candidate->fitted(q,frozen.turns,frozen.user,candidate).let {it.history to it.reasoning}}} catch (_:HelperFailure) {null}
+                    val replacement=try {inference.choose(q,shared,only=other,output=outputCeiling,largerThan=largerThan,finalOnly=!fullAuthority && rounds==4,replay=earlier) {candidate->fitted(q,frozen.turns,frozen.user,candidate,earlier).let {it.history to it.reasoning}}} catch (_:HelperFailure) {null}
                     if (replacement!=null) {
                         store.recordPathSwitch(runID,model.billing.wire,other.wire,code.wireCode)
                         activeMeta=obj("route" to other.wire,"viaPeer" to false,"fellBackFrom" to model!!.billing.wire,"fellBackReason" to code.wireCode)
                         model=replacement;fellBack=true;effort=model.effort(q.effort)
-                        fitted=fitted(q,frozen.turns,frozen.user,model)
+                        fitted=fitted(q,frozen.turns,frozen.user,model,earlier)
                         completeTurns.clear();completeTurns.addAll(fitted.turns);history.clear();history.addAll(fitted.history)
                         repairNote?.let(history::add)
-                        replay=if(fullAuthority) replay.switched() else HelperReplay()
-                        turnReasoning=0;reasoning=fitted.reasoning;previousInput=null;previousTextEstimate=null;outputCeiling=12000;largerThan=null
+                        replay=if(fullAuthority) replay.switched() else HelperReplay(replay.displayedAnswers)
+                        turnReasoning=0;reasoning=fitted.reasoning;previousInput=null;previousTextEstimate=null
                         emit(HelperEvent("retrying",obj("reason" to code.wireCode,"route" to other.wire)));emit(HelperEvent("text",""));continue
                     }
                 }
@@ -630,7 +664,8 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                     if(!peerActionsAvailable()) return obj("ok" to false,"state" to "notDone","reason" to "otherDevice")
                     val receipt=peerAction?.invoke(id,values.get("value"),q.conversationID,runID) ?: throw HelperFailure(HelperError.UNAVAILABLE)
                     emit(HelperEvent("operation",receipt))
-                    return obj("ok" to (receipt.optString("state") !in setOf("refusedBeforeStart","cancelledBeforeStart","needsUser")),"reason" to if(receipt.optString("state")=="needsUser") "needsUserOnPeer" else JSONObject.NULL,
+                    val applied=resultGroup(receipt) == "done" && receipt.optJSONArray("restore").let {it == null || it.length() == 0}
+                    return obj("ok" to applied,"reason" to if(receipt.optString("state")=="needsUser") "needsUserOnPeer" else JSONObject.NULL,
                         "receipt" to receipt,"restore" to (receipt.optJSONArray("restore") ?: JSONArray()),"observationIDs" to (receipt.optJSONArray("observationIDs") ?: JSONArray()))
                 }
                 val before=if(definition.getString("kind")=="setting") backend.snapshot(definition.getJSONArray("groups").getString(0),q.invocation.target) else null
@@ -644,7 +679,7 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
                 }
                 if(receipt.has("operationID")) {
                     emit(HelperEvent("operation",receipt))
-                    obj("ok" to true,"receipt" to receipt,"restore" to JSONArray(listOfNotNull(receipt.optJSONObject("restore"))),"observationIDs" to (receipt.optJSONArray("observationIDs") ?: JSONArray()))
+                    obj("ok" to (resultGroup(receipt) == "done"),"receipt" to receipt,"restore" to JSONArray(listOfNotNull(receipt.optJSONObject("restore"))),"observationIDs" to (receipt.optJSONArray("observationIDs") ?: JSONArray()))
                 } else receipt
             }
             "ask_user" -> store.startRunTool(runID) {obj("ok" to true,"ask_user" to obj("question" to args.getString("question"),"choices" to args.getJSONArray("choices")))}
@@ -688,53 +723,87 @@ internal class HelperEngine(val store: HelperStore, private val rules: HelperRul
         conversation.put("updatedAtUtcMs",clock.utc().toString()).put("questionID",q.id).put("answer",safe)
         conversation.put("proposals",JSONArray(cards.map {obj("id" to it.id,"actionID" to it.change.actionID,"value" to redactor.redact(it.change.value),"reason" to it.reason)}))
         val turns=conversation.optJSONArray("turns") ?: JSONArray()
-        turns.put(obj("questionID" to q.id,"answerMeta" to meta,"items" to JSONArray(HelperHistory.plain(listOf(original,answerMessage(safe)))),"reasoningAllowance" to "0"))
+        turns.put(obj("questionID" to q.id,"answerMeta" to meta,"items" to JSONArray(HelperHistory.plain(listOf(original))+answerMessage(safe)),"reasoningAllowance" to "0"))
         conversation.put("turns",turns)
         if(askUser!=null) store.finishRunAnswer(runID,q.conversationID,conversation,reason) else store.saveConversation(q.conversationID,conversation)
         store.saveCorrespondence(q.conversationID,redactor.correspondence)
         emit(HelperEvent("answer",safe))
     }
     private fun answerMessage(answer:JSONObject)=obj("role" to "assistant","content" to JSONArray(listOf(obj("type" to "output_text","text" to canonical(answer)))))
+    private fun resultGroup(receipt:JSONObject):String {
+        val state=receipt.receiptState()
+        return when {
+            state=="unknown" -> "notVerified"
+            state in setOf("accepted","prepared","applying") -> "notDone"
+            state in setOf("failed","conflict") || receipt.optString("verification") in setOf("failed","timedOut") -> "failed"
+            receipt.optString("completion")=="unknown" || receipt.optString("verification") in setOf("notVerified","unavailable","pending") -> "notVerified"
+            state=="noOp" && receipt.optString("completion")=="partial" -> "notDone"
+            state in setOf("applied","reverted","noOp") -> "done"
+            else -> "notDone"
+        }
+    }
     private fun runSummary(run:HelperRunRecord,reason:String):JSONObject {
         val summary=obj("runID" to run.runID,"endReason" to reason,"done" to JSONArray(),"failed" to JSONArray(),"notVerified" to JSONArray(),"notDone" to JSONArray())
-        for(operation in run.operations.filter {it.kind in setOf("mutation","restore","shell")}) {
+        for(operation in run.operations.filter {it.kind in CHANGING}) {
             val receipt=operation.receipt ?: obj("operationID" to operation.operationID,"state" to operation.state)
-            val key=when {
-                receipt.optString("state")=="unknown" -> "notVerified"
-                receipt.optString("state") in setOf("accepted","prepared","applying") -> "notDone"
-                receipt.optString("state") in setOf("failed","conflict") || receipt.optString("verification") in setOf("failed","timedOut") -> "failed"
-                receipt.optString("verification") in setOf("notVerified","unavailable","pending") -> "notVerified"
-                receipt.optString("state") in setOf("applied","reverted","noOp") -> "done"
-                else -> "notDone"
-            }
-            summary.getJSONArray(key).put(receipt)
+            summary.getJSONArray(resultGroup(receipt)).put(receipt)
         }
         return summary
     }
+    private fun earlierInput(item:Any):Any {
+        if(item !is JSONObject || item.optString("role")!="user") return item
+        val parts=item.optJSONArray("content") ?: return item
+        var changed:JSONArray?=null
+        for(i in 0 until parts.length()) {
+            val part=parts.optJSONObject(i) ?: continue
+            if(!part.has(HelperAttachmentReference.ID_KEY)) continue
+            val text=part.optString("text")
+            if(!text.startsWith(MISSING_ATTACHMENT)) continue
+            if(changed==null) changed=JSONArray(parts.values())
+            changed.put(i,obj("type" to "input_text","text" to text.removePrefix(MISSING_ATTACHMENT)))
+        }
+        return if(changed==null) item else item.copy().put("content",changed)
+    }
+    private fun earlierHistory(turns:List<JSONObject>) = HelperHistory.replay(turns,HelperHistory::displayed).map(::earlierInput)
+
     private data class Fitted(val turns:List<JSONObject>,val history:List<Any>,val reasoning:Long)
-    private suspend fun fitted(q:HelperQuestion,turns:List<JSONObject>,user:JSONObject,model:HelperRouteModel,fullAuthority:Boolean=activeFullAuthority):Fitted {
+    private suspend fun fitted(q:HelperQuestion,turns:List<JSONObject>,user:JSONObject,model:HelperRouteModel,replay:HelperReplay,fullAuthority:Boolean=activeFullAuthority):Fitted {
         val kept=turns.toMutableList()
         val builder=HelperRequestBuilder(rules,rules.actions.map {it.getString("id")}.toSet(),fullAuthority,includePeerActions=peerActionsAvailable(),webSearchEnabled=store.setting("webSearchEnabled") as Boolean)
         while (true) {
-            val history=HelperHistory.replay(kept)+user
+            val history=earlierHistory(kept)+user
             val reasoning=0L
-            val body=model.body(builder,model.effort(q.effort),history)
+            val body=model.body(builder,model.effort(q.effort),history,replay=replay)
             if (HelperRequestBuilder.estimate(body,reasoning)+builder.estimatedSearchInput()<=model.inputLimit) return Fitted(kept.toList(),history,reasoning)
             if (kept.isEmpty()) throw HelperFailure(HelperError.INPUT_LIMIT);kept.removeAt(0)
         }
     }
     private fun metadata(q: HelperQuestion, effort: String?)=activeMeta.copy().put("model",q.model).put("requestedEffort",q.effort).put("sentEffort",effort ?: JSONObject.NULL)
         .apply {if(!optBoolean("viaPeer")) put("effortRejected",optBoolean("effortRejected"))}
-    private suspend fun save(q: HelperQuestion, history: List<Any>, sent: List<Any>, redactor: HelperRedactor, turns: List<JSONObject>, sentEffort: String?, terminal: JSONObject? = null, answer: JSONObject? = null, proposals: List<HelperProposal> = emptyList(), known: Map<String,String> = emptyMap()) {
+    private suspend fun save(q: HelperQuestion, history: List<Any>, sent: List<JSONObject>, redactor: HelperRedactor, turns: List<JSONObject>, sentEffort: String?, terminal: JSONObject? = null, answer: JSONObject? = null, proposals: List<HelperProposal> = emptyList(), known: Map<String,String> = emptyMap()) {
         val display=HelperRedactor(redactor.correspondence.toMutableMap(),source=redactor.source)
+        val answers=HelperHistory.answers(turns)
+        fun mask(value:Any)=HelperAttachmentReference.redactedProviderInput(value,display,known)
         val retainedProposals=(activeRun?.let {loopProposals[it]}.orEmpty()+proposals).distinctBy {it.id}
-        val savedTurns=turns.map {turn->turn.copy().put("items",HelperAttachmentReference.redactedProviderInput(JSONArray(HelperHistory.plain(turn.getJSONArray("items").values())),display,known)).put("reasoningAllowance","0")
-            .also {if(it.optString("questionID")==q.id) it.put("answerMeta",metadata(q,sentEffort))}}
+        val savedTurns=turns.map {turn->
+            val current=turn.optString("questionID")==q.id
+            val items=turn.getJSONArray("items").values().filterIsInstance<JSONObject>()
+            val user=HelperHistory.plain(items.filter {it.optString("role")=="user"})
+            val saved=HelperAttachmentReference.redactedProviderInput(JSONArray(user),display,known) as JSONArray
+            items.lastOrNull {it.optString("role")=="assistant"}?.let {saved.put(it)}
+            turn.copy().put("items",saved).put("reasoningAllowance","0").also {if(current) it.put("answerMeta",metadata(q,sentEffort))}
+        }
         store.saveCorrespondence(q.conversationID, redactor.correspondence)
         store.saveConversation(q.conversationID, obj("version" to 1, "updatedAtUtcMs" to clock.utc().toString(), "questionID" to q.id,
-            "model" to q.model, "effort" to q.effort, "answerMeta" to metadata(q,sentEffort), "history" to HelperAttachmentReference.redactedProviderInput(JSONArray(history),display,known), "sent" to HelperAttachmentReference.redactedProviderInput(JSONArray(sent),display,known), "turns" to JSONArray(savedTurns), "terminal" to terminal?.let {display.redact(it,known)}, "answer" to answer?.let {raw->(display.redact(raw,known) as JSONObject).also {if(activeFullAuthority) preserveHelperFactIDs(raw,it,"answer",rules);HelperAnswerReferences.parse(raw).attach(it)}}, "proposals" to JSONArray(retainedProposals.map { obj("id" to it.id, "actionID" to it.change.actionID, "value" to display.redact(it.change.value,known)) })))
+            "model" to q.model, "effort" to q.effort, "answerMeta" to metadata(q,sentEffort),
+            "history" to JSONArray(HelperHistory.redacted(history,answers,::mask)),
+            "sent" to JSONArray(sent.map {HelperHistory.redactedRequest(it,answers,::mask)}),
+            "turns" to JSONArray(savedTurns), "terminal" to terminal?.let {display.redact(it,known)}, "answer" to answer, "proposals" to JSONArray(retainedProposals.map { obj("id" to it.id, "actionID" to it.change.actionID, "value" to display.redact(it.change.value,known)) })))
     }
 }
+
+private val CHANGING = setOf("mutation","restore","shell")
+private const val MISSING_ATTACHMENT = "Doppel attachment: \n"
 
 private fun helperAttachmentPreview(value:Any):Any=when(value) {
     is JSONObject-> {

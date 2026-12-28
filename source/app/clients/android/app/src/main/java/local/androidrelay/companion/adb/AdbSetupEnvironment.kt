@@ -1,16 +1,11 @@
 package local.androidrelay.companion.adb
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings
-import local.androidrelay.companion.clipboard.NativeClipboardBridge
+import local.androidrelay.companion.product.PhoneNetwork
 
-internal fun phoneOnWifi(context: Context): Boolean {
-    val cm = context.getSystemService(ConnectivityManager::class.java)
-    return cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
-}
+internal fun phoneOnWifi(context: Context): Boolean = PhoneNetwork.clientLinks(context).isNotEmpty()
 
 internal fun adbSetupState(context: Context): AdbSetupGuide.Input {
     val readiness = OnDeviceAdb.screenReadiness(context)

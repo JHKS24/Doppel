@@ -2,13 +2,36 @@ package local.androidrelay.companion.product
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.NetworkCapabilities
 import local.androidrelay.companion.UiText
+import local.androidrelay.companion.bridge.NativeLANRuntime
+import local.androidrelay.companion.bridge.isLANClient
 
 internal object PhoneNetwork {
+    fun active(context: Context, cm: ConnectivityManager): NetworkCapabilities? {
+        val network = cm.activeNetwork ?: return null
+        val caps = cm.getNetworkCapabilities(network) ?: return null
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return caps
+        return caps.takeIf { it.isLANClient(cm.getLinkProperties(network)?.interfaceName, NativeLANRuntime.tethered(context)) }
+    }
+
+    @Suppress("DEPRECATION")
+    fun clientLinks(context: Context, includeEthernet: Boolean = false): List<LinkProperties> {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val tethered = NativeLANRuntime.tethered(context)
+        return cm.allNetworks.mapNotNull { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !(includeEthernet && caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) return@mapNotNull null
+            cm.getLinkProperties(network)?.takeIf { caps.isLANClient(it.interfaceName, tethered) }
+        }
+    }
+
     fun kind(context: Context): ProductNetworkKind {
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
-        val network = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+        val network = active(context, connectivity)
         fun over(transport: Int) = network?.hasTransport(transport) == true
         return ProductNetworkKind.from(network != null, over(NetworkCapabilities.TRANSPORT_CELLULAR),
             over(NetworkCapabilities.TRANSPORT_WIFI), over(NetworkCapabilities.TRANSPORT_ETHERNET), over(NetworkCapabilities.TRANSPORT_VPN))

@@ -77,6 +77,7 @@ struct DoppMemoryEditor: View {
     let collections: ProductCollections?
     private let correspondents: DoppCorrespondents
     @State var memory: DoppMemory
+    @State private var original: DoppMemory
     @State private var device: String?
     @State private var saving = false
     @State private var error: String?
@@ -107,6 +108,7 @@ struct DoppMemoryEditor: View {
         if let profile = draft.currentProfile { draft.adoptApps(profile) }
         draft.apps.sort(by: DoppApp.ordered)
         _memory = State(initialValue: draft)
+        _original = State(initialValue: memory)
         _device = State(initialValue: agent.book?.device)
     }
 
@@ -231,7 +233,7 @@ struct DoppMemoryEditor: View {
                             if app.enabled {
                                 DoppPriorityPicker(name: L10n.render("이 앱 중요도"), priority: $app.priority)
                             }
-                            Toggle(L10n.render("\(name) 알림 읽기"), isOn: $app.enabled).labelsHidden().settingsSwitch()
+                            Toggle(L10n.render("\(name) 알림 읽기"), isOn: $app.enabled).settingsSwitchOnly()
                         }
                     }
                 } header: {
@@ -276,7 +278,7 @@ struct DoppMemoryEditor: View {
                 Spacer()
                 Button(L10n.render("취소")) { dismiss() }.relayCancelAction()
                 Button(L10n.render("저장")) {
-                    if let id = Self.unnamed(memory, original: agent.auto.memory) {
+                    if let id = Self.unnamed(memory, original: original) {
                         focusedName = id
                         error = L10n.render("이름을 적어 주세요.")
                         return
@@ -284,7 +286,7 @@ struct DoppMemoryEditor: View {
                     let saved = Self.cleaned(memory)
                     saving = true
                     Task {
-                        if let device, await agent.setMemory(saved, for: device) {
+                        if let device, await agent.setMemory(saved, for: device, original: original) {
                             dismiss()
                         } else {
                             error = agent.issue ?? ProductError.changedDevice.localizedDescription

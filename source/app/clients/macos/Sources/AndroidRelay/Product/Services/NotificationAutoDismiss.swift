@@ -13,7 +13,10 @@ struct NotificationAutoDismissRule: Codable, Equatable, Identifiable {
     }
 }
 enum NotificationAutoDismissPolicy {
-    static func matches(_ rule: NotificationAutoDismissRule, _ item: AndroidNotificationSnapshot) -> Bool {
+    static func matches(
+        _ rule: NotificationAutoDismissRule, _ item: AndroidNotificationSnapshot,
+        preview: NotificationPreviewPolicy = .showContent
+    ) -> Bool {
         guard rule.isEnabled, rule.isValid, item.isDismissible, !item.isContinuousStatus,
             !NotificationListSnapshot.isRetainedStatus(item),
             item.packageName != RelayIdentity.current.companionPackage,
@@ -23,7 +26,8 @@ enum NotificationAutoDismissPolicy {
         let keyword = rule.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         let titleOnly =
             item.fieldsV2?.visibility == .secret
-            || (item.fieldsV2?.visibility != .public && item.fieldsV2?.publicVersion != nil)
+            || (item.fieldsV2?.visibility != .public
+                && item.fieldsV2?.publicVersion != nil && !item.permitsFullContentPreview(preview))
         return item.title.localizedCaseInsensitiveContains(keyword)
             || (!titleOnly && item.body.localizedCaseInsensitiveContains(keyword))
     }

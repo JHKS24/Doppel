@@ -21,7 +21,7 @@ internal object NotificationPrivacyPolicy {
             (value["actions"] as? List<*>)?.filter { (it as? Map<*, *>)?.get("kind") != "action" }.orEmpty())
         val safeFields = if (fields != null) mapOf("fieldsV2" to
             ((if (visibility == "private") fields else fields - "publicVersion") + ("imageStatus" to "restricted"))) else emptyMap()
-        return value + mapOf("title" to title, "body" to body, "hasExpandedContent" to false) + actions + safeFields
+        return value - "ownReply" + mapOf("title" to title, "body" to body, "hasExpandedContent" to false, "contentHidden" to true) + actions + safeFields
     }
     fun payload(value: Map<String, Any?>, forced: Boolean = false): Map<String, Any?> = when {
         value["type"] == "notificationRetentionPage" -> value + ("items" to (value["items"] as List<*>).map { item ->

@@ -12,7 +12,7 @@ public actor PhoneMediaRanges {
         size: Int64, authorized: @escaping @Sendable () async -> Bool,
         source: @escaping @Sendable (Int64, Int) async throws -> Data
     ) throws {
-        guard (1...PhoneMediaContract.maximumSize).contains(size) else { throw PhoneMediaError.invalid }
+        guard size > 0 else { throw PhoneMediaError.invalid }
         self.size = size
         self.authorized = authorized
         self.broker = .init(source: { offset, count in

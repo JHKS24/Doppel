@@ -23,6 +23,15 @@ struct NotificationViewingState {
         selectDevice(deviceID)
     }
 
+    static func remove(device: String, defaults: UserDefaults) {
+        for key in [deviceDefaultsKey, seenKey, archiveKey] {
+            guard var devices = defaults.dictionary(forKey: key), devices.removeValue(forKey: device) != nil else {
+                continue
+            }
+            if devices.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(devices, forKey: key) }
+        }
+    }
+
     mutating func selectDevice(_ deviceID: String?) {
         self.deviceID = deviceID
         lastViewed = nil
@@ -85,11 +94,15 @@ struct NotificationViewingState {
         defaults.set(values, forKey: Self.deviceDefaultsKey)
     }
 
-    mutating func markViewed(_ notifications: [AndroidNotificationSnapshot], at date: Date) {
+    mutating func markViewed(
+        _ notifications: [AndroidNotificationSnapshot], among inventory: [AndroidNotificationSnapshot] = [],
+        at date: Date
+    ) {
         markViewed(at: date)
         guard let deviceID else { return }
-        seen = Dictionary(
-            notifications.prefix(10_000).map { ($0.id, $0.seenRevision) }, uniquingKeysWith: { _, new in new })
+        let present = Set(inventory.prefix(10_000).map(\.id))
+        seen = seen.filter { present.contains($0.key) }
+            .merging(notifications.prefix(10_000).map { ($0.id, $0.seenRevision) }, uniquingKeysWith: { _, new in new })
         var devices = defaults.dictionary(forKey: Self.seenKey) ?? [:]
         devices[deviceID] = seen
         defaults.set(devices, forKey: Self.seenKey)

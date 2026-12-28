@@ -222,7 +222,7 @@ struct DoppRecordRow: View {
                 Button(r.kind == .spam ? L10n.render("스팸 아님") : L10n.render("광고 아님")) {
                     Task { await agent.correct(r, r.kind == .spam ? .notSpam : .notAd, collections: collections) }
                 }
-            } else if let entry, entry.canRemind(at: now) {
+            } else if let entry, entry.canRemind(at: now, calendar: calendar) {
                 Button(L10n.render("미리 알림 추가"), systemImage: "plus") { Task { await agent.remindAuto(entry.id) } }
             } else if let onTime, let entry, entry.takesTime {
                 Button(L10n.render("미리 알림 추가"), systemImage: "plus") { onTime(entry) }
@@ -238,12 +238,12 @@ struct DoppRecordRow: View {
 }
 
 enum DoppTimeChoice: Identifiable {
-    case meet(DoppSortedNotice), remind(DoppAutoEntry)
+    case meet(DoppSortedNotice), remind(DoppAutoEntry), reschedule(DoppAutoEntry)
 
     var id: UUID {
         switch self {
         case .meet(let record): record.id
-        case .remind(let entry): entry.id
+        case .remind(let entry), .reschedule(let entry): entry.id
         }
     }
 
@@ -251,20 +251,21 @@ enum DoppTimeChoice: Identifiable {
         switch self {
         case .meet: L10n.render("만날 시각")
         case .remind: L10n.render("언제 알릴까요?")
+        case .reschedule: L10n.render("시각 바꾸기")
         }
     }
 
     var detail: String? {
         switch self {
         case .meet(let record): record.related
-        case .remind(let entry): entry.title
+        case .remind(let entry), .reschedule(let entry): entry.title
         }
     }
 
     func start(now: Date) -> Date {
         switch self {
         case .meet(let record): record.relatedDue ?? now
-        case .remind(let entry): max(entry.due ?? now, now)
+        case .remind(let entry), .reschedule(let entry): max(entry.due ?? now, now)
         }
     }
 
@@ -272,6 +273,8 @@ enum DoppTimeChoice: Identifiable {
         switch self {
         case .meet(let record): await agent.meetCall(record.id, at: at)
         case .remind(let entry): await agent.remindAt(entry.id, at: at)
+        case .reschedule(let entry):
+            await agent.reschedule(entry.id, at: agent.calendar.dateInterval(of: .minute, for: at)?.start ?? at)
         }
     }
 }
@@ -296,7 +299,11 @@ struct DoppMeetSheet: View {
             HStack {
                 Spacer()
                 Button(L10n.render("취소")) { close() }.relayCancelAction()
-                Button(L10n.render("추가"), systemImage: "plus", action: add).relayDefaultAction()
+                if case .reschedule = choice {
+                    Button(L10n.render("저장"), action: add).relayDefaultAction()
+                } else {
+                    Button(L10n.render("추가"), systemImage: "plus", action: add).relayDefaultAction()
+                }
             }
         }.padding(RelayMetrics.Spacing.xxl).frame(width: 380).disabled(adding)
             .staysWhenChanged(at, saving: adding)

@@ -17,11 +17,13 @@ internal object ProductScreenGuardStatus {
         { task -> Thread(task, "screen-guard-status").apply { isDaemon = true } })
 
     fun read(context: Context): JSONObject = read(
-        serviceEnabled = serviceEnabled(
-            Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0),
-            Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)),
+        serviceEnabled = serviceEnabled(context),
         sdkReady = Build.VERSION.SDK_INT >= 34
     ) { GuardClient.call(context, "status") }
+
+    fun serviceEnabled(context: Context): Boolean = serviceEnabled(
+        Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0),
+        Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES))
 
     internal fun serviceEnabled(enabled: Int, services: String?): Boolean = enabled == 1 &&
         services.orEmpty().split(':').any {

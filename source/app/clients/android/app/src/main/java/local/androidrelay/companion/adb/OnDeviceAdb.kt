@@ -16,6 +16,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import io.github.muntashirakon.adb.CancellableAdbConnection
 import io.github.muntashirakon.adb.CancellablePairingConnection
+import local.androidrelay.companion.bridge.NativeLANRuntime
+import local.androidrelay.companion.bridge.isLANClient
 import local.androidrelay.companion.clipboard.NativeClipboardBridge
 import local.androidrelay.companion.product.ProductSettings
 import local.androidrelay.companion.product.ProductSignals
@@ -233,12 +235,14 @@ object OnDeviceAdb {
                 if (RetainedUpdateHandoffStore.read(c) == null) recover(c, freshEvent = true, deferIfBusy = true)
             },minOf(8_000L,retainedShellRemaining(receipt.profile.expires,SystemClock.elapsedRealtime())))
         }
-        runCatching { c.getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
+        val cm = c.getSystemService(ConnectivityManager::class.java)
+        runCatching { cm.registerNetworkCallback(
             NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
             object : ConnectivityManager.NetworkCallback() {
                 private val readyNetworks = mutableMapOf<Network, String>()
                 override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) { main.post {
                     if (properties.linkAddresses.isEmpty()) return@post
+                    if (cm.getNetworkCapabilities(network)?.isLANClient(properties.interfaceName, NativeLANRuntime.tethered(c)) != true) return@post
                     val address = properties.linkAddresses.firstOrNull { it.address is java.net.Inet4Address }
                         ?.address?.hostAddress.orEmpty()
                     if (readyNetworks.put(network, address) == address) return@post
@@ -305,7 +309,7 @@ object OnDeviceAdb {
         if (active != null || busy.get()) return
         macListenerPort = 0
         if (!trustRefused && isConfigured(context)) return
-        if (!wirelessAvailable(context) || !ProductSettings(context).connected) return
+        if (!canSearch(context) || !ProductSettings(context).connected) return
         if (!trustRefused && NativeClipboardBridge.wirelessAdbPort() != 0) return
         val discovery = LocalAdbDiscovery(context, "_adb-tls-connect._tcp.")
         active = discovery
@@ -559,7 +563,7 @@ object OnDeviceAdb {
                     throw ShellBootstrapRequired(IllegalStateException("unavailable"))
                 launch(c, ticket, port) { if (explicit) approveGateway(c, peer) }
             }, requireBroker = { approved() && ProductSettings(c).allows("screen") },
-            refreshAdb = { !refused && (explicit && port > 0 || !isConfigured(c) || approved() && wirelessAvailable(c) && !isReady(c)) })
+            refreshAdb = { !refused && (explicit && port > 0 || !isConfigured(c) || approved() && !isReady(c) && canSearch(c)) })
         if (!recovery.needsRecovery(explicit,
                 !ProductSettings(c).allows("clipboard") || NativeClipboardBridge.locallyOwned)) {
             worker.execute { WirelessAdbBootSettings.prepare(c) }

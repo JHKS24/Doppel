@@ -42,19 +42,20 @@ import Foundation
         let message = destination?.section == .messages
         guard quick || !number.isEmpty || (message && parts?.queryItems?.contains(where: { $0.name == "body" }) == true)
         else { return false }
-        let validNumber = number.isEmpty || PhoneRecipient.validated(number, forMessage: message) != nil
         if message {
+            let validNumber = number.isEmpty || PhoneRecipient.validated(number) != nil
             let bodies = parts?.queryItems?.filter { $0.name == "body" } ?? []
             let validBody = bodies.count <= 1 && (bodies.first?.value?.utf16.count ?? 0) <= 10_000
             rejectedMessage = !validNumber ? .number : !validBody ? .body : nil
             if rejectedMessage == nil {
                 pendingMessage = Message(number: number, body: bodies.first?.value ?? "", device: identity())
                 applyMessagePrefill()
-            } else if model.composeNumber == nil {
-                model.beginMessage(to: model.newMessageRecipient)
+            } else {
+                discardPendingMessage()
+                if model.composeNumber == nil { model.beginMessage(to: model.newMessageRecipient) }
             }
             presentMessage()
-        } else if validNumber {
+        } else {
             pendingDial = number.isEmpty ? nil : Dial(number: number, device: identity(), generation: generation)
             presentDial(number)
         }
@@ -74,7 +75,10 @@ import Foundation
         guard let pending = pendingMessage, pending.device == identity(),
             replacingDraft || (model.messagePersistenceFailure == nil && !model.hasDraft(for: model.newMessageDraftKey))
         else { return }
-        if replacingDraft { model.newMessageAttachments.reset() }
+        if replacingDraft {
+            model.newMessageComposition.commit()
+            model.newMessageAttachments.reset()
+        }
         model.beginMessage(to: pending.number)
         model.newMessageRecipient = pending.number
         model.newMessageDraft = pending.body

@@ -34,20 +34,16 @@ import Foundation
     }
     @Published private(set) var commandNotices: [String: CommandNotice] = [:]
     private var confirmedMedia: [ProductMedia] = []
+    private var confirmedAt: ContinuousClock.Instant?
     private var confirmedTimelines: [String: MediaPlaybackTimeline] = [:]
     private var predictions: [String: MediaCommandPrediction] = [:]
     private var commandDeadlines: [String: Task<Void, Never>] = [:]
     private var confirmationReads: [String: Task<Void, Never>] = [:]
     private var commandSends: [String: (token: UUID, task: Task<ProductReceipt?, Never>)] = [:]
     private var requestedCommands = Set<UUID>()
-    private struct SkipTarget {
-        let action: MediaCommandPrediction.Action
-        var count: Int
-    }
-    private var skipTargets: [String: [UUID: SkipTarget]] = [:]
-    private var trackChangeCounts: [String: Int] = [:]
+    private var skipTargets: [String: [UUID: Int64]] = [:]
     private let confirmationTimeout: Duration
-    private let confirmationSleep: (Duration) async throws -> Void
+    private let sleep: @MainActor (Duration) async throws -> Void
     @Published private(set) var hiddenMedia = Set<ProductMedia.TrackKey>()
     @Published private(set) var selectedMediaID: String?
     @Published private(set) var mediaArtwork: [ProductMedia.ArtworkKey: NSImage] = [:]
@@ -62,7 +58,8 @@ import Foundation
     private var mediaGeneration = UUID()
     private var mediaArtworkLoading: [ProductMedia.ArtworkKey: (id: UUID, task: Task<Void, Never>)] = [:]
     private var mediaArtworkMissing = Set<ProductMedia.ArtworkKey>()
-    private var mediaArtworkRetries: [ProductMedia.ArtworkKey: (failures: Int, after: ContinuousClock.Instant)] = [:]
+    private var mediaArtworkRetries:
+        [ProductMedia.ArtworkKey: (failures: Int, after: ContinuousClock.Instant, task: Task<Void, Never>?)] = [:]
     private var mediaArtworkData: [ProductMedia.ArtworkTrackKey: Data] = [:]
     private var mediaDeviceID: String?
     private let service: ProductService
@@ -76,13 +73,13 @@ import Foundation
         service: ProductService,
         monotonicNow: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
         confirmationTimeout: Duration = .seconds(5),
-        confirmationSleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        confirmationSleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         decodeMediaArtwork: @escaping (Data) async -> NSImage? = ShellMediaArtworkDecoder.decode
     ) {
         self.service = service
         self.monotonicNow = monotonicNow
         self.confirmationTimeout = confirmationTimeout
-        self.confirmationSleep = confirmationSleep
+        self.sleep = confirmationSleep
         self.decodeMediaArtwork = decodeMediaArtwork
     }
 
@@ -110,11 +107,11 @@ import Foundation
         confirmationRefreshRequested = false
         commandNotices = [:]
         skipTargets = [:]
-        trackChangeCounts = [:]
         predictions = [:]
         confirmedMedia = []
         confirmedTimelines = [:]
         mediaArtworkLoading.values.forEach { $0.task.cancel() }
+        mediaArtworkRetries.values.forEach { $0.task?.cancel() }
         mediaArtworkLoading = [:]
         mediaArtworkData = [:]
         mediaArtworkMissing = []
@@ -202,25 +199,18 @@ import Foundation
                 let incoming = data.granted ? data.sessions.uniqueIdentities() : []
                 let byID = Dictionary(uniqueKeysWithValues: incoming.map { ($0.id, $0) })
                 for (id, notice) in commandNotices {
-                    guard let baseline = notice.baseline else { continue }
-                    let sample = byID[baseline.id]
-                    if sample?.trackKey != baseline.trackKey || sample?.playing != baseline.playing
-                        || sample?.actions != baseline.actions
+                    let sample = byID[id]
+                    let baseline = notice.baseline
+                    if sample?.trackKey != baseline?.trackKey || sample?.playing != baseline?.playing
+                        || sample?.actions != baseline?.actions
                     {
                         dismissMediaCommandNotice(id: id)
                     }
                 }
                 let previous = Dictionary(confirmedMedia.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
                 for item in incoming {
-                    guard let old = previous[item.id] else { continue }
-                    let restart =
-                        skipTargets[item.id]?.values.contains { $0.action == .previous } == true
-                        && (old.positionMilliseconds ?? 0) > 1_000 && (item.positionMilliseconds ?? Int64.max) <= 1_000
-                    if old.trackKey != item.trackKey || restart {
-                        trackChangeCounts[item.id, default: 0] += 1
-                        let count = trackChangeCounts[item.id, default: 0]
-                        skipTargets[item.id] = skipTargets[item.id]?.filter { $0.value.count > count }
-                    }
+                    guard let count = item.trackChangeCount else { continue }
+                    skipTargets[item.id] = skipTargets[item.id]?.filter { $0.value > count }
                 }
                 let priorTimelines = confirmedTimelines
                 confirmedTimelines = Dictionary(
@@ -233,13 +223,13 @@ import Foundation
                         return (item.id, MediaPlaybackTimeline(item, sampledAt: receivedAt))
                     }, uniquingKeysWith: { _, latest in latest })
                 confirmedMedia = incoming
+                confirmedAt = receivedAt
                 for (id, command) in predictions where commandsAtRead[id] == command.token {
                     if let sample = byID[id] {
                         if command.isSuperseded(by: sample) {
                             finishCommand(id, token: command.token, result: "superseded")
                         } else if receiptsAtRead.contains(command.token),
-                            command.confirms(
-                                sample, at: receivedAt, trackChangeCount: trackChangeCounts[id, default: 0])
+                            command.confirms(sample, at: receivedAt)
                         {
                             finishCommand(id, token: command.token, result: "confirmed")
                         }
@@ -258,7 +248,9 @@ import Foundation
                     mediaArtworkLoading.removeValue(forKey: key)?.task.cancel()
                 }
                 mediaArtworkMissing.formIntersection(activeKeys)
-                mediaArtworkRetries = mediaArtworkRetries.filter { activeKeys.contains($0.key) }
+                for key in mediaArtworkRetries.keys.filter({ !activeKeys.contains($0) }) {
+                    mediaArtworkRetries.removeValue(forKey: key)?.task?.cancel()
+                }
                 hiddenMedia.formIntersection(media.map(\.trackKey))
                 let retained = mediaArtwork.filter { activeArtwork.contains($0.key.track) }
                 if retained.count != mediaArtwork.count { mediaArtwork = retained }
@@ -321,43 +313,50 @@ import Foundation
             }
             var parameters = ["id": item.id, "title": item.title, "artist": item.artist]
             parameters["revision"] = item.artworkRevision
+            @MainActor func isCurrent() -> Bool {
+                !Task.isCancelled && generation == self.mediaGeneration && target == self.service.status?.deviceID
+                    && self.service.allows(.notifications) && self.media.contains(where: { $0.artworkKey == key })
+            }
             do {
                 let value: ProductMediaArtwork = try await service.request(
                     "mediaArtwork", parameters: parameters, feature: .notifications, target: target)
-                guard !Task.isCancelled, generation == mediaGeneration, target == service.status?.deviceID,
-                    service.allows(.notifications), media.contains(where: { $0.artworkKey == key }),
-                    value.id == item.id
-                else { return }
+                guard isCurrent(), value.id == item.id else { return }
                 if value.png.isEmpty {
                     mediaArtworkMissing.insert(key)
-                    mediaArtworkRetries.removeValue(forKey: key)
+                    mediaArtworkRetries.removeValue(forKey: key)?.task?.cancel()
                     return
                 }
-                if mediaArtworkData[item.artworkTrackKey] == value.png, let image = mediaArtwork(for: item) {
-                    var next = mediaArtwork.filter { $0.key.track != item.artworkTrackKey }
-                    next[key] = image
-                    mediaArtwork = next
-                    mediaArtworkRetries.removeValue(forKey: key)
-                    return
+                let image: NSImage
+                if mediaArtworkData[item.artworkTrackKey] == value.png, let cached = mediaArtwork(for: item) {
+                    image = cached
+                } else {
+                    guard let decoded = await decodeMediaArtwork(value.png) else {
+                        throw ProductError.remote("artwork_unavailable")
+                    }
+                    guard isCurrent() else { return }
+                    image = decoded
+                    mediaArtworkData[item.artworkTrackKey] = value.png
                 }
-                guard let image = await decodeMediaArtwork(value.png) else {
-                    throw ProductError.remote("artwork_unavailable")
-                }
-                guard !Task.isCancelled, generation == mediaGeneration, target == service.status?.deviceID,
-                    service.allows(.notifications), media.contains(where: { $0.artworkKey == key })
-                else { return }
                 var next = mediaArtwork.filter { $0.key.track != item.artworkTrackKey }
                 next[key] = image
-                mediaArtworkData[item.artworkTrackKey] = value.png
-                mediaArtworkRetries.removeValue(forKey: key)
+                mediaArtworkRetries.removeValue(forKey: key)?.task?.cancel()
                 mediaArtwork = next
             } catch {
-                guard !Task.isCancelled, generation == mediaGeneration,
-                    target == service.status?.deviceID, media.contains(where: { $0.artworkKey == key })
-                else { return }
+                guard isCurrent() else { return }
                 let failures = min(Self.artworkRetryMaximum, (mediaArtworkRetries[key]?.failures ?? 0) + 1)
-                let delay = min(Self.artworkRetryCeiling, Self.artworkRetryBase * (1 << (failures - 1)))
-                mediaArtworkRetries[key] = (failures, monotonicNow().advanced(by: .seconds(delay)))
+                let delay = Duration.seconds(
+                    min(Self.artworkRetryCeiling, Self.artworkRetryBase * (1 << (failures - 1))))
+                let after = monotonicNow().advanced(by: delay)
+                let retry: Task<Void, Never>? =
+                    failures == Self.artworkRetryMaximum
+                    ? nil
+                    : Task { [weak self, sleep = self.sleep] in
+                        do { try await sleep(delay) } catch { return }
+                        guard !Task.isCancelled, let self, let current = self.nowPlayingMedia, current.artworkKey == key
+                        else { return }
+                        await self.loadMediaArtwork(current)
+                    }
+                mediaArtworkRetries.updateValue((failures, after, retry), forKey: key)?.task?.cancel()
             }
         }
         mediaArtworkLoading[key] = (requestID, pending)
@@ -403,7 +402,8 @@ import Foundation
                     return
                 }
                 guard original != nil, !self.mediaIsStale, self.mediaReadFailure == nil,
-                    self.confirmedMedia.first(where: { $0.id == id })?.trackKey == original
+                    let current = self.confirmedMedia.first(where: { $0.id == id }),
+                    current.trackKey == original || ["play", "pause"].contains(parameters["action"])
                 else {
                     self.showCommandNotice(id: id, reason: .unavailable)
                     return
@@ -421,41 +421,59 @@ import Foundation
         let generation = mediaGeneration
         let item =
             predictions[id].flatMap { $0.original.trackKey == confirmed.trackKey ? $0.projected : nil } ?? confirmed
+        if action != .next { skipTargets.removeValue(forKey: id) }
         let skipTarget =
-            action.isSkip
-            ? max(trackChangeCounts[id, default: 0], skipTargets[id]?.values.map(\.count).max() ?? 0) + 1 : nil
+            action == .next
+            ? confirmed.trackChangeCount.map {
+                max($0, skipTargets[id]?.values.max() ?? $0) + 1
+            } : nil
         let command = MediaCommandPrediction(
             action: action, item: item, position: mediaPosition(item),
             seek: parameters["positionMilliseconds"].flatMap(Int64.init), now: monotonicNow(),
             requiredTrackChangeCount: skipTarget)
+        if action == .seek, predictions[id] == nil, !confirmed.playing,
+            command.projected.positionMilliseconds == confirmed.positionMilliseconds
+        {
+            return Task {}
+        }
         if let previous = predictions[id] { finishCommand(id, token: previous.token, result: "superseded") }
         if let skipTarget {
-            skipTargets[id, default: [:]][command.token] = SkipTarget(action: action, count: skipTarget)
+            skipTargets[id, default: [:]][command.token] = skipTarget
         }
         predictions[id] = command
         pendingMediaActions.insert(id)
         rebuildMedia()
-        commandDeadlines[id] = Task { [weak self, confirmationTimeout] in
-            do { try await Task.sleep(for: confirmationTimeout) } catch { return }
-            self?.finishCommand(id, token: command.token, result: "timeout")
-        }
         let predecessor = commandSends[id]?.task
         let sending = Task { [weak self] () -> ProductReceipt? in
-            _ = await predecessor?.value
+            let earlier = await predecessor?.value
             guard let self, generation == self.mediaGeneration, !Task.isCancelled else { return nil }
-            guard command.pressedAt.duration(to: self.monotonicNow()) < self.confirmationTimeout else {
-                self.rejectSkip(id, token: command.token)
+            guard earlier != nil || command.pressedAt.duration(to: self.monotonicNow()) < self.confirmationTimeout
+            else {
+                self.removeSkipTarget(id, token: command.token)
                 self.finishCommand(id, token: command.token, result: "timeout")
                 return nil
             }
             guard !self.mediaIsStale, self.mediaReadFailure == nil else {
-                self.rejectSkip(id, token: command.token)
+                self.removeSkipTarget(id, token: command.token)
                 self.finishCommand(id, token: command.token, result: "unavailable")
                 return nil
             }
             if let current = self.confirmedMedia.first(where: { $0.id == id }), command.isSuperseded(by: current) {
                 self.finishCommand(id, token: command.token, result: "superseded")
                 return nil
+            }
+            if action.isSkip, self.predictions[id]?.token == command.token,
+                let current = self.confirmedMedia.first(where: { $0.id == id }),
+                !current.hasSameTimelineSample(as: confirmed),
+                let timeline = self.confirmedTimelines[id]
+            {
+                self.predictions[id]?.depart(from: current, timeline: timeline, at: self.monotonicNow())
+            }
+            if self.predictions[id]?.token == command.token {
+                self.commandDeadlines[id] = Task { [weak self, confirmationTimeout = self.confirmationTimeout] in
+                    do { try await Task.sleep(for: confirmationTimeout) } catch { return }
+                    self?.timeOut(id, token: command.token)
+                }
             }
             do {
                 let receipt: ProductReceipt = try await self.service.request(
@@ -465,13 +483,13 @@ import Foundation
                     if self.predictions[id]?.token == command.token { self.requestedCommands.insert(command.token) }
                     if action.isSkip { await self.refreshMedia(commandConfirmation: true) }
                 } else {
-                    self.rejectSkip(id, token: command.token)
+                    self.removeSkipTarget(id, token: command.token)
                     self.finishCommand(id, token: command.token, result: "refused")
                 }
                 return receipt
             } catch {
                 guard generation == self.mediaGeneration else { return nil }
-                self.rejectSkip(id, token: command.token)
+                self.removeSkipTarget(id, token: command.token)
                 self.finishCommand(id, token: command.token, result: "refused")
                 self.service.report(error)
                 return nil
@@ -492,7 +510,7 @@ import Foundation
             self.confirmationReads[id] = Task { [weak self] in
                 var delay = 250
                 while let self, self.shouldConfirm(id, token: command.token) {
-                    do { try await self.confirmationSleep(.milliseconds(delay)) } catch { return }
+                    do { try await self.sleep(.milliseconds(delay)) } catch { return }
                     guard self.shouldConfirm(id, token: command.token) else { return }
                     await self.refreshMedia(commandConfirmation: true)
                     delay = min(1_000, delay * 2)
@@ -513,12 +531,12 @@ import Foundation
         commandNotices[id] = CommandNotice(
             issuedAt: monotonicNow(), reason: reason, baseline: confirmedMedia.first { $0.id == id }, command: command)
     }
-    private func rejectSkip(_ id: String, token: UUID) {
-        guard let rejected = skipTargets[id]?.removeValue(forKey: token) else { return }
-        for (key, target) in skipTargets[id] ?? [:] where target.count > rejected.count {
-            skipTargets[id]?[key]?.count -= 1
+    private func removeSkipTarget(_ id: String, token: UUID) {
+        guard let removed = skipTargets[id]?.removeValue(forKey: token) else { return }
+        for (key, target) in skipTargets[id] ?? [:] where target > removed {
+            skipTargets[id]?[key] = target - 1
         }
-        if let target = predictions[id]?.requiredTrackChangeCount, target > rejected.count {
+        if let target = predictions[id]?.requiredTrackChangeCount, target > removed {
             predictions[id]?.requiredTrackChangeCount = target - 1
         }
     }
@@ -535,6 +553,13 @@ import Foundation
                 mediaTimelines[item.id] = prediction.timeline
             }
         }
+    }
+    private func timeOut(_ id: String, token: UUID) {
+        let applied =
+            predictions[id].flatMap { command in
+                confirmedMedia.first { $0.id == id }.map { command.confirms($0, at: confirmedAt ?? command.pressedAt) }
+            } ?? false
+        finishCommand(id, token: token, result: applied ? "confirmed" : "timeout")
     }
     private func finishCommand(_ id: String, token: UUID, result: String) {
         guard let command = predictions[id], command.token == token else {
@@ -553,6 +578,7 @@ import Foundation
             action: command.action.rawValue, result: result, pressedAt: command.pressedAt, now: monotonicNow())
         rebuildMedia()
         if result == "confirmed" {
+            if command.action.isSkip { skipTargets.removeValue(forKey: id) }
             if commandNotices[id]?.command == nil || commandNotices[id]?.command == token {
                 dismissMediaCommandNotice(id: id)
             }

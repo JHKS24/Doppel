@@ -3,13 +3,14 @@ package local.androidrelay.companion.product.v4
 import local.androidrelay.companion.UiText
 
 internal object V4SettingsIndex {
-    class Entry(val title: String, val place: String, val target: String, val was: List<String>)
+    class Entry(val title: String, val place: String, val target: String, val was: List<String>, val minSdk: Int)
 
     private const val SETTINGS = "설정"
     private const val FEATURES = "Mac에서 쓰는 기능"
     private const val LINK = "연결"
 
-    private fun entry(title: String, place: String, target: String, vararg was: String) = Entry(title, place, target, was.toList())
+    private fun entry(title: String, place: String, target: String, vararg was: String, minSdk: Int = 0) =
+        Entry(title, place, target, was.toList(), minSdk)
     private fun feature(name: String) = V4Destinations.feature(name)
     private fun page(name: String) = V4Destinations.settings(name)
 
@@ -26,7 +27,7 @@ internal object V4SettingsIndex {
         entry("저장 공간", SETTINGS, page("storage"), "전체 사용량", "용량"),
         entry("앱 부하", SETTINGS, page("monitor"), "battery usage", "앱 부하 기록", "앱 부하 표시", "CPU", "RAM", "메모리", "GPU", "배터리", "전력"),
         entry("앱 권한", SETTINGS, page(V4SettingsLayout.ACCESS), "앱 권한 확인", "Android 설정"),
-        entry("연결 알림", "앱 권한", page(V4SettingsLayout.ACCESS)),
+        entry("연결 알림", "앱 권한", page(V4SettingsLayout.ACCESS), minSdk = V4FeaturePages.CONNECTION_NOTICE_SDK),
         entry("화면 보호", SETTINGS, V4PageHost.GUARD, "cover", "화면 가리기", "화면 보호와 백그라운드"),
         entry("업데이트", SETTINGS, page("about"), "new version", "about", "앱 업데이트", "새 버전", "정보"),
         entry("진단", SETTINGS, page("diagnostics"), "문제 진단", "정보와 도움"),
@@ -61,9 +62,9 @@ internal object V4SettingsIndex {
         entry("보내기 움직임 속도", "사진", feature("photos"), "애니메이션", "animation speed"),
         entry("파일 접근", "파일", feature("files"), "파일 액세스", "모든 파일", "공유 범위"),
         entry("파일 보내기", "파일", feature("files")),
-        entry("다른 앱에서 보내기", "파일", feature("files"), "시스템 공유로 보내기", "다른 앱으로 공유하기", "Quick Share"),
+        entry("다른 앱으로 공유하기", "파일", feature("files"), "시스템 공유로 보내기", "다른 앱에서 보내기", "Quick Share"),
         entry("받은 파일 폴더", "파일", feature("files"), "Mac에서 받은 파일", "다운로드"),
-        entry("화면 공유 승인", "폰 화면", feature("screen"), "합성 화면 승인", "ADB 없이 합성 화면 보기 승인"),
+        entry("화면 공유 승인", "폰 화면", feature("screen"), "합성 화면 승인", "ADB 없이 합성 화면 보기 승인", minSdk = V4FeaturePages.SCREEN_CONSENT_SDK),
         entry("ADB 페어링", "폰 화면", V4PageHost.ADB, "developer options", "pairing code", "무선 디버깅", "페어링 코드", "포트 직접 입력", "개발자 옵션"),
         entry("시스템 설정 바꾸기", "폰 화면", feature("screen"), "시스템 설정 변경", "회전 가드"),
 
@@ -130,12 +131,13 @@ internal object V4SettingsIndex {
         entry("진단 정보 복사", "진단", page("diagnostics")),
     )
 
-    fun find(query: String, english: (String) -> String? = { UiText.english("$it|page") ?: UiText.english(it) }): List<Entry> {
+    fun find(query: String, sdk: Int, english: (String) -> String? = { UiText.english("$it|page") ?: UiText.english(it) }): List<Entry> {
         val wanted = plain(query)
         if (wanted.isEmpty()) return emptyList()
         val letters = letters(wanted)
-        return entries.mapNotNull { entry -> rank(entry, wanted, letters, english)?.let { it to entry } }
-            .sortedBy { it.first }.map { it.second }
+        return entries.mapNotNull { entry ->
+            if (sdk < entry.minSdk) null else rank(entry, wanted, letters, english)?.let { it to entry }
+        }.sortedBy { it.first }.map { it.second }
     }
 
     fun has(name: String, query: String): Boolean {

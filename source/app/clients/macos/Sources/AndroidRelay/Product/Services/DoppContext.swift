@@ -15,9 +15,15 @@ struct DoppContext: Codable, Equatable, Sendable {
         """
 
     static func scrub(_ text: String) -> String {
+        scrubSecrets(text).replacingOccurrences(
+            of: #"(?i)\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|\b01[016789][- ]?\d{3,4}[- ]?\d{4}\b"#,
+            with: "[redacted]", options: .regularExpression)
+    }
+
+    static func scrubSecrets(_ text: String) -> String {
         text.replacingOccurrences(
             of:
-                #"(?i)(?:\b(?:bearer|api[_ -]?key|password|token|secret|otp|passcode)\b|인증\s*번호|비밀번호)\s*(?:은|는|이|가|token|is)?\s*[:=]?\s*\S+|\bsk-[\w-]{8,}|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|\b01[016789][- ]?\d{3,4}[- ]?\d{4}\b"#,
+                #"(?i)(?:\b(?:bearer|api[_ -]?key|password|token|secret|otp|passcode)\b|인증\s*번호|비밀번호)\s*(?:은|는|이|가|token|is)?\s*[:=]?\s*\S+|\bsk-[\w-]{8,}"#,
             with: "[redacted]", options: .regularExpression)
     }
 

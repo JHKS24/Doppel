@@ -202,6 +202,8 @@ struct NotificationCustomizationEditor: View {
                 try store.save(value, for: key, appName: appName, iconChange: iconChange)
             }
             dismiss()
+        } catch NotificationCustomizationError.invalidName {
+            errorMessage = L10n.render("표시 이름에 쓸 수 없는 문자가 있어요. 이름을 바꿔 주세요.")
         } catch {
             errorMessage = L10n.render("설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요.")
         }

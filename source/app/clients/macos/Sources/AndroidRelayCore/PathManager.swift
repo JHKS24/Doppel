@@ -5,7 +5,7 @@ extension V2ProductRequest {
         switch action {
         case "status", "watch": parameters["refreshStatus"] != .string("true")
         case "callState": parameters["audioEvidenceRequestID"] == nil
-        case "relayPing", "relaySync": true
+        case "relayPing", "relaySync", "smsReceipt", "mmsReceipt": true
         default: parameters["automaticContentRead"] == .string("true")
         }
     }

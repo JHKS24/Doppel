@@ -624,8 +624,9 @@ class RelayWebSocketClient internal constructor(
                 if (MacControlV2Adapter.CAPABILITY !in authority.channel.negotiatedCapabilities) false
                 else runCatching {
                     val bound = JSONObject(payload.toString())
+                    val lock = id.takeIf { bound.getJSONObject("request").optString("action") == local.androidrelay.companion.maccontrol.MacControlAction.LOCK.wireValue }
                     bound.getJSONObject("request").put("session", MacControlV2Adapter.sessionUUID(checkNotNull(authority.channel.authenticatedSessionID)))
-                        .put("sequence", authority.nextMacControlSequence())
+                        .put("sequence", authority.nextMacControlSequence(lock))
                     val bytes = RelayEnvelopeCodec.encode(RelayEnvelopeCodec.create(kind, bound, replyTo, id))
                     if (authority.paths != null) authority.send(bytes, V2RecordKind.MAC_CONTROL_REQUEST, input = inputAdmission)
                     else sendRelay(PathManager.Packet(authority, bytes, V2RecordKind.MAC_CONTROL_REQUEST, input = inputAdmission))
@@ -746,7 +747,7 @@ class RelayWebSocketClient internal constructor(
             val authority = if (existing.paths != null) RelayPhoneSessions.forFrame(bytes, existing) ?: return else existing
             if (authority !== existing) {
                 retireControlSocket(); controlSocketAttempted = false
-                retirePeer(); session = authority; bindSessionClose(authority); listener.onReady(this)
+                retirePeer(); session = authority; bindSessionClose(authority); registerPaths(authority); listener.onReady(this)
                 refreshPeerNegotiation(authority)
                 if (!existing.ready && !existing.closed) existing.close()
             }
@@ -1055,7 +1056,7 @@ class RelayWebSocketClient internal constructor(
             networkChangeSignal = null
             session?.relayPeerRecoverySignal = null
             peerNetworkID = defaultNetworkID
-            if (!defaultNetworkValidated && !defaultNetworkLocal) {
+            if (!defaultNetworkUsable()) {
                 validationRecoverySignal = JSONObject().put("format", RelayNativePeer.FORMAT)
                     .put("session", epoch).put("type", "disabled").put("first", "network_change").put("second", "")
                     .also {
@@ -1233,7 +1234,7 @@ class RelayWebSocketClient internal constructor(
     private var validationRecoverySignal: JSONObject? = null
     @Synchronized internal fun defaultNetworkChanged(network: Long?, validated: Boolean = true,
         localRoute: Boolean = false) {
-        val wasEligible = defaultNetworkValidated || defaultNetworkLocal
+        val wasEligible = defaultNetworkUsable()
         defaultNetworkID = network
         defaultNetworkValidated = validated
         defaultNetworkLocal = network != null && localRoute
@@ -1241,13 +1242,15 @@ class RelayWebSocketClient internal constructor(
             networkChanged(retireSignaling = false)
         }
         session?.paths?.probeNow()
-        if ((validated || defaultNetworkLocal) && network != null) (validationRecoverySignal ?: networkChangeSignal?.takeIf { !wasEligible })?.let {
+        if (defaultNetworkUsable() && network != null) (validationRecoverySignal ?: networkChangeSignal?.takeIf { !wasEligible })?.let {
             validationRecoverySignal = null
             networkChangeSignal = it
             session?.relayPeerRecoverySignal = it.toString()
             send(RelayMessageKind.PEER_SIGNAL, it)
         }
     }
+    private fun defaultNetworkUsable(): Boolean = defaultNetworkValidated || defaultNetworkLocal ||
+        defaultNetworkID?.let(::hasAuthenticatedSignaling) == true
     internal fun hasAuthenticatedSignaling(network: Long): Boolean =
         isOpen && networkID == network && session?.paths?.isLive("$routeID/relay") == true
     @Synchronized internal fun hasSignalingOnNetwork(network: Long?): Boolean = !closed.get() &&
@@ -1283,7 +1286,9 @@ class RelayWebSocketClient internal constructor(
         repeatNetworkRecoveryHint()
     }
     private fun repeatNetworkRecoveryHint() {
-        if (defaultNetworkValidated || defaultNetworkLocal) networkChangeSignal?.let { send(RelayMessageKind.PEER_SIGNAL, it) }
+        if (!defaultNetworkUsable()) return
+        validationRecoverySignal?.let { validationRecoverySignal = null; networkChangeSignal = it }
+        networkChangeSignal?.let { send(RelayMessageKind.PEER_SIGNAL, it) }
     }
 
     override fun onMessage(webSocket: WebSocket, text: String) {

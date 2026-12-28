@@ -37,6 +37,7 @@ struct OfflineRecentContent: Codable, Equatable, Sendable {
     var range: String?
     var sort: String?
     var descending: Bool?
+    var photosLimited: Bool?
 }
 struct OfflineContentChange: Sendable {
     private(set) var phone: OfflinePhoneContent
@@ -72,10 +73,13 @@ struct OfflineContentChange: Sendable {
         if let contacts = phone.contacts { current.contacts = contacts }
         if phone.historiesAreAuthoritative != false {
             current.histories = phone.histories
+            current.partialHistoryIDs = phone.partialHistoryIDs
             current.historiesAreAuthoritative = true
         }
         if let retainedThreads, !current.histories.isEmpty {
             current.histories = current.histories.filter { retainedThreads.contains($0.key) }
+            current.partialHistoryIDs?.formIntersection(retainedThreads)
+            if current.partialHistoryIDs?.isEmpty == true { current.partialHistoryIDs = nil }
         }
     }
 }

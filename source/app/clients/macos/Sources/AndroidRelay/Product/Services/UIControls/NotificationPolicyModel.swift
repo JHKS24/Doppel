@@ -34,20 +34,14 @@ import Foundation
     }
 
     func refreshCapability(for package: String) async {
-        guard let port else {
-            readCapabilities[package] = .unsupported
-            return
-        }
-        readCapabilities[package] = await port.readCapability(packageName: package)
+        keep(
+            port == nil ? .unsupported : await port?.readCapability(packageName: package) ?? .unsupported, for: package)
+    }
+    private func keep(_ capability: NotificationReadCapability, for package: String) {
+        if readCapabilities[package] != capability { readCapabilities[package] = capability }
     }
 
     func setDestination(_ destination: NotificationDestination, for package: String, device: String? = nil) async {
-        if destination == .both, policy(for: package).autoRead, let port,
-            await port.readCapability(packageName: package) == .unsupported
-        {
-            enforcement[package] = .blocked(L10n.render("앱이 의미가 확인된 읽음 동작을 제공하지 않아요"))
-            return
-        }
         if let device, port?.policyTarget?.deviceID != device { return }
         var next = policy(for: package)
         next.destination = destination
@@ -68,10 +62,10 @@ import Foundation
             return
         }
         for package in readCapabilities.keys.filter({ policies[$0] == nil }).sorted() {
-            readCapabilities[package] = await port.readCapability(packageName: package)
+            keep(await port.readCapability(packageName: package), for: package)
         }
         for package in policies.keys.sorted() {
-            readCapabilities[package] = await port.readCapability(packageName: package)
+            keep(await port.readCapability(packageName: package), for: package)
             await apply(package, change: .reconcile)
         }
         await port.finishReconciling()

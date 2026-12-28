@@ -1,15 +1,15 @@
 {
   "format": "android-relay-screen-server-inputs-v1",
   "upstreamCommit": "2926c06c5dc3064ae6d8db706f1a98a37cfcf3f0",
-  "snapshotSHA256": "95a629e440046814754ea0b0719d47c8dcef6ca5ff114aeef898fad8a476f9a7",
+  "snapshotSHA256": "057c3e06b9c2d103891989d9b2d625d21a7cb5d3eb51efe7d6f0f77d13b3530c",
   "patch": "clients/macos/Scripts/sdl-cocoa-mouse-buttons.patch",
   "patchSHA256": "d113d7ca772065d91e018cd734eb69340ca470e1b7cc146bb312425c9c9fcfee",
-  "serverSHA256": "cc46d818f33ff43f36de1fabd9c5f6afca281f9371b1b92743bd82a0d068746e",
+  "serverSHA256": "34d7cd7ed10eb63198e13e8af01fefd8cbe94ed846636ccd03eb36308063dbe0",
   "build": "JDK 17, Android platform/build-tools 36, server/build_without_gradle.sh",
   "sourceFiles": {
     "server/src/main/java/com/genymobile/scrcpy/RotationLease.java": "0fe0ddb5a1b37d6daacfd6233c2e7af832464d069df1a93563b53c26bc590bd0",
     "server/src/main/java/com/genymobile/scrcpy/Server.java": "9ca3d03c9aea0ed368f869a62633307b078d3c4bf0eab6851f0a68f58d42db40",
-    "server/src/main/java/com/genymobile/scrcpy/control/Controller.java": "6ea43d9b37e260e466396b15e26d3882900184e66aa5fad731e16ca6108a1338",
+    "server/src/main/java/com/genymobile/scrcpy/control/Controller.java": "e47d9e73445f2e9a4983548fe65fc0002fe60ae8dbf5fa4098f35469223acbcc",
     "server/src/main/java/com/genymobile/scrcpy/control/OneHandGeometry.java": "ef8a63572aa0436a0ead2dce00e68210ccf43ffafe7b0a64da7f1b755974d8e0",
     "server/src/main/java/com/genymobile/scrcpy/control/OneHandGestureEpoch.java": "216536f0668c7585a5c652c4560b8c06a5da9228939f10f3c2364f8f678c7cc2",
     "server/src/main/java/com/genymobile/scrcpy/control/OneHandTouchDevice.java": "acf50e384fe06cad99949a1f0f281421fba5791002afd2785ed7c9e32b66e572",

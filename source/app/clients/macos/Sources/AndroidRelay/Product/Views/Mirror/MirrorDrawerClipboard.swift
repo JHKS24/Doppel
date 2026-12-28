@@ -74,7 +74,7 @@ struct MirrorPictureSize: Equatable, Sendable {
         enabled: @escaping @MainActor @Sendable () -> Bool
     ) async -> ClipboardDeliveryResult {
         guard enabled(), service.allows(.clipboard), let device = service.status?.deviceID,
-            history.items.contains(where: { $0.id == item.id })
+            history.itemsIncludingCurrentText.contains(where: { $0.id == item.id })
         else { return .failed }
         let epoch = service.identityEpoch
         let current: @MainActor @Sendable () -> Bool = {
@@ -91,7 +91,7 @@ struct MirrorPictureSize: Equatable, Sendable {
             do {
                 result = try await ClipboardManualTextSender.send(
                     text, service: service, deviceID: device, isEnabled: current)
-            } catch { return .failed }
+            } catch { return ClipboardManualTextSender.result(for: error) }
         }
         if ClipboardDeliveryPresentation.marksOnPhone(result), current() { history.markSentToPhone(id: item.id) }
         return result
@@ -102,7 +102,9 @@ struct MirrorPictureSize: Equatable, Sendable {
 
     static func bytes(_ item: ClipboardHistoryItem, history: ClipboardHistoryStore) async throws -> Data {
         try Task.checkCancellation()
-        guard history.items.contains(where: { $0.id == item.id }) else { throw ClipboardHistoryStoreError.invalidItem }
+        guard history.itemsIncludingCurrentText.contains(where: { $0.id == item.id }) else {
+            throw ClipboardHistoryStoreError.invalidItem
+        }
         if item.kind == .image { return try await history.imageDataInBackground(for: item) }
         return Data((item.text ?? "").utf8)
     }
@@ -176,9 +178,9 @@ struct MirrorDrawerClipboardState: View {
     var body: some View {
         if ClipboardHistoryLoadNotice.notice(for: history.loadState) != nil {
             ClipboardHistoryLoadBanner(history: history, compact: true).padding(RelayMetrics.Spacing.l)
-        } else if history.loadState == .loading && history.items.isEmpty {
+        } else if history.loadState == .loading && history.itemsIncludingCurrentText.isEmpty {
             ProgressView(L10n.render("기록을 불러오는 중")).controlSize(.small).padding(RelayMetrics.Spacing.l)
-        } else if history.items.isEmpty {
+        } else if history.itemsIncludingCurrentText.isEmpty {
             Text(L10n.render("클립보드 기록이 없어요")).font(.callout).foregroundStyle(.secondary).padding(
                 RelayMetrics.Spacing.xl)
         }
@@ -301,7 +303,7 @@ struct MirrorDrawerClipboardItem: View {
         Button {
             previewing = true
         } label: {
-            Image(systemName: "eye")
+            Image(systemName: "doc.text.magnifyingglass")
         }
         .help(L10n.render("훑어보기")).accessibilityLabel(L10n.render("훑어보기"))
     }

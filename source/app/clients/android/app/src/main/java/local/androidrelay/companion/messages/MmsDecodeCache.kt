@@ -1,18 +1,18 @@
 package local.androidrelay.companion.messages
 
-internal class MmsDecodeCache<Key>(private val maximumBytes: Int) {
-    private val entries = LinkedHashMap<Key, String>(16, 0.75f, true)
+internal class MmsDecodeCache<Key, Value : Any>(private val maximumBytes: Int, private val text: (Value) -> String) {
+    private val entries = LinkedHashMap<Key, Value>(16, 0.75f, true)
     private var revision = -1L
     private var bytes = 0L
-    private fun weight(value: String) = 128L + value.length * 2L
+    private fun weight(value: Value) = 128L + text(value).length * 2L
 
-    @Synchronized fun get(key: Key, currentRevision: Long): String? {
+    @Synchronized fun get(key: Key, currentRevision: Long): Value? {
         if (revision != currentRevision) {
             entries.clear(); bytes = 0; revision = currentRevision
         }
         return entries[key]
     }
-    @Synchronized fun put(key: Key, value: String, currentRevision: Long) {
+    @Synchronized fun put(key: Key, value: Value, currentRevision: Long) {
         if (revision != currentRevision) return
         entries.remove(key)?.let { bytes -= weight(it) }
         val size = weight(value)

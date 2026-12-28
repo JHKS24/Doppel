@@ -48,7 +48,7 @@ struct DiagnosticManual: View {
                 .textFieldStyle(.roundedBorder).padding(RelayMetrics.Spacing.l)
             List(selection: $selected) {
                 if !recent.isEmpty {
-                    Section(L10n.render("최근 7일")) {
+                    Section(L10n.render("기록된 문제")) {
                         ForEach(recent) { topic in Text(topic.advice.title).tag(topic) }
                     }
                 }
@@ -154,14 +154,40 @@ struct DiagnosticTechnicalInfo: View {
     let loadFailed: Bool
     let review: (V2Diagnostic) -> Void
     @State private var metrics = ""
-    @State private var requests: [V2Diagnostic] = []
+    @State private var currentRequests: [V2Diagnostic] = []
+    @State private var previous: DiagnosticsSummary?
+    @State private var previousRequests: [V2Diagnostic] = []
+    @State private var showsPrevious = false
+    @State private var confirmsDelete = false
+    @State private var deleteFailed = false
     @State private var failed = false
     @State private var raw = false
 
+    private var shown: DiagnosticsSummary? { showsPrevious ? previous : summary }
+    private var requests: [V2Diagnostic] { showsPrevious ? previousRequests : currentRequests }
+
     var body: some View {
         Form {
-            if let summary {
-                Section(L10n.render("최근 7일 누적")) {
+            if previous != nil {
+                Section {
+                    HStack {
+                        RelayViewChoice(title: L10n.render("보기"), choices: [false, true], selection: $showsPrevious) {
+                            $0 ? L10n.render("지난 기록") : L10n.render("지금 기록")
+                        }
+                        Spacer()
+                        if showsPrevious {
+                            Button(L10n.render("지난 기록 지우기")) { confirmsDelete = true }
+                                .buttonStyle(RelayActionButtonStyle())
+                        }
+                    }
+                    if deleteFailed {
+                        Label(L10n.render("지난 기록을 지우지 못했어요."), systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(RelayStatusColor.warning)
+                    }
+                }
+            }
+            if let summary = shown {
+                Section(summary.period ?? L10n.render("진단 기록")) {
                     ForEach(summary.rows) { row in
                         LabeledContent(row.title) {
                             HStack(spacing: RelayMetrics.Spacing.l) {
@@ -171,7 +197,7 @@ struct DiagnosticTechnicalInfo: View {
                             }.monospacedDigit().foregroundStyle(.secondary)
                         }
                     }
-                    if summary.rows.isEmpty { Text(L10n.render("최근 7일 동안 기록된 오류가 없어요.")) }
+                    if summary.rows.isEmpty { Text(L10n.render("기록된 오류가 없어요.")) }
                 }
                 let failures = summary.events.filter { $0.event == .failure }
                 let other = summary.events.filter { $0.event != .failure }
@@ -207,7 +233,7 @@ struct DiagnosticTechnicalInfo: View {
                         }
                     }
                 }
-            } else if loadFailed {
+            } else if loadFailed, !showsPrevious {
                 Text(L10n.render("진단을 불러오지 못했어요."))
             } else {
                 ProgressView().controlSize(.small)
@@ -239,16 +265,41 @@ struct DiagnosticTechnicalInfo: View {
             }
         }.formStyle(.grouped).textSelection(.enabled)
             .task { await refresh() }
+            .confirmationDialog(L10n.render("지난 기록을 지울까요?"), isPresented: $confirmsDelete, titleVisibility: .visible) {
+                Button(L10n.render("지난 기록 지우기"), role: .destructive, action: deletePrevious)
+                Button(L10n.render("취소"), role: .cancel) {}
+            } message: {
+                Text(L10n.render("지운 기록은 되돌릴 수 없어요."))
+            }
+    }
+
+    private func deletePrevious() {
+        Task {
+            deleteFailed = !(await ProductDiagnostics.shared.clearArchive())
+            await loadPrevious()
+        }
+    }
+
+    private func loadPrevious() async {
+        let archive = await ProductDiagnostics.shared.archive()
+        var next = archive?.events.flatMap { try? DiagnosticsSummary.decode($0) }
+        next?.since = archive?.from
+        next?.until = archive?.to
+        previous = next
+        previousRequests =
+            archive?.requests.flatMap { try? V2JSON.decode(V2DiagnosticExport.self, from: $0).events } ?? []
+        if next == nil { showsPrevious = false }
     }
 
     private func refresh() async {
         metrics = await RelayRuntimeMetrics.shared.summaryAsync()
+        await loadPrevious()
         do {
             let data = try await ProductDiagnostics.shared.exportRequestFailureDiagnostics()
-            requests = try V2JSON.decode(V2DiagnosticExport.self, from: data).events
+            currentRequests = try V2JSON.decode(V2DiagnosticExport.self, from: data).events
             failed = false
         } catch {
-            requests = []
+            currentRequests = []
             failed = true
         }
     }

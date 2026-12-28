@@ -58,18 +58,21 @@ extension ExternalLauncher: AudioProcessLaunching {}
     private var retryDelay: TimeInterval = 0.5
     private var terminationObserver: NSObjectProtocol?
     private let launcher: any AudioProcessLaunching
+    private let sleep: @MainActor (TimeInterval) async throws -> Void
     private let engineURL: () -> URL?
     private let resolve: (String, ProductScreenRoute) async throws -> AudioShareLease
     private let release: (AudioShareLease) async -> Void
 
     init(
         launcher: any AudioProcessLaunching = ExternalLauncher(),
+        sleep: @escaping @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
         engineURL: @escaping () -> URL?,
         resolve: @escaping (String, ProductScreenRoute) async throws -> AudioShareLease,
         release: @escaping (AudioShareLease) async -> Void
     ) {
         self.launcher = launcher
         self.engineURL = engineURL
+        self.sleep = sleep
         self.resolve = resolve
         self.release = release
         terminationObserver = NotificationCenter.default.addObserver(
@@ -79,6 +82,15 @@ extension ExternalLauncher: AudioProcessLaunching {}
 
     var failure: String? { if case .failed(let message) = state { message } else { nil } }
     var reconnectingTitle: String? { retry == nil ? nil : L10n.render("오디오 다시 연결 중") }
+    var failureDetail: String {
+        if !isRequested, let failure { return failure }
+        return AudioSharePresentation.failureDetail(gatewayFailure, mode: captureMode)
+    }
+
+    func effectiveCaptureMode(_ requested: AudioCaptureMode) -> AudioCaptureMode {
+        guard let lease, lease.gateway == nil, let sdk = lease.androidSDK else { return requested }
+        return AudioShareArguments.effectiveCaptureMode(requested, androidSDK: sdk)
+    }
 
     var label: String {
         switch state {
@@ -109,13 +121,23 @@ extension ExternalLauncher: AudioProcessLaunching {}
         deviceID currentDevice: String?, route nextRoute: ProductScreenRoute?, permitted: Bool,
         captureMode nextCaptureMode: AudioCaptureMode = .compatible
     ) {
-        guard isRequested else { return }
+        guard isRequested else {
+            guard case .failed = state, nextCaptureMode != captureMode else { return }
+            if permitted, gatewayFailure != nil, let currentDevice, let nextRoute {
+                start(deviceID: currentDevice, route: nextRoute, captureMode: nextCaptureMode)
+            } else {
+                captureMode = nextCaptureMode
+                state = .off
+            }
+            return
+        }
         guard permitted, currentDevice == deviceID else {
             stop()
             return
         }
         guard let nextRoute else { return }
-        if nextCaptureMode == captureMode {
+        if effectiveCaptureMode(nextCaptureMode) == effectiveCaptureMode(captureMode) {
+            captureMode = nextCaptureMode
             let sameRoute = route == nextRoute
             route = nextRoute
             if stream?.ownsLiveGatewayResource == true || sameRoute && (handle != nil || startup != nil || retry != nil)
@@ -133,7 +155,7 @@ extension ExternalLauncher: AudioProcessLaunching {}
         route = nextRoute
         gatewayFailure = nil
         guard let executable = engineURL() else {
-            fail(L10n.render("오디오 엔진을 찾지 못했어요."))
+            giveUp(L10n.render("오디오 엔진을 찾지 못했어요."))
             return
         }
         state = .connecting
@@ -178,9 +200,14 @@ extension ExternalLauncher: AudioProcessLaunching {}
                         onReady: onReady, onTermination: onTermination)
                 } else {
                     guard let sdk = acquired.androidSDK else { throw GatewayError.unsupportedProfile }
+                    guard sdk >= 30 else {
+                        giveUp(L10n.render("소리 공유는 Android 11 이상에서 쓸 수 있어요."))
+                        return
+                    }
                     launched = try await launcher.launchAudio(
                         executableURL: executable, serial: acquired.serial,
-                        androidSDK: sdk, captureMode: captureMode, onReady: onReady, onTermination: onTermination)
+                        androidSDK: sdk, captureMode: effectiveCaptureMode(captureMode), onReady: onReady,
+                        onTermination: onTermination)
                 }
                 guard token == generation, isRequested else {
                     launcher.terminate(launched)
@@ -188,25 +215,34 @@ extension ExternalLauncher: AudioProcessLaunching {}
                 }
                 handle = launched
                 if state == .connecting {
-                    readyTimeout = Task { [weak self] in
-                        do { try await Task.sleep(for: .seconds(ConnectionEnginePolicy.audioReadySeconds)) } catch {
-                            return
-                        }
+                    readyTimeout = Task { [weak self, sleep] in
+                        do { try await sleep(ConnectionEnginePolicy.audioReadySeconds) } catch { return }
                         guard let self, self.generation == token, self.state == .connecting else { return }
-                        self.fail(L10n.render("오디오를 받지 못했어요. 폰에서 재생한 뒤 다시 켜 주세요."))
+                        self.fail(L10n.render("지금은 폰 오디오를 받을 수 없어요."))
                     }
                 }
             } catch {
                 guard token == generation, isRequested else { return }
+                let gatewayError = error as? GatewayError
+                let unsupported =
+                    lease?.gateway != nil
+                    && (gatewayError == .unsupportedProfile
+                        || captureMode == .systemOutput && gatewayError == .rejected(.permission))
                 if case ProductError.changedDevice = error {
-                    stop()
-                    state = .failed(error.localizedDescription)
+                    giveUp(error.localizedDescription)
+                } else if unsupported {
+                    giveUp(AudioSharePresentation.failureDetail(gatewayError, mode: captureMode))
                 } else {
                     fail(error.localizedDescription)
                 }
-                gatewayFailure = error as? GatewayError
+                gatewayFailure = gatewayError
             }
         }
+    }
+
+    private func giveUp(_ message: String) {
+        stop()
+        state = .failed(message)
     }
 
     private func fail(_ message: String) {
@@ -217,8 +253,8 @@ extension ExternalLauncher: AudioProcessLaunching {}
         route = previousRoute
         let delay = retryDelay
         retryDelay = min(5, retryDelay * 2)
-        retry = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+        retry = Task { [weak self, sleep] in
+            do { try await sleep(delay) } catch { return }
             guard let self, self.isRequested, let route = self.route else { return }
             self.retry = nil
             self.connect(route)

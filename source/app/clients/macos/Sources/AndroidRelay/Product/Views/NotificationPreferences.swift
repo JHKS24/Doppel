@@ -72,7 +72,8 @@ struct NotificationPreferences: View {
             Section {
                 ForEach(model.apps) { app in
                     NotificationAppSettingsRow(
-                        root: root, app: app, showsDestination: model.destinationIDs.contains(app.id), sheet: $target)
+                        root: root, app: app, showsDestination: model.destinationIDs.contains(app.id),
+                        onlyRow: model.onlyRowIDs.contains(app.id), sheet: $target)
                 }
                 if model.inventoryFailed {
                     LabeledContent(L10n.render("앱 목록을 불러오지 못했어요")) {

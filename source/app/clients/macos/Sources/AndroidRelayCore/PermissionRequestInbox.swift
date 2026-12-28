@@ -59,8 +59,8 @@ import Foundation
                 return remaining > 0 ? remaining : nil
             }
             if status == .awaitingOS {
-                return (monotonicNow() - entry.deadline) * 1000
-                    >= Double(PermissionRequestContract.maximumLifetimeMilliseconds) ? 5 : 1
+                let elapsed = Int64((monotonicNow() - entry.deadline) * 1000)
+                return min(300, max(1, 5 * Double(elapsed / PermissionRequestContract.maximumLifetimeMilliseconds)))
             }
             return max(
                 0,
@@ -135,26 +135,14 @@ import Foundation
         guard let selection = selectionLease(owner), selection() else { throw MacControlErrorCode.stale }
         entries.removeAll { entry in
             let status = entry.record.snapshot.status
-            if input.operation == .request, entry.record.owner == owner,
-                entry.record.request.category == input.category,
-                status == .granted
-                    || (status == .awaitingOS
-                        && (entry.deadline <= monotonicNow()
-                            || entry.record.request.expiresAtEpochMilliseconds <= wallNow()))
-            {
-                return true
+            if status.isPending || status == .granted {
+                return input.operation == .request && entry.record.owner == owner
+                    && entry.record.request.category == input.category
             }
-            return !status.isPending && status != .granted
-                && (entry.deadline <= monotonicNow() || entry.record.request.expiresAtEpochMilliseconds <= wallNow())
+            return entry.deadline <= monotonicNow() || entry.record.request.expiresAtEpochMilliseconds <= wallNow()
         }
         publish()
-        guard entries.count < PermissionRequestContract.maximumRecords,
-            (input.operation == .cancel
-                || !entries.contains(where: {
-                    $0.record.owner == owner && $0.record.request.category == input.category
-                        && $0.record.snapshot.status.isPending
-                }))
-        else {
+        guard entries.count < PermissionRequestContract.maximumRecords else {
             if input.operation == .request { replay[key]?.seen.remove(input.requestID) }
             throw MacControlErrorCode.leaseBusy
         }

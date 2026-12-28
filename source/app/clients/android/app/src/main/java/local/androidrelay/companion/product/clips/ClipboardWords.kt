@@ -17,6 +17,8 @@ internal class ClipboardGroup(val title: String, val rows: List<ClipboardHistory
 internal object ClipboardWords {
     enum class Filter { ALL, PINNED, IMAGES }
 
+    fun empty(filter: Filter) = UiText.text(if (filter == Filter.ALL) "복사한 것이 아직 없어요" else "이 종류의 기록이 없어요")
+
     fun groups(rows: List<ClipboardHistoryRow>, filter: Filter, today: LocalDate, day: (LocalDate) -> String,
         zone: ZoneId = ZoneId.systemDefault()): List<ClipboardGroup> {
         val shown = if (filter == Filter.IMAGES) rows.filter { it.image } else rows

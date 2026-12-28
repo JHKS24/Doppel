@@ -1,5 +1,6 @@
 package local.androidrelay.companion.product
 
+import local.androidrelay.companion.notifications.NotificationMetadata
 import local.androidrelay.companion.notifications.NotificationSnapshotReader
 import local.androidrelay.companion.notifications.NotificationPrivacyPolicy
 import local.androidrelay.companion.notifications.RelayNotificationListenerService
@@ -23,7 +24,7 @@ internal fun ProductAPI.dispatchNotificationsV2(action: String, p: JSONObject, p
     "notifications" -> NotificationSnapshotReader.read(fieldsV2 = true, paging = paging)
     "notificationDetail" -> RelayNotificationListenerService.detail(p.getString("id"), fieldsV2 = true,
         allowSensitiveContent = NotificationPrivacyPolicy.explicitDetail(p.keys().asSequence().associateWith { p.get(it) }),
-        revision = p.optString("logicalRevision"))
+        revision = p.optString("logicalRevision"), me = NotificationMetadata.text(p.optString("me"), 40))
     "notificationAction" -> RelayNotificationListenerService.performAction(p, fieldsV2 = true)
     "notification" -> {
         val request = exactNotificationDismissal(p, local.androidrelay.companion.relay.RelayObservations.publisher.sourceEpoch, requestID)
@@ -47,7 +48,13 @@ internal fun ProductAPI.dispatchNotificationsV2(action: String, p: JSONObject, p
 
 internal fun exactNotificationDismissalReceipt(id: String, result: JSONObject): JSONObject {
     val outcome = result.getJSONArray("results").getJSONObject(0).getString("outcome")
-    check(outcome == "dismissed" || outcome == "already_absent") { "stale_revision" }
+    when (outcome) {
+        "dismissed", "already_absent" -> Unit
+        "stale" -> error("stale_revision")
+        "not_clearable" -> error("unsupported_operation")
+        "permission" -> error("permission")
+        else -> error("invalid")
+    }
     return JSONObject().put("id", id).put("offset", 0).put("state", if (outcome == "already_absent") outcome else "requested")
 }
 

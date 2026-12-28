@@ -39,10 +39,9 @@ enum HelperRouteModel: Sendable {
     func offeredEffort(_ wanted: String) -> String? {
         [wanted, defaultEffort, "medium"].compactMap { $0 }.first(where: efforts.contains) ?? efforts.first
     }
-    func effort(_ requested: String?) throws -> String? {
-        if efforts.isEmpty || requested?.isEmpty == true { return nil }
-        if let requested, !efforts.contains(requested) { throw HelperError.modelUnavailable }
-        return requested
+    func effort(_ requested: String?) -> String? {
+        guard let requested, !requested.isEmpty else { return nil }
+        return offeredEffort(requested)
     }
     func body(
         _ builder: HelperRequestBuilder, effort: String?, history: [HelperJSON], output: Int64 = 12000,
@@ -195,15 +194,14 @@ enum HelperHistory {
         return modelRepairViolations.contains(violation) && text == modelRepairPrefix + violation ? violation : nil
     }
     static func completed(user: HelperJSON, answer: HelperJSON) throws -> [HelperJSON] {
-        plain([
-            user,
+        plain([user]) + [
             .object([
                 "role": .string("assistant"),
                 "content": .array([
                     .object(["type": .string("output_text"), "text": .string(try answer.text())])
                 ]),
-            ]),
-        ])
+            ])
+        ]
     }
     static func fitted(_ history: [HelperJSON], fits: ([HelperJSON]) throws -> Bool) throws -> [HelperJSON] {
         var kept = history
@@ -267,7 +265,33 @@ enum HelperHistory {
             return redactor.redact(.object(["role": item["role"], "content": .array(selected)]))
         }
     }
-    static func replay(_ turns: [HelperJSON], route: HelperBilling, payer: String, local: String) -> [HelperJSON] {
-        turns.flatMap { plain($0["items"].array ?? []) }
+    static func displayed(_ items: [HelperJSON]) -> [HelperJSON] {
+        plain(items.filter { $0["role"].string == "user" }) + items.filter { $0["role"].string == "assistant" }
+    }
+    static func answers(_ turns: [HelperJSON]) -> [HelperJSON] {
+        turns.compactMap { $0["items"].array?.last { $0["role"].string == "assistant" } }
+    }
+    static func redacted(_ items: [HelperJSON], answers: [HelperJSON], mask: (HelperJSON) -> HelperJSON) -> [HelperJSON]
+    {
+        var remaining = answers[...]
+        return items.map { item in
+            if item["role"].string == "assistant", let index = remaining.firstIndex(of: item) {
+                remaining = remaining[(index + 1)...]
+                return item
+            }
+            return mask(item)
+        }
+    }
+    static func redactedRequest(_ body: HelperJSON, answers: [HelperJSON], mask: (HelperJSON) -> HelperJSON)
+        -> HelperJSON
+    {
+        let input = redacted(body["input"].array ?? [], answers: answers, mask: mask)
+        return mask(body.setting("input", .array([]))).setting("input", .array(input))
+    }
+    static func replay(
+        _ turns: [HelperJSON], route: HelperBilling, payer: String, local: String,
+        messages: ([HelperJSON]) -> [HelperJSON] = plain
+    ) -> [HelperJSON] {
+        turns.flatMap { messages($0["items"].array ?? []) }
     }
 }

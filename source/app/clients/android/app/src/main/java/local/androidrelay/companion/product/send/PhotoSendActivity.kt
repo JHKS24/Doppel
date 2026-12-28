@@ -30,6 +30,7 @@ class PhotoSendActivity : SendActivity() {
     private lateinit var list: PhotoList
     private lateinit var header: FrameLayout
     private var wanted = longArrayOf()
+    private var restoring: PhotoPosition? = null
     private var library: PhotoLibrary? = null
     private var shown: List<PhotoItem> = emptyList()
     private var album: Long? = null
@@ -47,6 +48,7 @@ class PhotoSendActivity : SendActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         order = PickOrder()
         wanted = savedInstanceState?.getLongArray(CHOSEN) ?: longArrayOf()
+        restoring = PhotoPosition.read(savedInstanceState)
         album = savedInstanceState?.takeIf { it.containsKey(ALBUM) }?.getLong(ALBUM)
         super.onCreate(savedInstanceState)
     }
@@ -70,6 +72,7 @@ class PhotoSendActivity : SendActivity() {
 
     override fun onSaveInstanceState(out: Bundle) {
         out.putLongArray(CHOSEN, selectedIds())
+        (restoring ?: adapter.position(list))?.save(out)
         album?.let { out.putLong(ALBUM, it) }
         super.onSaveInstanceState(out)
     }
@@ -108,11 +111,11 @@ class PhotoSendActivity : SendActivity() {
         adapter.mark(list)
     }
 
-    override fun keep(items: List<Uri>) = select(items.mapNotNull { it.lastPathSegment?.toLongOrNull() }.toLongArray())
+    override fun keep(items: List<Uri>) = select(items.mapNotNull { PhotoItem.selectionId(it.toString()) }.toLongArray())
 
     override fun restore(items: List<Uri>) {
         val current = library ?: return super.restore(items)
-        order.restore(current.ordered(items.mapNotNull { it.lastPathSegment?.toLongOrNull() }))
+        order.restore(current.ordered(items.mapNotNull { PhotoItem.selectionId(it.toString()) }))
         adapter.mark(list)
     }
 
@@ -168,7 +171,7 @@ class PhotoSendActivity : SendActivity() {
                 ProductAccess.request(this, "photos", settings::enabled, permissions::begin, {}) { ProductAccess.openFeatureSettings(this, it) }
             }
             ProductPermissions.hasPartialPhotoAccess(this) -> ui.panel(ui.messageRow(UiText.text("허용한 사진만 보여요"), UiText.text("사진 더 고르기")) {
-                ProductPermissions.askMorePhotos(this, MORE)
+                ProductPermissions.askMorePhotos(this)
             })
             shown.isEmpty() -> ui.empty(UiText.text("사진이 아직 없어요"))
             else -> null
@@ -191,7 +194,9 @@ class PhotoSendActivity : SendActivity() {
 
     private fun lay() {
         val across = columns.coerceAtLeast(3)
-        adapter.show(list, shown, PhotoLine.lay(shown, across, ZoneId.systemDefault()), across)
+        val saved = restoring?.takeIf { library != null && columns > 0 }
+        adapter.show(list, shown, PhotoLine.lay(shown, across, ZoneId.systemDefault()), across, saved)
+        if (saved != null) restoring = null
     }
 
     private fun mark() {
@@ -221,7 +226,6 @@ class PhotoSendActivity : SendActivity() {
     companion object {
         private const val CHOSEN = "chosenIds"
         private const val ALBUM = "album"
-        private const val MORE = 922
         private const val THUMB = 384
         private const val CELL = 150
         private const val SETTLE_MS = 400L

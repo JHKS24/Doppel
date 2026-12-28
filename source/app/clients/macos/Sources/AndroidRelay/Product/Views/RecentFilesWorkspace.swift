@@ -7,6 +7,10 @@ private struct PhoneFolderScope: Equatable {
     let kind: ProductRecentKind
     let path: String
     let access: String
+    let scan: String
+    func sameFolder(as other: Self?) -> Bool {
+        device == other?.device && kind == other?.kind && path == other?.path && access == other?.access
+    }
 }
 private struct PhoneFolderAccess: Decodable, Sendable { let token: String? }
 private struct PhoneFolderCreated: Decodable, Sendable { let name: String }
@@ -41,6 +45,11 @@ struct FileWorkspaceFeedback<Work> {
         if issue != .connectionChanged { retry = work }
     }
 
+    mutating func selectedAll(partial: Bool) {
+        let notice = L10n.render("불러온 항목만 선택했어요. 목록을 새로고침해 주세요.")
+        if partial { message = notice } else if message == notice { message = nil }
+    }
+
     mutating func transferChanged() {
         if retry == nil { message = nil }
     }
@@ -65,6 +74,7 @@ struct RecentFilesWorkspace: View {
     @AppStorage("gridView.files") private var filesGrid = false
     @AppStorage("gridView.photos") private var photosGrid = true
     @Kept private var selection: FileSelectionState<String>
+    @Kept private var savedSelection: FileSelectionState<UUID>
     @Kept private var history: FileBrowserHistory
     @Kept private var search: String
     @Kept private var savedSearch: String
@@ -74,6 +84,7 @@ struct RecentFilesWorkspace: View {
     @State private var folderToken: String?
     @State private var folderCheckFailed = false
     @State private var addingFolder = false
+    @State private var choosingDates = false
     @State private var folderName = ""
     @State private var creatingFolder = false
     @State private var newFolderIssue: String?
@@ -87,12 +98,20 @@ struct RecentFilesWorkspace: View {
     @State private var selectionTask: Task<Void, Never>?
     @State private var sortLoading = false
     @State private var pickerBusy = false
+    @State private var clicks = FileClickOwner()
     @FocusState private var browserFocused: Bool
 
     private enum DestinationWork {
         case receive([ProductRecentItem])
         case share(ProductRecentItem, @MainActor (URL) -> Void)
         case open(ProductRecentItem)
+
+        var items: [ProductRecentItem] {
+            switch self {
+            case .receive(let items): items
+            case .share(let item, _), .open(let item): [item]
+            }
+        }
     }
     private static let destinationKey = "recent-files-workspace"
 
@@ -101,6 +120,7 @@ struct RecentFilesWorkspace: View {
         self.photos = photos
         let page = photos ? "photos." : "files."
         _selection = Kept(wrappedValue: .init(), page + "selection", in: root.keptPlaces)
+        _savedSelection = Kept(wrappedValue: .init(), "photos.savedSelection", in: root.keptPlaces)
         _history = Kept(wrappedValue: .init(), page + "history", in: root.keptPlaces)
         _search = Kept(wrappedValue: "", page + "search", in: root.keptPlaces)
         _savedSearch = Kept(wrappedValue: "", "photos.savedSearch", in: root.keptPlaces)
@@ -117,7 +137,7 @@ struct RecentFilesWorkspace: View {
 
     private var kind: ProductRecentKind { photos ? .photos : .files }
     private var loadScope: String {
-        "\(kind.rawValue)-\(recent.range.rawValue)-\(photos ? "" : recent.fileFolder)-\(service.status?.deviceID ?? "")-\(recent.sort(kind).rawValue)-\(recent.descending(kind))-\(recent.fileOrder.rawValue)-\(showSaved)-\(service.isConnected)-\(preferences.policy.permits(photos ? .photos : .files))"
+        "\(kind.rawValue)-\(recent.catalogRevision(kind) ?? 0)-\(recent.catalogRange(kind).rawValue)-\(photos ? "" : recent.fileFolder)-\(service.status?.deviceID ?? "")-\(recent.sort(kind).rawValue)-\(recent.descending(kind))-\(recent.fileOrder.rawValue)-\(showSaved)-\(service.isConnected)-\(preferences.policy.permits(photos ? .photos : .files))"
     }
     private var page: ProductRecentPage? { recent.pages[kind] }
     private var catalogState: CatalogState? { recent.catalogStates[kind] }
@@ -128,6 +148,7 @@ struct RecentFilesWorkspace: View {
         Binding(
             get: { selection.selected },
             set: { ids in
+                guard ids != selection.selected, clicks.takes(.list) else { return }
                 let click = FileClickInput.current()
                 cancelSelectAll()
                 selection.updateFromList(ids, order: snapshot.order, extending: click.shift, command: click.command)
@@ -136,7 +157,8 @@ struct RecentFilesWorkspace: View {
     private var snapshot: FileBrowserSnapshot<ProductRecentItem> {
         projection.value(
             key: .init(
-                revision: recent.contentRevision, scope: kind.rawValue + album,
+                revision: recent.contentRevision,
+                scope: kind.rawValue + album + (service.isConnected ? "|live" : "|offline"),
                 search: search, sort: photos ? recent.photoSort.rawValue : recent.fileOrder.rawValue,
                 descending: recent.descending(kind), language: L10n.language)
         ) {
@@ -144,10 +166,14 @@ struct RecentFilesWorkspace: View {
                 (!photos || album.isEmpty || $0.folder == album || $0.folder?.hasPrefix(album + "/") == true)
                     && (search.isEmpty || $0.name.localizedStandardContains(search))
             }
-            return photos
-                ? values
-                : fileSort.ordered(
-                    values, descending: recent.fileDescending, phoneVersion: service.status?.appVersionCode)
+            if photos {
+                return service.isConnected
+                    ? values
+                    : FileBrowserSort.orderedPhotos(values, by: recent.photoSort, descending: recent.photoDescending)
+            }
+            return fileSort.ordered(
+                values, descending: recent.fileDescending,
+                phoneVersion: service.isConnected ? service.status?.appVersionCode : nil)
         }
     }
     private var items: [ProductRecentItem] { snapshot.items }
@@ -166,7 +192,10 @@ struct RecentFilesWorkspace: View {
             inFolder: !photos && !recent.fileFolder.isEmpty, canNarrow: canNarrowRange,
             hasRows: page != nil, hasMore: page?.hasMore == true)
     }
-    private var canNarrowRange: Bool { recent.range == .all && (photos || recent.fileFolder.isEmpty) }
+    private var period: Binding<ProductRecentRange> {
+        Binding(get: { recent.catalogRange(kind) }, set: { recent.setCatalogRange($0, kind: kind) })
+    }
+    private var canNarrowRange: Bool { period.wrappedValue == .all }
     private var needsDestination: Bool {
         pendingWork != nil
             && ReceiveDestinationPresentation.needsSelection(
@@ -178,9 +207,10 @@ struct RecentFilesWorkspace: View {
     private var folderScope: PhoneFolderScope? {
         guard (!photos || (!showSaved && !album.isEmpty)), sender.canSend(root: root),
             let status = service.status, status.phoneFoldersSupported == true, let access = page?.access,
+            let scan = recent.folderScan(kind),
             access == "folder" || access == "all_files" || (photos && access == "granted")
         else { return nil }
-        return PhoneFolderScope(device: status.deviceID, kind: kind, path: currentPath, access: access)
+        return PhoneFolderScope(device: status.deviceID, kind: kind, path: currentPath, access: access, scan: scan)
     }
     private var currentToken: String? {
         checkedFolder == folderScope ? folderToken : nil
@@ -247,8 +277,7 @@ struct RecentFilesWorkspace: View {
 
     private func createFolder() {
         guard let token = currentToken, let scope = folderScope else { return }
-        let name = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if FileNamePolicy.issue(name) != nil {
+        guard let name = FileNamePolicy.phoneFolderName(folderName) else {
             newFolderIssue = L10n.render("폴더 이름의 길이와 특수 문자를 확인해 주세요.")
             return
         }
@@ -260,11 +289,13 @@ struct RecentFilesWorkspace: View {
                 let made: PhoneFolderCreated = try await service.request(
                     "createFolder",
                     parameters: ["folderToken": token, "name": name], feature: .files, target: scope.device)
-                guard scope == folderScope else { return }
+                guard scope.sameFolder(as: folderScope) else { return }
                 addingFolder = false
                 search = ""
                 await recent.refresh(.files, keepingLoaded: true)
-                if scope == folderScope, let item = items.first(where: { $0.isDirectory && $0.name == made.name }) {
+                if scope.sameFolder(as: folderScope),
+                    let item = items.first(where: { $0.isDirectory && $0.name == made.name })
+                {
                     selection.click(item.id, order: snapshot.order)
                 }
             } catch ProductError.remote("name_taken") {
@@ -272,7 +303,6 @@ struct RecentFilesWorkspace: View {
             } catch ProductError.remote("permission") {
                 addingFolder = false
                 await recent.refresh(.files, keepingLoaded: true)
-                await checkFolder(scope)
             } catch {
                 newFolderIssue = error.localizedDescription
             }
@@ -282,16 +312,15 @@ struct RecentFilesWorkspace: View {
     var body: some View {
         VStack(spacing: 0) {
             if photos && showSaved {
-                SavedPhotosWorkspace(library: root.savedPhotos, destination: destinationAction, search: $savedSearch)
+                SavedPhotosWorkspace(
+                    library: root.savedPhotos, destination: destinationAction,
+                    selection: _savedSelection, search: $savedSearch)
             } else {
                 pathBar
                 Divider()
                 if let folderNotice {
                     PhoneFolderNotice(reason: folderNotice) {
-                        manual {
-                            await recent.refresh(kind, keepingLoaded: true)
-                            await checkFolder(folderScope)
-                        }
+                        manual { await recent.refresh(kind, keepingLoaded: true) }
                     }
                 }
                 browser
@@ -308,13 +337,13 @@ struct RecentFilesWorkspace: View {
         .onChange(of: sender.isBusy) { wasBusy, isBusy in
             if isBusy { feedback.message = nil }
             if wasBusy && !isBusy && targetsFolder && service.isConnected {
-                manual {
-                    await recent.refresh(kind, keepingLoaded: true, everyLoadedPage: true)
-                    await checkFolder(folderScope)
-                }
+                manual { await recent.refresh(kind, keepingLoaded: true, everyLoadedPage: true) }
             }
         }
         .navigationTitle(photos ? L10n.render("사진") : L10n.render("파일"))
+        .sheet(isPresented: $choosingDates) {
+            RecentDatesSheet(range: period.wrappedValue) { period.wrappedValue = $0 }
+        }
         .modifier(
             WorkspaceToolbar(
                 title: photos ? L10n.render("사진") : L10n.render("파일"),
@@ -333,18 +362,17 @@ struct RecentFilesWorkspace: View {
                         $0 ? L10n.render("Mac에 받은 항목") : L10n.render("폰 사진")
                     }
                 }
-                let showsPeriod = (photos && !showSaved) || (!photos && recent.fileFolder.isEmpty)
+                let showsPeriod = !photos || !showSaved
                 if showsPeriod && !(compact && photos) { periodBar(compact: false) }
                 RecentRefreshButton(root: root, photos: photos)
                 if compact {
                     FileTransfersButton(root: root)
                     WorkspaceMoreMenu {
                         if showsPeriod && photos {
-                            Picker(
-                                L10n.render("기간"), selection: Binding(get: { recent.range }, set: { recent.range = $0 })
-                            ) {
-                                ForEach(ProductRecentRange.allCases, id: \.self) { Text($0.title).tag($0) }
+                            Picker(L10n.render("기간"), selection: period) {
+                                ForEach(ProductRecentRange.fixed, id: \.self) { Text($0.title).tag($0) }
                             }
+                            chooseDates
                         }
                         Picker(L10n.render("보기"), selection: gridView) {
                             Label(L10n.render("격자로 보기"), systemImage: "square.grid.2x2").tag(true)
@@ -410,7 +438,9 @@ struct RecentFilesWorkspace: View {
             sortLoading = false
             cancelPendingDestination()
         }
-        .onChange(of: snapshot.order.ids) { _, ids in if page != nil { selection.reconcile(ids) } }
+        .onChange(of: page == nil ? nil : snapshot.order.ids, initial: true) { _, ids in
+            if ids != nil { selection.reconcile(snapshot.order) }
+        }
         .onChange(of: photos) { _, _ in
             selection.clear()
             search = ""
@@ -438,25 +468,41 @@ struct RecentFilesWorkspace: View {
         }
     }
 
+    private var chooseDates: some View {
+        let supported = (service.status?.appVersionCode ?? 0) >= ProductRecentRange.datesPhoneVersion
+        let range = period.wrappedValue
+        return Toggle(
+            range.days == nil ? L10n.render("날짜 지정") : range.title,
+            isOn: Binding(get: { range.days != nil }, set: { _ in choosingDates = true })
+        )
+        .disabled(!supported)
+        .help(supported ? "" : L10n.render("폰 앱을 업데이트하면 날짜를 지정할 수 있어요."))
+    }
+
     @ViewBuilder private func periodBar(compact: Bool) -> some View {
         Menu {
-            Picker(L10n.render("기간"), selection: Binding(get: { recent.range }, set: { recent.range = $0 })) {
-                ForEach(ProductRecentRange.allCases, id: \.self) { Text($0.title).tag($0) }
+            Picker(L10n.render("기간"), selection: period) {
+                ForEach(ProductRecentRange.fixed, id: \.self) { Text($0.title).tag($0) }
             }.pickerStyle(.inline)
+            chooseDates
         } label: {
             WorkspaceMenuLabel(
-                title: recent.range.title, compactIcon: compact && recent.range != .all ? "calendar" : nil)
+                title: period.wrappedValue.title, compactIcon: compact && period.wrappedValue != .all ? "calendar" : nil
+            )
         }
         .menuStyle(.button).menuIndicator(.hidden).buttonStyle(RelayActionButtonStyle())
-        .help(recent.range.title).accessibilityLabel(L10n.render("기간")).accessibilityValue(recent.range.title)
+        .help(period.wrappedValue.title).accessibilityLabel(L10n.render("기간")).accessibilityValue(
+            period.wrappedValue.title)
     }
 
     private var pathBar: some View {
         let path = currentPath
-        let rootTitle = CatalogStatusPresentation.rootTitle(access: page?.access, album: photos ? path : nil)
+        let rootTitle = CatalogStatusPresentation.rootTitle(
+            access: page?.access, album: photos ? path : nil,
+            photosLimited: recent.photosLimited)
         return HStack(spacing: RelayMetrics.Spacing.m) {
             Button {
-                navigate(CatalogStatusPresentation.parentFolder(of: path))
+                navigate(CatalogStatusPresentation.parentFolder(of: currentPath))
             } label: {
                 pathIcon("arrow.up")
             }.disabled(path.isEmpty).help(L10n.render("상위 폴더")).accessibilityLabel(L10n.render("상위 폴더"))
@@ -477,20 +523,28 @@ struct RecentFilesWorkspace: View {
                 .disabled(!service.isConnected || !history.canGoForward).help(L10n.render("앞으로")).accessibilityLabel(
                     L10n.render("앞으로"))
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: RelayMetrics.Spacing.xs) {
-                    Group {
-                        if path.isEmpty { Text(rootTitle) } else { Button(rootTitle) { navigate("") } }
-                    }.modifier(OptionalHelp(text: CatalogStatusPresentation.scopeHelp(access: page?.access)))
-                    ForEach(FileBrowserHistory.breadcrumbs(path), id: \.path) { chip in
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-                        Button(chip.name) { navigate(chip.path) }.fontWeight(chip.path == path ? .semibold : .regular)
-                    }
-                }.buttonStyle(.plain).foregroundStyle(.secondary)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: RelayMetrics.Spacing.xs) {
+                        Group {
+                            if path.isEmpty { Text(rootTitle) } else { Button(rootTitle) { navigate("") } }
+                        }.modifier(OptionalHelp(text: CatalogStatusPresentation.scopeHelp(access: page?.access)))
+                        ForEach(FileBrowserHistory.breadcrumbs(path), id: \.path) { chip in
+                            HStack(spacing: RelayMetrics.Spacing.xs) {
+                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                                Button(chip.name) { navigate(chip.path) }.fontWeight(
+                                    chip.path == path ? .semibold : .regular)
+                            }
+                        }
+                    }.buttonStyle(.plain).foregroundStyle(.secondary)
+                }
+                .onChange(of: path, initial: true) { _, folder in
+                    if !folder.isEmpty { proxy.scrollTo(folder, anchor: .trailing) }
+                }
             }
             if photos {
                 Menu {
-                    Button(L10n.render("전체")) { navigate("") }
+                    Button(CatalogStatusPresentation.photoRootTitle(limited: recent.photosLimited)) { navigate("") }
                     ForEach(Array(Set((page?.items ?? []).compactMap(\.folder))).sorted(), id: \.self) { name in
                         Button(name) { navigate(name) }
                     }
@@ -585,53 +639,32 @@ struct RecentFilesWorkspace: View {
     private var browser: some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
-                browserContent(
+                keyboardBrowser(
                     gridColumns: FileBrowserGridLayout.columnCount(viewportWidth: geometry.size.width),
-                    viewport: geometry.size.width, proxy: proxy
-                )
-                .onChange(of: gridView.wrappedValue, initial: true) { _, _ in
-                    if let id = activeItem?.id { proxy.scrollTo(id, anchor: .center) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    viewport: geometry.size.width, proxy: proxy)
             }
         }
     }
 
-    private func keyboardBrowser<Content: View>(
-        columns: Int, isGrid: Bool, proxy: ScrollViewProxy,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
+    private func dropTarget<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .modifier(
                 PhoneFileDropModifier(
                     root: root, sender: sender, enabled: canSendHere,
-                    folderToken: targetsFolder ? currentToken : nil, destination: sendLabel)
-            )
+                    folderToken: targetsFolder ? currentToken : nil, destination: sendLabel))
+    }
+
+    private func keyboardBrowser(gridColumns: Int, viewport: CGFloat, proxy: ScrollViewProxy) -> some View {
+        let isGrid = gridView.wrappedValue
+        return browserContent(gridColumns: gridColumns, viewport: viewport, proxy: proxy)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .focusable().focused($browserFocused)
             .modifier(
                 FileBrowserKeyboard(
-                    selection: Binding(
-                        get: { selection },
-                        set: {
-                            if $0 != selection { cancelSelectAll() }
-                            selection = $0
-                        }), ordered: snapshot.order.ids, columns: columns, isGrid: isGrid, proxy: proxy,
-                    order: snapshot.order)
-            )
-            .onKeyPress(.return) {
-                openSelection()
-                return .handled
-            }
-            .onKeyPress(.space) {
-                previewSelection()
-                return .handled
-            }
-            .onKeyPress(characters: CharacterSet(charactersIn: "a")) { key in
-                guard key.modifiers.contains(.command) else { return .ignored }
-                selectAllItems()
-                return .handled
-            }
+                    selection: _selection, order: snapshot.order,
+                    gridColumns: isGrid ? gridColumns : nil, proxy: proxy, open: openSelection,
+                    preview: previewSelection, cancelSelectAll: cancelSelectAll, selectAll: selectAllItems))
     }
 
     @ViewBuilder private func browserContent(gridColumns: Int, viewport: CGFloat, proxy: ScrollViewProxy) -> some View {
@@ -668,7 +701,7 @@ struct RecentFilesWorkspace: View {
                         Button(CatalogStatusPresentation.title(action)) { perform(action) }.disabled(recent.isBusy)
                     }
                 }
-            } else if !root.permitsAutomaticContentDownloads {
+            } else if catalogState != .loading && !root.permitsAutomaticContentDownloads {
                 ContentUnavailableView {
                     Label(L10n.render("자동 업데이트를 기다리는 중이에요"), systemImage: "clock.arrow.circlepath")
                 } actions: {
@@ -681,7 +714,7 @@ struct RecentFilesWorkspace: View {
         } else if page?.access == "permission_required" || page?.access == "folder_required" {
             ContentUnavailableView(
                 photos ? L10n.render("사진 접근 필요") : L10n.render("파일 접근 필요"),
-                systemImage: photos ? "photo.badge.exclamationmark" : "folder.badge.questionmark",
+                systemImage: photos ? "exclamationmark.triangle" : "folder.badge.questionmark",
                 description: Text(
                     photos
                         ? L10n.render("폰의 \(ProductName.app)에서 설정 > Mac에서 쓰는 기능 > 사진을 켜고 전체 사진 또는 선택한 사진을 허용해 주세요.")
@@ -689,7 +722,7 @@ struct RecentFilesWorkspace: View {
                             "폰의 \(ProductName.app)에서 설정 > Mac에서 쓰는 기능 > 파일을 켜고 공유할 폴더를 선택하거나 모든 파일 접근을 허용해 주세요. 선택했던 폴더의 권한이 사라졌다면 폴더를 다시 선택해 주세요."
                         )))
         } else if gridView.wrappedValue {
-            keyboardBrowser(columns: gridColumns, isGrid: true, proxy: proxy) {
+            dropTarget {
                 ScrollView {
                     LazyVGrid(
                         columns: FileBrowserGridLayout.items(columns: gridColumns), spacing: RelayMetrics.Spacing.xl
@@ -749,6 +782,7 @@ struct RecentFilesWorkspace: View {
                         Text(empty).foregroundStyle(.secondary).padding()
                     }
                 }
+                .onAppear { if let id = activeItem?.id { proxy.scrollTo(id, anchor: .center) } }
             }
         } else {
             FileListTable(
@@ -759,7 +793,7 @@ struct RecentFilesWorkspace: View {
                     setSort(sort)
                 }
             ) { listColumns in
-                keyboardBrowser(columns: 1, isGrid: false, proxy: proxy) {
+                dropTarget {
                     List(selection: listSelection) {
                         ForEach(items) { item in
                             fileRow(item, widths: listColumns).tag(item.id).id(item.id)
@@ -778,6 +812,7 @@ struct RecentFilesWorkspace: View {
                         }
                     }.listStyle(.plain).contentMargins(.horizontal, 0, for: .scrollContent)
                         .environment(\.defaultMinListRowHeight, RelayMetrics.Size.compactRow)
+                        .startsAt(self.activeItem?.id, in: proxy)
                 }
             }
         }
@@ -811,6 +846,7 @@ struct RecentFilesWorkspace: View {
         .frame(maxWidth: .infinity, minHeight: photos ? 44 : 38)
         .modifier(FileItemFocusRing(active: browserFocused && selection.focused == item.id, onAccent: selected))
         .contentShape(Rectangle()).simultaneousGesture(TapGesture(count: 2).onEnded { open(item) })
+        .simultaneousGesture(TapGesture().onEnded { if clicks.takes(.row) { select(item) } })
         .simultaneousGesture(finderDrag(item))
         .contextMenu { contextMenu(item) }
         .help(
@@ -857,10 +893,7 @@ struct RecentFilesWorkspace: View {
                 }
                 VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
                     destinationControl
-                    HStack {
-                        Spacer()
-                        receiveButtons
-                    }
+                    receiveButtons.frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             if page != nil, let notice = catalogNotice {
@@ -888,7 +921,8 @@ struct RecentFilesWorkspace: View {
                     Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     if let work = feedback.retry {
                         Button(L10n.render("다른 폴더 선택")) { receiveElsewhere(work) }
-                            .buttonStyle(RelayActionButtonStyle()).font(.caption).disabled(!service.isConnected)
+                            .buttonStyle(RelayActionButtonStyle()).font(.caption).disabled(
+                                recent.receiveDevice(for: work.items, kind: kind) == nil)
                     }
                 }
             }
@@ -951,7 +985,9 @@ struct RecentFilesWorkspace: View {
                 loading: sortLoading || catalogState == .loading)
     }
     private var receiveButtons: some View {
-        HStack(spacing: RelayMetrics.Spacing.m) {
+        let receivable = receivable
+        let disabled = selectingAll || recent.receiveDevice(for: receivable, kind: kind) == nil
+        return FileReceiveActions {
             if photos, let item = activeItem, selectedItems.count == 1 {
                 Button(L10n.render("미리보기")) { recent.preview(item, kind: .photos) }
                     .help(L10n.render("미리보기 (스페이스바)"))
@@ -973,15 +1009,17 @@ struct RecentFilesWorkspace: View {
                     .help(pickerHelp)
                     .accessibilityHint(pickerHelp)
             }
+        } receiving: {
             if !receivable.isEmpty && (!photos || selectedItems.count > 1) {
-                Button(L10n.render("다른 폴더에 받기")) { receiveElsewhere(.receive(receivable)) }.disabled(
-                    !service.isConnected || selectingAll)
+                Button(L10n.render("다른 폴더에 받기")) { receiveElsewhere(.receive(receivable)) }.disabled(disabled)
             }
             if let item = receivable.first, receivable.count == 1, savedURL(item) != nil {
                 Button(L10n.render("Finder에서 보기")) { reveal(item) }.buttonStyle(RelayActionButtonStyle(prominent: true))
             } else {
-                Button(L10n.render("다운로드")) { receive(receivable) }.buttonStyle(RelayActionButtonStyle(prominent: true))
-                    .disabled(receivable.isEmpty || !service.isConnected || selectingAll)
+                Button(L10n.render("Mac에 받기")) { receive(receivable) }.buttonStyle(
+                    RelayActionButtonStyle(prominent: true)
+                )
+                .disabled(disabled)
             }
         }
     }
@@ -991,9 +1029,10 @@ struct RecentFilesWorkspace: View {
         Button(L10n.render("미리보기")) { recent.preview(item, kind: kind) }
         if !item.isDirectory {
             Divider()
-            Button(L10n.render("Mac에 받기")) { receive(contextItems(item)) }
-            Button(L10n.render("다른 폴더에 받기")) { receiveElsewhere(.receive(contextItems(item))) }.disabled(
-                !service.isConnected)
+            let items = contextItems(item)
+            let disabled = recent.receiveDevice(for: items, kind: kind) == nil
+            Button(L10n.render("Mac에 받기")) { receive(items) }.disabled(disabled)
+            Button(L10n.render("다른 폴더에 받기")) { receiveElsewhere(.receive(items)) }.disabled(disabled)
             Button(L10n.render("공유")) { share(item) }
             if savedURL(item) != nil { Button(L10n.render("Finder에서 보기")) { reveal(item) } }
         }
@@ -1032,10 +1071,10 @@ struct RecentFilesWorkspace: View {
         browserFocused = true
     }
     private func previewOrder(_ shown: [ProductRecentItem]) -> [ProductRecentItem] {
-        guard let id = recent.previewItem?.id, !shown.contains(where: { $0.id == id }),
-            let loaded = recent.pages[kind]?.items, loaded.contains(where: { $0.id == id })
-        else { return shown }
-        return loaded
+        guard let id = recent.previewItem?.id, !shown.contains(where: { $0.id == id }) else { return shown }
+        if let loaded = recent.pages[kind]?.items, loaded.contains(where: { $0.id == id }) { return loaded }
+        if photos, recent.homePhotos.items.contains(where: { $0.id == id }) { return recent.homePhotos.items }
+        return shown
     }
 
     private func navigate(_ folder: String) {
@@ -1066,8 +1105,12 @@ struct RecentFilesWorkspace: View {
     private var activeItem: ProductRecentItem? {
         selectedItems.first { $0.id == selection.focused } ?? selectedItems.first
     }
-    private func openSelection() { if let item = activeItem { open(item) } }
-    private func previewSelection() { if let item = activeItem { recent.preview(item, kind: kind) } }
+    private func openSelection(_ id: String) {
+        guard let item = snapshot.byID[id] else { return }
+        if item.isDirectory { browserFocused = true }
+        open(item)
+    }
+    private func previewSelection(_ id: String) { if let item = snapshot.byID[id] { recent.preview(item, kind: kind) } }
     private var itemCount: String {
         CatalogStatusPresentation.count(
             items.count, state: catalogState, total: page?.totalCount, searching: !search.isEmpty)
@@ -1081,7 +1124,7 @@ struct RecentFilesWorkspace: View {
     private func selectAllItems() {
         guard !selectingAll else { return }
         let folder = recent.fileFolder
-        let range = recent.range
+        let range = period.wrappedValue
         let device = service.status?.deviceID
         let query = search
         let selectedAlbum = album
@@ -1095,11 +1138,11 @@ struct RecentFilesWorkspace: View {
                 }
             }
             await ContentDownloadExecution.$userInitiated.withValue(true) { await recent.loadAll(kind) }
-            guard !Task.isCancelled, folder == recent.fileFolder, selectedAlbum == album, range == recent.range,
+            guard !Task.isCancelled, folder == recent.fileFolder, selectedAlbum == album, range == period.wrappedValue,
                 device == service.status?.deviceID, query == search, original == selection
             else { return }
             selection.selectAll(snapshot.order.ids)
-            if recent.loadErrors[kind] != nil { feedback.message = L10n.render("불러온 항목만 선택했어요. 목록을 새로고침해 주세요.") }
+            feedback.selectedAll(partial: recent.loadErrors[kind] != nil)
         }
     }
     private func appeared(_ item: ProductRecentItem) {
@@ -1124,7 +1167,7 @@ struct RecentFilesWorkspace: View {
         switch action {
         case .refresh, .retry: manual { await recent.refresh(kind, keepingLoaded: true, everyLoadedPage: true) }
         case .continueLoading: manual { await recent.loadMore(kind) }
-        case .narrowRange: recent.range = .thirtyDays
+        case .narrowRange: period.wrappedValue = .thirtyDays
         case .parentFolder: navigate(CatalogStatusPresentation.parentFolder(of: recent.fileFolder))
         }
     }
@@ -1149,11 +1192,10 @@ struct RecentFilesWorkspace: View {
         withSavedDestination(.receive(items))
     }
     private func withSavedDestination(_ work: DestinationWork) {
-        guard service.isConnected else {
+        guard let device = recent.receiveDevice(for: work.items, kind: kind) else {
             feedback.message = L10n.render("폰이 연결되면 다시 시도해 주세요")
             return
         }
-        let device = service.status?.deviceID
         pendingWork = work
         Task {
             guard let directory = await destinationAction.directory(for: Self.destinationKey, purpose: .receive) else {
@@ -1164,8 +1206,9 @@ struct RecentFilesWorkspace: View {
         }
     }
     private func runOrWait(_ work: DestinationWork, into directory: URL, device: String?) async {
+        let target = recent.receiveDevice(for: work.items, kind: kind)
         switch FileReceiveReconnect.decision(
-            captured: device, current: service.status?.deviceID, connected: service.isConnected)
+            captured: device, current: target ?? service.status?.deviceID, connected: target != nil)
         {
         case .run: await perform(work, into: directory)
         case .wait:
@@ -1180,12 +1223,7 @@ struct RecentFilesWorkspace: View {
         }
     }
     private func perform(_ work: DestinationWork, into directory: URL) async {
-        let items =
-            switch work {
-            case .receive(let items): items
-            case .share(let item, _), .open(let item): [item]
-            }
-        switch await root.receiveAfterCheckingDestination(items, kind: kind, into: directory) {
+        switch await root.receiveAfterCheckingDestination(work.items, kind: kind, into: directory) {
         case .success(let ids):
             feedback.message =
                 ids.isEmpty && queue.notice == nil ? L10n.render("받지 못했어요. 연결과 저장 폴더를 확인한 뒤 다시 시도해 주세요.") : nil
@@ -1204,11 +1242,10 @@ struct RecentFilesWorkspace: View {
         }
     }
     private func receiveElsewhere(_ work: DestinationWork) {
-        guard service.isConnected else {
+        guard let device = recent.receiveDevice(for: work.items, kind: kind) else {
             feedback.message = L10n.render("폰이 연결되면 다시 시도해 주세요")
             return
         }
-        let device = service.status?.deviceID
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -1305,6 +1342,24 @@ struct RecentFilesWorkspace: View {
             guard service.status?.deviceID == device else { return }
             feedback.message = PhoneFilePickerPresentation.afterClick(
                 result, availability: service.phoneFilePickerAvailability)
+        }
+    }
+}
+
+struct FileReceiveActions<Picking: View, Receiving: View>: View {
+    @ViewBuilder let picking: Picking
+    @ViewBuilder let receiving: Receiving
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: RelayMetrics.Spacing.m) {
+                picking
+                receiving
+            }
+            VStack(alignment: .trailing, spacing: RelayMetrics.Spacing.m) {
+                HStack(spacing: RelayMetrics.Spacing.m) { picking }
+                HStack(spacing: RelayMetrics.Spacing.m) { receiving }
+            }
         }
     }
 }

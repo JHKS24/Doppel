@@ -11,7 +11,12 @@ public enum SharingContract {
     }
 
     public static func validateName(_ name: String) throws {
-        guard !name.isEmpty, name != ".", name != "..", name.utf8.count <= 240,
+        guard name.utf8.count <= 240 else { throw SharingError.invalidFileName }
+        try validateLocalName(name)
+    }
+
+    public static func validateLocalName(_ name: String) throws {
+        guard !name.isEmpty, name != ".", name != "..",
             !name.contains("/"), !name.contains("\\"), !name.contains(":"),
             !name.unicodeScalars.contains(where: { $0.value < 32 || (127...159).contains($0.value) })
         else { throw SharingError.invalidFileName }

@@ -35,18 +35,25 @@ internal class PhoneMediaFileSource private constructor(private val asset: Asset
     }
     override fun close() { if (!closed) { closed = true; asset.close() } }
     companion object {
+        fun mediaMime(value: String?): String {
+            val mime = value.orEmpty().substringBefore(';').trim().lowercase()
+            require(mime.matches(Regex("(audio|video)/[a-z0-9.+-]{1,64}"))) { "unsupported" }
+            return mime
+        }
+
         fun open(context: Context, token: String, kind: String, expectedSize: Long, expectedModified: Long): PhoneMediaFileSource {
             require(kind == "files") { "unsupported" }
             val uri = RecentShareCatalog.authorizedSource(context, token, kind)
-            val mime = if (uri.scheme == "file") MimeTypeMap.getSingleton().getMimeTypeFromExtension(File(uri.path!!).extension.lowercase()) else context.contentResolver.getType(uri)
-            require(mime?.matches(Regex("(audio|video)/[a-zA-Z0-9.+-]{1,64}")) == true) { "unsupported" }
+            val mime = mediaMime(if (uri.scheme == "file") {
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(File(uri.path!!).extension.lowercase())
+            } else context.contentResolver.getType(uri))
             val asset = context.contentResolver.openAssetFileDescriptor(uri, "r") ?: error("unsupported")
             try {
                 val stat = Os.fstat(asset.fileDescriptor)
                 require(OsConstants.S_ISREG(stat.st_mode)) { "unsupported" }
                 runCatching { Os.lseek(asset.fileDescriptor, 0, OsConstants.SEEK_CUR) }.getOrElse { error("unsupported") }
                 val length = if (asset.declaredLength >= 0) asset.declaredLength else stat.st_size - asset.startOffset
-                require(asset.startOffset >= 0 && length in 1..PhoneMediaLeaseStore.MAXIMUM_SIZE &&
+                require(asset.startOffset >= 0 && length > 0 &&
                     asset.startOffset <= stat.st_size && length <= stat.st_size - asset.startOffset) { "unsupported" }
                 check(expectedSize == length) { "content_changed" }
                 if (uri.scheme == "file") check(stat.st_mtim.tv_sec * 1000 + stat.st_mtim.tv_nsec / 1_000_000 == expectedModified) { "content_changed" }
@@ -54,7 +61,7 @@ internal class PhoneMediaFileSource private constructor(private val asset: Asset
                 if (document != null) check(document == (expectedSize to expectedModified)) { "content_changed" }
                 val (authorize, verifyScope) = RecentShareCatalog.fileSourceAuthority(context, token, uri)
                 val verifyProvider = { verifyScope() && (document == null || documentStamp(context, uri) == document) }
-                val source = PhoneMediaFileSource(asset, length, mime!!, fingerprint(stat, asset.startOffset, length), authorize,
+                val source = PhoneMediaFileSource(asset, length, mime, fingerprint(stat, asset.startOffset, length), authorize,
                     uri.path.takeIf { uri.scheme == "file" }, verifyProvider)
                 check(source.current()) { "permission" }; return source
             } catch (error: Exception) { asset.close(); throw error }

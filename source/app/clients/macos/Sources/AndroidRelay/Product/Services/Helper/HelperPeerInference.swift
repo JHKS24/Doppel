@@ -37,7 +37,7 @@ actor HelperPeerInference {
         self.inference = inference
         self.clock = clock
     }
-    func isRunning() -> Bool { slot?.task != nil }
+    func currentTask() -> Task<Void, Never>? { slot?.task }
     private static func reply(_ state: String, result: HelperJSON? = nil, budget: HelperDelegatedRequestBudget? = nil)
         -> HelperJSON
     {
@@ -104,7 +104,11 @@ actor HelperPeerInference {
         let question = body["questionID"].string!
         let attempt = body["attempt"].string!
         let fingerprint = try HelperRules.digest(body)
-        let budget = body["requestBudget"] == .null ? nil : HelperDelegatedRequestBudget(body["requestBudget"])
+        let budget =
+            body["requestBudget"] == .null
+            ? nil
+            : HelperDelegatedRequestBudget(
+                body["requestBudget"], supportsContinuation: minor >= 3 && fullAuthority && !judge)
         guard budget == nil || fullAuthority || judge else { throw Self.failure(.invalid, budget: budget) }
         let run = budget.map { RunKey(sender: sender, run: $0.runID) }
         if let run, let budget, budget.requestOrdinal <= lastOrdinal[run, default: 0] {
@@ -290,20 +294,20 @@ actor HelperPeerInference {
             var fellBackReason = previous?.fellBackReason
             let finalOnly = body["finalOnly"].bool! || budgetFinalOnly
             history = Self.developerRepair(history, continuing: previous != nil)
-            var replay = previous?.replay ?? .init()
+            var replay = previous?.replay ?? Self.phoneHistory(history)
             for index in history.indices {
                 let item = history[index]
                 if ["reasoning", "function_call", "message", "web_search_call"].contains(item["type"].string ?? "") {
                     guard replay.containsProviderOutput(item) else { throw HelperError.protocolMismatch }
                 } else if item["type"].string == "function_call_output" {
-                    guard let id = item["call_id"].string, replay.containsCallID(id) else {
+                    guard let id = item["call_id"].string, let name = replay.toolName(for: id) else {
                         throw HelperError.protocolMismatch
                     }
                     if fullAuthority, let output = item["output"].string,
                         let facts = try? HelperJSON.decode(Data(output.utf8))
                     {
                         let safe = HelperSecretRedaction.preservingFactIDs(
-                            facts, in: HelperSecretRedaction.apply(facts))
+                            facts, in: HelperSecretRedaction.apply(facts), tool: name)
                         history[index] = item.setting("output", .string(try safe.text()))
                         replay.appendAppFacts([history[index]])
                     }
@@ -337,15 +341,14 @@ actor HelperPeerInference {
                 })
             if let initialRoute, initialRoute != model.billing {
                 history = Self.restart(history, fullAuthority: fullAuthority, replay: replay)
-                replay = .init()
+                replay = HelperReplay(displayedAnswers: replay.displayedAnswers)
                 replay.appendAppFacts(carried)
             }
-            var effort = try model.effort(body["effort"].string)
+            var effort = model.effort(body["effort"].string)
             var previousInput = model.billing == initialRoute ? previous?.input : nil
             var previousTextEstimate = model.billing == initialRoute ? previous?.textEstimate : nil
             var reasoning = model.billing == initialRoute ? previous?.reasoning ?? 0 : 0
-            let retries =
-                body["outputCeiling"] == .null ? previous?.retries ?? HelperRetryBudget() : HelperRetryBudget()
+            let retries = largerThan == nil ? previous?.retries ?? HelperRetryBudget() : HelperRetryBudget()
             var restarted = previous?.restarted ?? false
             while true {
                 do {
@@ -405,7 +408,7 @@ actor HelperPeerInference {
                         if let budget { _ = try budget.check() }
                         let other: HelperBilling = model.billing == .apiKey ? .chatgptPlan : .apiKey
                         let restartedHistory = Self.restart(history, fullAuthority: fullAuthority, replay: replay)
-                        var switchedReplay = HelperReplay()
+                        var switchedReplay = HelperReplay(displayedAnswers: replay.displayedAnswers)
                         switchedReplay.appendAppFacts(carried)
                         if let replacement = try? await inference.choose(
                             q, shared: true, only: other, output: output, largerThan: largerThan, finalOnly: finalOnly,
@@ -422,7 +425,7 @@ actor HelperPeerInference {
                             previousInput = nil
                             previousTextEstimate = nil
                             reasoning = 0
-                            effort = try model.effort(body["effort"].string)
+                            effort = model.effort(body["effort"].string)
                             continue
                         }
                     }
@@ -467,6 +470,28 @@ actor HelperPeerInference {
                 && context["request"]["executionDevice"].string == "phone"
         }
         return false
+    }
+    private static func phoneHistory(_ items: [HelperJSON]) -> HelperReplay {
+        var answers = [HelperJSON]()
+        let current = items.lastIndex { $0["role"].string == "user" } ?? items.startIndex
+        for item in items[..<current] where item["role"].string == "assistant" {
+            guard let text = item["content"].array?.first?["text"].string,
+                let answer = try? HelperJSON.decodeProvider(Data(text.utf8)),
+                answer["run_summary"]["runID"].string != nil
+            else { continue }
+            let causes = answer["causes"].array ?? []
+            let ids = Set(causes.flatMap { $0["evidence"].array ?? [] }.compactMap(\.string))
+            let facts = HelperJSON.object(["causes": answer["causes"], "run_summary": answer["run_summary"]])
+            let safe = HelperSecretRedaction.preservingFactIDs(
+                facts, in: HelperSecretRedaction.apply(answer), evidenceIDs: ids)
+            guard safe == answer else { continue }
+            answers.append(
+                .object([
+                    "role": .string("assistant"),
+                    "content": .array([.object(["type": .string("output_text"), "text": .string(text)])]),
+                ]))
+        }
+        return HelperReplay(displayedAnswers: answers)
     }
     private static func developerRepair(_ items: [HelperJSON], continuing: Bool) -> [HelperJSON] {
         guard continuing, let last = items.last, HelperHistory.modelRepairViolation(last, role: "user") != nil else {

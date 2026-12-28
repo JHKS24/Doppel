@@ -735,7 +735,13 @@ private final class HelperPOSIXRun: @unchecked Sendable {
                     }
                     overflow = count > remaining
                 }
-                if overflow { requestStop(.outputLimit, immediate: false, markTruncated: true) }
+                if overflow {
+                    if route == .macADB {
+                        requestStop(.outputLimit, immediate: false, markTruncated: true)
+                    } else {
+                        lock.withLock { truncated = true }
+                    }
+                }
             } else if count == -1 && errno == EINTR {
                 continue
             } else {

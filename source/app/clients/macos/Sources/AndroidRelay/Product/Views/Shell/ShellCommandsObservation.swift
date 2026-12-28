@@ -49,7 +49,9 @@ import Foundation
 
     @Published private(set) var visible: Visible
     private var subscription: AnyCancellable?
-    private var askedDebugging = false
+    private var askedDebugging: String?
+    private var debuggingUnanswered = false
+    private var unansweredStatus: ProductStatus?
 
     init(_ root: ProductRoot) {
         visible = Visible(root)
@@ -68,19 +70,31 @@ import Foundation
                 guard let self, let root else { return }
                 let next = Visible(root)
                 if self.visible != next { self.visible = next }
-                self.askDebuggingOnce(root.service)
+                self.askDebugging(root.service)
             }
         }
-        askDebuggingOnce(root.service)
+        askDebugging(root.service)
     }
 
-    private func askDebuggingOnce(_ service: ProductService) {
+    func askDebugging(_ service: ProductService) {
         guard visible.connected, service.status?.isPrimaryMac != false else {
-            askedDebugging = false
+            askedDebugging = nil
+            debuggingUnanswered = false
             return
         }
-        guard visible.developer, !askedDebugging, service.supportsFullDebuggingControl else { return }
-        askedDebugging = true
-        Task { await service.refreshPhoneDebugging() }
+        let phone = service.mainDeviceID
+        let status = service.status
+        guard visible.developer, askedDebugging != phone || (debuggingUnanswered && unansweredStatus != status),
+            service.supportsFullDebuggingControl
+        else { return }
+        askedDebugging = phone
+        debuggingUnanswered = false
+        Task { [weak self] in
+            let answered = await service.refreshPhoneDebugging()
+            if let self, !answered, askedDebugging == phone {
+                debuggingUnanswered = true
+                unansweredStatus = status
+            }
+        }
     }
 }

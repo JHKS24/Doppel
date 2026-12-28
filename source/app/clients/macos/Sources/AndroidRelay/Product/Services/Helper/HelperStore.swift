@@ -524,7 +524,8 @@ actor HelperStore {
     }
     func setJudge(model: String?, effort: String?) throws {
         var next = approvalState
-        try next.setApproval(model: .some(model), effort: .some(effort))
+        try next.setApproval(
+            mode: model == nil ? .askEachTime : nil, model: .some(model), effort: .some(model == nil ? nil : effort))
         try saveAuthority(next)
     }
     func authorityEvent(_ event: HelperAuthorityEvent) throws {
@@ -610,7 +611,11 @@ actor HelperStore {
         let shared = try editingSetting(
             "defaultModelEffort", value: .object(["model": .string(model), "effort": .string(effort)]))
         try saveSettings(
-            settingsApplying(shared).setting("defaultAccount", account.map { .string($0.rawValue) } ?? .null))
+            settingsApplying(shared)
+                .setting("defaultAccount", account.map { .string($0.rawValue) } ?? .null)
+                .setting(
+                    "defaultAccountEditedAtUtcMs",
+                    account == nil ? .null : shared["defaultModelEffort"]["editedAtUtcMs"]))
     }
     static func validateSettings(_ shared: HelperJSON) throws {
         let keys = Set(shared.object?.keys ?? [:].keys)
@@ -645,8 +650,7 @@ actor HelperStore {
     func editSetting(_ key: String, value: HelperJSON) throws {
         let shared = try editingSetting(key, value: value)
         if key == "applyMode" { try setFullAuthority(false) }
-        let next = settingsApplying(shared)
-        try saveSettings(key == "credentialOrder" ? next.setting("defaultAccount", .null) : next)
+        try saveSettings(settingsApplying(shared))
     }
     private func editingSetting(_ key: String, value: HelperJSON) throws -> HelperJSON {
         guard settings["shared"][key].object != nil else { throw HelperError.invalid }
@@ -675,7 +679,21 @@ actor HelperStore {
     private func settingsApplying(_ shared: HelperJSON) -> HelperJSON {
         let cap = shared["perQuestionCap"]["value"].uint!
         let caps = (settings["questionCaps"].object ?? [:]).mapValues { HelperJSON.string(String(min($0.uint!, cap))) }
-        return settings.setting("shared", shared).setting("questionCaps", .object(caps))
+        let next = settings.setting("shared", shared).setting("questionCaps", .object(caps))
+        guard defaultAccount() != nil else { return next }
+        let selectedAt =
+            settings["defaultAccountEditedAtUtcMs"].uint ?? settings["shared"]["defaultModelEffort"]["editedAtUtcMs"]
+            .uint!
+        let order = shared["credentialOrder"]
+        let stamp = order["stamp"]
+        if stamp["counter"].uint != 0, stamp != settings["shared"]["credentialOrder"]["stamp"],
+            let orderedAt = order["editedAtUtcMs"].uint,
+            stamp["writer"].string == installationID || orderedAt > selectedAt
+                || (orderedAt == selectedAt && order["value"].string == "plan")
+        {
+            return next.setting("defaultAccount", .null).setting("defaultAccountEditedAtUtcMs", .null)
+        }
+        return next.setting("defaultAccountEditedAtUtcMs", .string(String(selectedAt)))
     }
     private func contribution(_ event: HelperJSON) -> Int64 {
         guard Self.billing(event) == "apiKey", let reserved = event["reservedNanoUSD"].uint else { return 0 }
@@ -968,9 +986,46 @@ actor HelperStore {
     func change(_ id: String) -> HelperJSON? { journal[id] }
     func changeSnapshot() -> (rows: [HelperJSON], byID: [String: HelperJSON]) { (changes(), journal) }
     func recordChange(_ value: HelperJSON) throws {
-        try Self.validateChange(value, previous: journal[value["operationID"].string ?? ""])
-        try append(value, file: "journal.jsonl")
-        journal[value["operationID"].string!] = value
+        let id = value["operationID"].string ?? ""
+        let previous = journal[id]
+        try Self.validateChange(value, previous: previous)
+        do { try append(value, file: "journal.jsonl") } catch {
+            if let previous {
+                let owner = previous["targetInstallationID"].string == installationID
+                let peerWork = owner && previous["peerRunID"] != .null && previous["peerFinished"].bool != true
+                if ["accepted", "prepared", "applying"].contains(previous["state"].string ?? "")
+                    || previous["verification"].string == "pending" || peerWork
+                {
+                    var closed = unconfirmed(previous, code: .storeError)
+                    if owner, previous["startedAtUtcMs"] == .null {
+                        closed = closed.setting("state", .string(peerWork ? "refusedBeforeStart" : "failed"))
+                            .setting("completion", .string("confirmed")).setting("rollback", .null).setting(
+                                "autoSlot", .null)
+                    }
+                    if peerWork { closed = closed.setting("peerFinished", .bool(true)) }
+                    journal[id] = closed
+                }
+            }
+            throw error
+        }
+        journal[id] = value
+    }
+    private func unconfirmed(_ row: HelperJSON, code: HelperError) -> HelperJSON {
+        let ended = HelperJSON.string(String(clock.utc()))
+        func unknown(_ value: HelperJSON) -> HelperJSON {
+            value.setting("state", .string("unknown")).setting("completion", .string("unknown")).setting(
+                "verification", .string("unavailable")
+            )
+            .setting("errorCode", .string(code.rawValue)).setting("resultAtUtcMs", ended)
+        }
+        return row["receipt"] == .null ? unknown(row) : unknown(row).setting("receipt", unknown(row["receipt"]))
+    }
+    func unconfirmedUndo(_ id: String) throws -> HelperJSON {
+        guard let row = journal[id] else { throw HelperError.notFound }
+        guard ["accepted", "prepared", "applying"].contains(row["state"].string ?? "") else { return row["receipt"] }
+        let ended = unconfirmed(row, code: .unavailable)
+        try recordChange(ended)
+        return ended["receipt"]
     }
     func beginPeerCancellation(operationID: String) throws -> HelperJSON? {
         guard let current = journal[operationID] else { throw HelperError.notFound }
@@ -1048,20 +1103,40 @@ actor HelperStore {
         }
         return effective
     }
-    func conversation(_ id: String) throws -> HelperJSON? {
+    private func readConversation(_ id: String) throws -> HelperJSON? {
         guard UUID(uuidString: id) != nil else { throw HelperError.invalid }
-        guard
-            let value = try io.sync(execute: {
-                try files.read("conversations/\(id).json").map(HelperJSON.decodeProvider)
-            })
-        else { return nil }
-        guard value["answer"] != .null else { return value }
+        return try io.sync { try files.read("conversations/\(id).json").map(HelperJSON.decodeProvider) }
+    }
+    private func displayAnswer(_ answer: HelperJSON, questionID: String?, known: [String: String] = [:]) -> HelperJSON {
         var display = HelperRedactor()
-        let answer = value["answer"]
-        let masked = display.redact(answer)
-        return value.setting(
-            "answer",
-            answer["run_summary"].object != nil ? HelperSecretRedaction.preservingFactIDs(answer, in: masked) : masked)
+        let masked = display.redact(answer, known: known)
+        guard let runID = answer["run_summary"]["runID"].string else { return masked }
+        let record = run(runID)
+        let ids: Set<String> = record?.questionID == questionID ? Set(record?.observationIDs ?? []) : []
+        return HelperSecretRedaction.preservingFactIDs(answer, in: masked, evidenceIDs: ids)
+    }
+    func conversation(_ id: String) throws -> HelperJSON? {
+        guard let value = try readConversation(id) else { return nil }
+        guard value["answer"] != .null else { return value }
+        return value.setting("answer", displayAnswer(value["answer"], questionID: value["questionID"].string))
+    }
+    func conversationTurns(_ id: String, known: [String: String]) throws -> [HelperJSON] {
+        let turns = try readConversation(id)?["turns"].array ?? []
+        return try turns.map { turn in
+            let items = turn["items"].array ?? []
+            let user = items.first { $0["role"].string == "user" }
+            let assistant = try items.last(where: { $0["role"].string == "assistant" }).map { message -> HelperJSON in
+                let parts = message["content"].array ?? []
+                let content = try parts.filter { $0["type"].string == "output_text" }.map { part -> HelperJSON in
+                    let decoded = part["text"].string.flatMap { try? HelperJSON.decodeProvider(Data($0.utf8)) }
+                    let raw = decoded?.object.map(HelperJSON.object) ?? part["text"]
+                    let safe = displayAnswer(raw, questionID: turn["questionID"].string, known: known)
+                    return .object(["type": .string("output_text"), "text": .string(try safe.string ?? safe.text())])
+                }
+                return .object(["role": .string("assistant"), "content": .array(content)])
+            }
+            return turn.setting("items", .array([user, assistant].compactMap { $0 }))
+        }
     }
     func conversationID(new: Bool = false) throws -> String {
         if !new, let id = settings["conversationID"].string, ((try? conversation(id)) ?? nil) != nil,
@@ -1258,11 +1333,14 @@ actor HelperStore {
     }
     private var lastExchangeResult: (month: String, completed: Bool)?
     func noteExchangeResult(_ completed: Bool) { lastExchangeResult = (HelperClock.month(clock.utc()), completed) }
+    func exchangeCompleted(in currentMonth: String? = nil) -> Bool {
+        let month = currentMonth ?? HelperClock.month(clock.utc())
+        return settings["exchanges"][month] != .null && lastExchangeResult?.month == month
+            && lastExchangeResult?.completed == true
+    }
     func spendSummary(peerConnected: Bool = false, peerSupportsSync: Bool = false) -> HelperJSON {
         let month = HelperClock.month(clock.utc())
-        let finished =
-            settings["exchanges"][month] != .null && lastExchangeResult?.month == month
-            && lastExchangeResult?.completed == true
+        let finished = exchangeCompleted(in: month)
         let mode =
             peerConnected && !peerSupportsSync
             ? "peerOutdated" : (peerConnected && peerSupportsSync && finished ? "shared" : "offline")

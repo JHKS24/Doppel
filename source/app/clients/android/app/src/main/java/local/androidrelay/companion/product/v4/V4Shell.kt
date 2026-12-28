@@ -1,6 +1,7 @@
 package local.androidrelay.companion.product.v4
 
 import local.androidrelay.companion.product.*
+import local.androidrelay.companion.product.WhatsNew
 import local.androidrelay.companion.UiText
 import android.app.Activity
 import android.app.Dialog
@@ -8,6 +9,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Parcelable
 import android.os.SystemClock
 import android.view.View
 import android.widget.LinearLayout
@@ -58,6 +60,7 @@ internal class V4Shell(
     private var askedAt: Long? = null
     private var openedAt = SystemClock.elapsedRealtime()
     private var offSheet: ProductOffSheet? = null
+    private var storage: ProductStoragePage? = null
     private var scroll: ScrollView? = null
     private var renderedKey: String? = null
     private var placed = false
@@ -84,8 +87,10 @@ internal class V4Shell(
     private var keyOffer: Dialog? = null
     private var keyOfferId: String? = null
     private var planNotice: Dialog? = null
+    private var news: Dialog? = null
 
     init {
+        if (forgotten && saved != null) HelperScreenModel.restoreDrafts(saved::getString)
         root.background = theme.screen()
         ProductInsets.apply(activity, root)
     }
@@ -103,6 +108,7 @@ internal class V4Shell(
         out.putBundle("photos", dock.saved())
         out.putBundle("notices", notices.save())
         out.putBundle("chat", chat?.save())
+        HelperScreenModel.saveDrafts(out::putString)
         out.putString("askedFrom", askedFrom)
         out.putInt("process", android.os.Process.myPid())
         out.putBundle("sheets", reopening ?: openSheets())
@@ -118,6 +124,7 @@ internal class V4Shell(
         renaming?.let { putString("renameMac", it.mac); putString("renameText", it.typed) }
         offSheet?.place?.let { putInt("off", it) }
         ProductReceiveFolder.typed?.let { putString("folder", it) }
+        storage?.limitDraft?.let { putParcelable("cacheLimit", it) }
         home?.player?.let { putString("player", it) }
     }
 
@@ -129,6 +136,8 @@ internal class V4Shell(
         }
         if (sheets.containsKey("off")) offSheet = ProductOffSheet(activity, ui).also { it.show(sheets.getInt("off")) }
         sheets.getString("folder")?.let { ProductReceiveFolder.edit(activity, it) }
+        @Suppress("DEPRECATION")
+        sheets.getParcelable<Parcelable>("cacheLimit")?.let { storage?.typeLimit(it) }
         sheets.getString("player")?.let { home?.openPlayer(it) }
     }
 
@@ -153,7 +162,7 @@ internal class V4Shell(
     }
 
     private fun readStorageFor(destination: String) {
-        if (V4Destinations.settingsOf(destination) == "storage" || destination == V4Tab.SETTINGS.id || destination == V4Destinations.feature("files"))
+        if (V4Destinations.settingsOf(destination) == "storage" || destination == V4Tab.SETTINGS.id)
             ProductStorageModel.refresh(activity)
     }
 
@@ -175,6 +184,7 @@ internal class V4Shell(
         home?.front(true)
         barSubscription.resume()
         watchHelper(true)
+        showNews()
     }
 
     override fun findSoundPicked(uri: android.net.Uri?) = findSheet.picked(uri)
@@ -188,6 +198,7 @@ internal class V4Shell(
         runPause?.dismiss()
         keyOffer?.dismiss()
         planNotice?.dismiss()
+        news?.dismiss()
         notices.dismiss()
         renaming?.dismiss()
         offSheet?.dismiss()
@@ -255,6 +266,7 @@ internal class V4Shell(
         val start = back.place
         home?.leave()
         home = null
+        storage = null
         chat?.leave()
         chat = null
         refreshers.clear()
@@ -301,7 +313,7 @@ internal class V4Shell(
         chat = next
         scroll = null
         renderedKey = destination
-        root.column.addView(next.page, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.column.addView(V4ChatViewport(next.page, ui), LinearLayout.LayoutParams(-1, 0, 1f))
         schedule()
     }
 
@@ -315,6 +327,7 @@ internal class V4Shell(
         }.apply {
             if (notices.fill(destination, this)) return@apply
             val content = buildPage(destination)
+            storage = content as? ProductStoragePage
             if (showsFeatures) callbacks.continuationViews().forEachIndexed { index, view -> content.addView(view, index) }
             body.addView(content)
             if (destination == V4Destinations.HOME_EDIT) subtitle(UiText.text("켠 것만 홈에 보여요."))
@@ -365,6 +378,16 @@ internal class V4Shell(
     private fun showPlanNotice(pending: Boolean) {
         if (!pending || planNotice != null || activity.isFinishing) return
         planNotice = dialogs.planNotice { planNotice = null }
+    }
+
+    private fun showNews() {
+        if (news != null || activity.isFinishing || back.current != V4Tab.HOME.id) return
+        val editions = WhatsNew.unread(activity, settings.prefs)
+        if (editions.isEmpty()) return
+        news = V4WhatsNew(activity, ui).show(editions) {
+            news = null
+            WhatsNew.close(activity, settings.prefs)
+        }
     }
 
     private fun showShellApproval(card: HelperShellApproval?) {

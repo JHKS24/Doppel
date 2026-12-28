@@ -95,8 +95,12 @@ final class MediaTimelineControl: NSView {
             self.timesAtBottom = timesAtBottom
             needsLayout = true
         }
-        slider.maxValue = max(1, duration.isFinite ? duration : 1)
-        slider.isEnabled = canSeek && duration > 0
+        let hasDuration = duration.isFinite && duration > 0
+        slider.maxValue = hasDuration ? duration : 1
+        slider.isEnabled = canSeek && hasDuration
+        slider.isHidden = !hasDuration
+        total.isHidden = !hasDuration
+        elapsed.setAccessibilityLabel(hasDuration ? nil : label)
         slider.controlSize = compact ? .small : .regular
         slider.trackFillColor = compact ? .white.withAlphaComponent(0.9) : nil
         slider.setAccessibilityLabel(label)
@@ -105,7 +109,7 @@ final class MediaTimelineControl: NSView {
         total.textColor = color
         elapsed.alignment = compact ? .left : .right
         total.alignment = compact ? .right : .left
-        setText(total, Self.time(duration))
+        setText(total, hasDuration ? Self.time(duration) : "")
         refreshPosition()
         refreshAnimation()
     }
@@ -213,6 +217,10 @@ final class MediaTimelineControl: NSView {
 
     private func show(_ value: Double) {
         guard value.isFinite else { return }
+        if slider.isHidden {
+            setElapsed(max(0, value))
+            return
+        }
         let bounded = min(slider.maxValue, max(0, value))
         if slider.doubleValue != bounded { slider.doubleValue = bounded }
         setElapsed(bounded)

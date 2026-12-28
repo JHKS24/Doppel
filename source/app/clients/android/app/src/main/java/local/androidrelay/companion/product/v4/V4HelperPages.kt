@@ -157,9 +157,12 @@ internal class V4HelperPages(
                     addView(ui.smallButton(UiText.text("다시 허용하기")) { actions?.signInWithChatGPT() })
                     addView(ui.smallButton(UiText.text("로그아웃")) { actions?.signOutChatGPT() })
                 }
-                HelperPlanState.Sign.SIGNED_OUT, HelperPlanState.Sign.SIGN_IN_REQUIRED -> addView(UiText.text("ChatGPT로 계속하기").let { label ->
-                    if (settings.keySaved) ui.smallButton(label) { actions?.signInWithChatGPT() } else ui.mainButton(label) { actions?.signInWithChatGPT() }
-                })
+                HelperPlanState.Sign.SIGNED_OUT, HelperPlanState.Sign.SIGN_IN_REQUIRED -> {
+                    addView(UiText.text("ChatGPT로 계속하기").let { label ->
+                        if (settings.keySaved) ui.smallButton(label) { actions?.signInWithChatGPT() } else ui.mainButton(label) { actions?.signInWithChatGPT() }
+                    })
+                    if (plan.canSignOut) addView(ui.smallButton(UiText.text("로그아웃")) { actions?.signOutChatGPT() })
+                }
             }
         }, top = 6)
     }
@@ -206,7 +209,7 @@ internal class V4HelperPages(
         val shell = storedSwitch(HelperAuthorityWords.shellTitle(), authority.shellOn,
             if (available) "" else HelperAuthorityWords.shellNeedsAuthority()) { actions?.setShellEnabled(it) }
         shell.toggle?.isEnabled = available
-        val effort = judge?.takeIf { it.efforts.size > 1 }?.let { authority.judgeEffort ?: HelperEngineMapping.judgeEffort(it, null) }
+        val effort = judge?.takeIf { it.efforts.size > 1 }?.let { HelperEngineMapping.judgeEffort(it, authority.judgeEffort) }
         return listOfNotNull(
             if (state.authority.resetNoticePending) ui.row(HelperAuthorityWords.resetTitle(), HelperAuthorityWords.resetDetail(),
                 ui.smallButton(UiText.text("확인")) { actions?.acknowledgeAuthorityReset() }) else null,
@@ -264,15 +267,16 @@ internal class V4HelperPages(
             setSelection(text.length)
             contentDescription = UiText.format("{0}, 달러", title)
         }
-        ui.edit(title, field, validate = { if (HelperWords.parseAmount(it) == null) UiText.text("0보다 큰 금액을 숫자로 적어 주세요") else null }) {
+        ui.edit(title, field, validate = { if (HelperWords.parseAmount(it) == null) UiText.text("0보다 큰 금액을 소수 둘째 자리까지 적어 주세요") else null }) {
             HelperWords.parseAmount(it)?.let(save) != null
         }
     }
 
     private fun grants(page: LinearLayout, state: HelperScreenState) {
+        val twentyFour = android.text.format.DateFormat.is24HourFormat(activity)
         if (state.grants.isEmpty()) page.addView(ui.empty(UiText.text("다시 묻지 않는 명령이 없어요")))
         else page.addView(ui.panel(*state.grants.map { grant ->
-            val line = HelperAuthorityWords.grantLine(grant)
+            val line = HelperAuthorityWords.grantLine(grant, twentyFour = twentyFour)
             ui.row(grant.label, if (grant.usable) line else line + "\n" + UiText.text("지금 규칙과 맞지 않아 쓰지 않아요"),
                 ui.iconButton("trash", UiText.format("{0} 삭제", grant.label), theme.secondary) { actions?.revokeGrant(grant.id) })
         }.toTypedArray()))
@@ -302,6 +306,7 @@ internal class V4HelperPages(
         })
         addView(V4HelperChoices.efforts(ui, state, explain = true) { actions?.chooseEffort(it) })
         val fetched = state.settings.catalogFetchedAtMillis
+        val twentyFour = android.text.format.DateFormat.is24HourFormat(activity)
         val failed = state.settings.catalogFailed
         addView(row {
             val inset = dp(ProductBasicParts.TEXT_INSET)
@@ -309,8 +314,8 @@ internal class V4HelperPages(
             addView(ui.caption(when {
                 state.settings.catalogRefreshing -> UiText.text("가격표를 새로 받는 중")
                 failed && fetched == null -> UiText.text("가격표를 받지 못했어요")
-                failed -> UiText.format("가격표를 새로 읽지 못해 {0}에 받은 표를 써요", HelperWords.relativeWhen(fetched!!, midSentence = true))
-                fetched != null -> UiText.format("가격표는 {0}에 받았어요.", HelperWords.relativeWhen(fetched, midSentence = true))
+                failed -> UiText.format("가격표를 새로 읽지 못해 {0}에 받은 표를 써요", HelperWords.relativeWhen(fetched!!, midSentence = true, twentyFour = twentyFour))
+                fetched != null -> UiText.format("가격표는 {0}에 받았어요.", HelperWords.relativeWhen(fetched, midSentence = true, twentyFour = twentyFour))
                 else -> UiText.text("가격표를 아직 받지 않았어요.")
             }).apply { if (failed && !state.settings.catalogRefreshing) setTextColor(theme.warning) }, LinearLayout.LayoutParams(0, -2, 1f))
             if (!state.settings.catalogRefreshing) {
@@ -326,6 +331,7 @@ internal class V4HelperPages(
         })
 
     private fun usage(page: LinearLayout, state: HelperScreenState) = with(page) {
+        val twentyFour = android.text.format.DateFormat.is24HourFormat(activity)
         val settings = state.settings
         val now = System.currentTimeMillis()
         addView(ui.card(ui.caption(HelperWords.month(now)),
@@ -340,7 +346,7 @@ internal class V4HelperPages(
             val phone = (settings.monthQuestions - settings.monthQuestionsOnMac).coerceAtLeast(0)
             addView(ui.caption(UiText.format("질문 {0}번, Mac에서 {1}번, 폰에서 {2}번", settings.monthQuestions, settings.monthQuestionsOnMac, phone)).numbers(),
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
-            val month = listOfNotNull(settings.monthPending.takeIf { it.signum() > 0 }?.let(HelperWords::pending), settings.monthResetsAtMillis?.let(HelperWords::monthReset))
+            val month = listOfNotNull(settings.monthPending.takeIf { it.signum() > 0 }?.let(HelperWords::pending), settings.monthResetsAtMillis?.let { HelperWords.monthReset(it, twentyFour) })
             if (month.isNotEmpty()) addView(ui.caption(month.joinToString("\n")).numbers(), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         })
         addView(ui.note(HelperWords.budgetNote(settings.budgetMode)))
@@ -352,17 +358,17 @@ internal class V4HelperPages(
         }
         addView(ui.sectionCaption(UiText.text("최근 질문")))
         if (state.usage.isEmpty()) addView(ui.empty(UiText.text("아직 물어본 적이 없어요")))
-        else addView(ui.panel(*state.usage.map { row -> ui.column().apply { usageRow(row, now) } }.toTypedArray()))
+        else addView(ui.panel(*state.usage.map { row -> ui.column().apply { usageRow(row, now, twentyFour) } }.toTypedArray()))
         addView(ui.space(16))
         addView(ui.panel(ui.row(UiText.text("OpenAI 사용량 열기"), mark = ProductMark.OUTSIDE, action = { actions?.openProvider(HelperProviderPage.USAGE) })))
     }
 
-    private fun LinearLayout.usageRow(row: HelperUsageRow, now: Long) {
+    private fun LinearLayout.usageRow(row: HelperUsageRow, now: Long, twentyFour: Boolean) {
         removeAllViews()
         val opened = row.id in openUsage
         val device = HelperWords.inSentence(HelperWords.device(row.device), row.device == HelperDevice.PHONE)
         val model = listOfNotNull(row.modelShortName, row.effort?.let { HelperWords.inSentence(HelperWords.effort(it)) }).joinToString(" ")
-        val detail = listOf(HelperWords.relativeWhen(row.atMillis, now), device, model).joinToString(", ")
+        val detail = listOf(HelperWords.relativeWhen(row.atMillis, now, twentyFour = twentyFour), device, model).joinToString(", ")
         val cost = when {
             row.billing == HelperRoute.CHATGPT_PLAN && row.cost.signum() == 0 -> UiText.text("플랜")
             row.settled -> HelperWords.money(row.cost)
@@ -370,7 +376,7 @@ internal class V4HelperPages(
         }
         addView(ui.row(row.question, detail, value = cost, mark = ProductMark.FOLD, action = {
             if (!openUsage.add(row.id)) openUsage.remove(row.id)
-            usageRow(row, now)
+            usageRow(row, now, twentyFour)
         }).apply {
             showExpanded(opened)
             contentDescription = listOf(row.question, detail, HelperWords.inSentence(cost)).joinToString(", ")
@@ -399,11 +405,12 @@ internal class V4HelperPages(
             return
         }
         val now = System.currentTimeMillis()
-        page.addView(ui.panel(*state.journal.map { entry(it, now) }.toTypedArray()))
+        val twentyFour = android.text.format.DateFormat.is24HourFormat(activity)
+        page.addView(ui.panel(*state.journal.map { entry(it, now, twentyFour) }.toTypedArray()))
         page.addView(ui.note(UiText.text("90일 동안 남겨요")))
     }
 
-    private fun entry(entry: HelperJournalRow, now: Long): View {
+    private fun entry(entry: HelperJournalRow, now: Long, twentyFour: Boolean): View {
         val end = when {
             entry.undo == HelperOperationUndo.Working -> ui.caption(UiText.text("되돌리는 중"))
             entry.canUndo -> ui.smallButton(UiText.text(if (entry.undo == null) "되돌리기" else "되돌리기 다시 시도")) { actions?.undo(entry.id) }.apply {
@@ -412,7 +419,7 @@ internal class V4HelperPages(
             entry.note != null -> ui.caption(entry.note).apply { gravity = Gravity.END; maxWidth = dp(112) }
             else -> null
         }
-        return ui.row(entry.title, listOfNotNull(entry.change, HelperWords.journalSource(entry, now), entry.undo?.failure).joinToString("\n"), end)
+        return ui.row(entry.title, listOfNotNull(entry.change, HelperWords.journalSource(entry, now, twentyFour), entry.undo?.failure).joinToString("\n"), end)
     }
 
     private fun allowlist(page: LinearLayout, state: HelperScreenState) {

@@ -16,3 +16,7 @@ internal class NativeLANEndpointPublication {
         ProductSignals.localChanged()
     }
 }
+
+internal fun lanIPv4(addresses: List<java.net.InetAddress>): String? = addresses.filterIsInstance<java.net.Inet4Address>()
+    .filterNot { it.isAnyLocalAddress || it.isLoopbackAddress || it.isMulticastAddress || it.isLinkLocalAddress }
+    .minByOrNull { if (it.isSiteLocalAddress) 0 else 1 }?.hostAddress

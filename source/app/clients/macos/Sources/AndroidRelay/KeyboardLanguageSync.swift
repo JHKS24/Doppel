@@ -80,6 +80,7 @@ enum KeyboardLanguage: String, Sendable {
         if let prior, prior != language, !send(language, to: owner) { return }
         task = Task { [weak self] in await self?.follow(language, on: owner, prior: prior, token: token) }
     }
+    func screenReady() { _ = windowCameForward(owed) }
     func windowCameForward(_ language: KeyboardLanguage?) -> Bool {
         guard let owner = window() else { return false }
         guard owed != nil, state != .reading, let language else { return true }

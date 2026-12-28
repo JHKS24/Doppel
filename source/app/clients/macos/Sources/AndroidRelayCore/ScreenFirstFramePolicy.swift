@@ -7,7 +7,7 @@ public struct ScreenFirstFramePolicy: Sendable {
     public private(set) var rendererEpoch: UInt64 = 0
     private var nextCheck: TimeInterval?
     private var attempts = 0
-    private var baseline: Double = 0
+    private var baseline: Double? = 0
     private var generation: Double?
     private var generationFrames: Double?
     private var fresh = false
@@ -23,7 +23,7 @@ public struct ScreenFirstFramePolicy: Sendable {
     ) {
         if screenIsOff, generation == self.generation, displayState == nil || displayState == "unknown" { return }
         let changed = generation != nil && generation != self.generation
-        let replaced = changed && (self.generation ?? 0) > 0
+        let replaced = changed && (self.generation ?? 0) > 0 && baseline != nil
         let woke = screenIsOff && displayState == "on"
         if replaced || woke {
             rendererEpoch &+= 1
@@ -32,11 +32,12 @@ public struct ScreenFirstFramePolicy: Sendable {
                 if let now { nextCheck = now + 3 }
             }
         }
+        let previousCount = self.generationFrames ?? self.realFrames ?? 0
         if changed {
             baseline = 0
             fresh = false
         } else if woke {
-            baseline = self.generationFrames ?? self.realFrames ?? 0
+            baseline = previousCount
             fresh = false
         }
         self.generation = generation
@@ -49,14 +50,19 @@ public struct ScreenFirstFramePolicy: Sendable {
             fresh = false
             return
         }
-        if let count = generationFrames ?? realFrames, count > baseline,
+        if let count = generationFrames ?? realFrames, count > (baseline ?? previousCount),
             rendererEpoch == 0 || ageMilliseconds == nil || (ageMilliseconds! >= 0 && ageMilliseconds! <= 3_000)
         {
             fresh = true
+            baseline = 0
         }
     }
     public mutating func connected(at now: TimeInterval) {
         if nextCheck == nil { nextCheck = now + 3 }
+    }
+    public mutating func resume(at now: TimeInterval) {
+        retry(at: now)
+        if generation != nil { baseline = nil }
     }
     public mutating func retry(at now: TimeInterval) {
         rendererEpoch &+= 1

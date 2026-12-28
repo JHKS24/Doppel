@@ -154,6 +154,7 @@ def package(binaries: Path, apk: Path, engine_source: Path, relay_source: Path):
         sign_code(bundle, ent)
     run("codesign", "--verify", "--strict", playing)
     run("codesign", "--verify", "--deep", "--strict", app)
+    run("python3", KIT / "tools/check_min_macos.py", "--plist", app / "Contents/Info.plist", "--skip", "cloudflared", app)
     env = dict(os.environ)
     actual = json.loads(run(app / "Contents/MacOS/AndroidRelay", "--installation-identity", env=env,
         capture_output=True, text=True).stdout)

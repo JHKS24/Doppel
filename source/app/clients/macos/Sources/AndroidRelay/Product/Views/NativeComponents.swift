@@ -112,15 +112,12 @@ struct NativeMaterial: NSViewRepresentable {
 struct ToolbarSearchField: NSViewRepresentable {
     @Binding var text: String
     let prompt: String
-    var inBar = false
     func makeNSView(context: Context) -> NSSearchField {
         let field = NSSearchField()
         field.isBezeled = false
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.centersPlaceholder = false
-        if !inBar { (field.cell as? NSSearchFieldCell)?.searchButtonCell = nil }
         field.sendsSearchStringImmediately = true
         field.target = context.coordinator
         field.action = #selector(Coordinator.changed(_:))
@@ -128,25 +125,48 @@ struct ToolbarSearchField: NSViewRepresentable {
     }
     func updateNSView(_ field: NSSearchField, context: Context) {
         context.coordinator.text = $text
+        if let cell = field.cell as? NSSearchFieldCell, cell.searchButtonCell != nil { cell.searchButtonCell = nil }
         if field.placeholderAttributedString?.string != prompt {
             field.placeholderAttributedString = NSAttributedString(
                 string: prompt,
                 attributes: [.foregroundColor: RelayStatusColor.nsColor(light: 0x53555C, dark: 0xC5C8CE)])
         }
-        if field.stringValue != text { field.stringValue = text }
+        context.coordinator.show(text, in: field)
     }
     func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
-    final class Coordinator: NSObject {
+    @MainActor final class Coordinator: NSObject {
         var text: Binding<String>
         init(text: Binding<String>) { self.text = text }
-        @objc func changed(_ field: NSSearchField) { text.wrappedValue = field.stringValue }
+        private var sent: String?
+        private var applying = false
+
+        func show(_ value: String, in field: NSSearchField) {
+            guard field.stringValue != value else { return }
+            let editor = field.currentEditor() as? NSTextView
+            let composing = editor?.hasMarkedText() == true
+            if composing, value == sent ?? value { return }
+            applying = true
+            defer { applying = false }
+            if composing {
+                editor?.inputContext?.discardMarkedText()
+                editor?.unmarkText()
+            }
+            field.stringValue = value
+            sent = value
+        }
+
+        @objc func changed(_ field: NSSearchField) {
+            guard !applying else { return }
+            sent = field.stringValue
+            text.wrappedValue = field.stringValue
+        }
     }
 }
 
 extension RelayMetrics.Size {
     static let workspaceSearch: CGFloat = 240
     static let workspaceSearchCompact: CGFloat = 160
-    static let workspaceSearchMinimum: CGFloat = 88
+    static let workspaceSearchMinimum: CGFloat = 104
 }
 
 extension Font {
@@ -159,13 +179,19 @@ struct WorkspaceToolbar<Controls: View>: ViewModifier {
     let prompt: String
     let minimumWidth: CGFloat
     var compactWidth: CGFloat = 0
+    var menuWidth: CGFloat = 0
     @ViewBuilder let controls: (Bool) -> Controls
     @State private var width: CGFloat = 0
     @State private var leading: CGFloat = 0
 
     func body(content: Content) -> some View {
         let compact = width < max(minimumWidth, compactWidth)
+        let inMenu = width < menuWidth
         let search = WorkspaceSearchWidth.value(page: width, leading: leading, compact: compact)
+        let textWidth = search - RelayMetrics.Spacing.l - 2 * RelayMetrics.Size.iconLarge
+        let promptWidth = (prompt as NSString).size(withAttributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        ]).width
         VStack(spacing: 0) {
             content.buttonStyle(RelayActionButtonStyle())
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -183,17 +209,20 @@ struct WorkspaceToolbar<Controls: View>: ViewModifier {
                     HStack(spacing: compact ? RelayMetrics.Spacing.xs : RelayMetrics.Spacing.m) {
                         controls(compact)
                     }.buttonStyle(RelayToolbarIconStyle()).tint(.primary).fixedSize()
+                        .environment(\.workspaceChoicesInMenu, inMenu)
                 }.relayPageTitleInset()
                     .onGeometryChange(for: CGFloat.self) {
                         $0.size.width
                     } action: {
                         leading = $0
                     }
+                    .id([compact, inMenu])
             }.productToolbarBackground()
             if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
             ToolbarItem {
-                RelaySearchField(text: $text, prompt: prompt, inBar: true)
-                    .frame(width: search)
+                RelaySearchField(text: $text, prompt: promptWidth <= textWidth ? prompt : L10n.render("검색"))
+                    .accessibilityLabel(prompt).help(prompt)
+                    .frame(minWidth: RelayMetrics.Size.workspaceSearchMinimum, idealWidth: search, maxWidth: search)
                     .padding(.trailing, RelayMetrics.Spacing.xxl - RelayMetrics.Size.toolbarItemInset)
             }.productToolbarBackground()
         }
@@ -238,6 +267,7 @@ struct WorkspaceChoiceMenu<Choice: Hashable>: View {
     let title: String
     let choices: [Choice]
     @Binding var selection: Choice
+    var closedLabel: ((Choice) -> String)?
     let label: (Choice) -> String
 
     var body: some View {
@@ -247,10 +277,57 @@ struct WorkspaceChoiceMenu<Choice: Hashable>: View {
                 ForEach(choices, id: \.self) { Text(label($0)).tag($0) }
             }.pickerStyle(.inline)
         } label: {
-            WorkspaceMenuLabel(title: current)
+            WorkspaceMenuLabel(title: closedLabel?(selection) ?? current)
         }
         .menuStyle(.button).menuIndicator(.hidden).buttonStyle(RelayActionButtonStyle()).fixedSize()
         .help(current).accessibilityLabel(title).accessibilityValue(current)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var workspaceChoicesInMenu = false
+}
+
+struct WorkspaceViewChoice<Choice: Hashable>: View {
+    let title: String
+    let choices: [Choice]
+    @Binding var selection: Choice
+    var closedLabel: ((Choice) -> String)?
+    let label: (Choice) -> String
+    @Environment(\.workspaceChoicesInMenu) private var inMenu
+
+    var body: some View {
+        if inMenu {
+            WorkspaceChoiceMenu(
+                title: title, choices: choices, selection: $selection, closedLabel: closedLabel, label: label)
+        } else {
+            RelayViewChoice(title: title, choices: choices, selection: $selection, label: label)
+        }
+    }
+}
+
+private struct ScrollRoomLayout: Layout {
+    let maximum: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideal = subviews.first?.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) ?? .zero
+        return CGSize(
+            width: proposal.width ?? ideal.width, height: min(ideal.height, maximum, proposal.height ?? .infinity))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+struct ScrollsWhenTall<Content: View>: View {
+    var maximum: CGFloat = .infinity
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollRoomLayout(maximum: maximum) {
+            ScrollView { content }.scrollBounceBehavior(.basedOnSize)
+        }
     }
 }
 

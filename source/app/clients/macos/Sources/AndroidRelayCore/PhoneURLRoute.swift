@@ -15,9 +15,7 @@ public struct PhoneURLRoute: Equatable, Sendable {
             ).first.map(String.init) ?? ""
         guard let decoded = raw.removingPercentEncoding, decoded.count <= 120 else { return nil }
         let number = PhoneNumberFormatting.withoutDisplayFormatting(decoded)
-        guard !number.isEmpty,
-            number.allSatisfy({ $0.isNumber || "+-*#(). ".contains($0) })
-        else { return nil }
+        guard scheme == "sms" || !number.isEmpty else { return nil }
         return PhoneURLRoute(kind: scheme == "tel" ? .phone : .message, number: number)
     }
 }

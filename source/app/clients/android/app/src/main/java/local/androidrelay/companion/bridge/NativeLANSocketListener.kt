@@ -103,6 +103,8 @@ internal class NativeLANSocketListener(private val factory: NativeLANEndpointFac
         .apply { removeOnCancelPolicy = true }
     private var server: ServerSocket? = null
     private var binding: NativeLANBinding? = null
+    fun bindingFor(route: String): NativeLANBinding? = binding?.takeIf { candidates.containsKey(route) }
+
     @Synchronized fun start(binding: NativeLANBinding) {
         check(!closed.get() && server == null) { "closed" }
         binding.validate()

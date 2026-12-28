@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.CancellationSignal
 import android.provider.MediaStore
 import local.androidrelay.companion.UiText
+import local.androidrelay.companion.sharing.PhoneVolumes
 import local.androidrelay.companion.sharing.RecentPhotoTimeline
 import java.time.Instant
 import java.time.LocalDate
@@ -16,6 +17,9 @@ internal data class PhotoItem(val id: Long, val at: Long, val album: Long, val m
 
     companion object {
         fun uri(id: Long): Uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+
+        fun selectionId(uri: String): Long? = uri.substringAfterLast('/').toLongOrNull()
+            ?.takeIf { uri == "content://media/external/images/media/$it" }
     }
 }
 
@@ -36,26 +40,38 @@ internal class PhotoLibrary(val photos: List<PhotoItem>, val albums: List<PhotoA
     companion object {
         fun read(context: Context, cancel: CancellationSignal): PhotoLibrary {
             val names = HashMap<Long, String>()
+            val paths = HashMap<Long, String>()
             val photos = ArrayList<PhotoItem>()
             val columns = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.DATE_ADDED,
-                MediaStore.Images.Media.BUCKET_ID, MediaStore.Images.Media.BUCKET_DISPLAY_NAME, MediaStore.Images.Media.DATE_MODIFIED)
+                MediaStore.Images.Media.BUCKET_ID, MediaStore.Images.Media.BUCKET_DISPLAY_NAME, MediaStore.Images.Media.DATE_MODIFIED,
+                MediaStore.Images.Media.VOLUME_NAME, MediaStore.Images.Media.RELATIVE_PATH)
+            val volumes = PhoneVolumes.of(context)
             val cursor = checkNotNull(context.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, columns, null, null, null, cancel))
             cursor.use {
                 while (it.moveToNext()) {
                     cancel.throwIfCanceled()
                     val album = it.getLong(3)
-                    if (album !in names) names[album] = it.getString(4)?.ifBlank { null } ?: UiText.text("내장 저장 공간")
+                    if (album !in names) {
+                        val volume = it.getString(6)
+                        names[album] = volumes.album(volume, it.getString(4).orEmpty().trim()).ifEmpty { UiText.text("내장 저장 공간") }
+                        val path = it.getString(7).orEmpty().trim('/')
+                        if (path.isNotEmpty()) paths[album] = volumes.album(volume, path)
+                    }
                     photos += PhotoItem(it.getLong(0), RecentPhotoTimeline.timestamp(it.getLong(1), it.getLong(2)), album, it.getLong(5))
                 }
             }
-            return of(photos, names)
+            return of(photos, names, paths)
         }
 
-        fun of(photos: List<PhotoItem>, names: Map<Long, String>): PhotoLibrary {
+        fun of(photos: List<PhotoItem>, names: Map<Long, String>, paths: Map<Long, String> = emptyMap()): PhotoLibrary {
             val newest = photos.sortedWith(compareByDescending<PhotoItem> { it.at }.thenByDescending { it.id })
             val counts = LinkedHashMap<Long, Int>()
             newest.forEach { counts.merge(it.album, 1, Int::plus) }
-            return PhotoLibrary(newest, counts.map { (id, count) -> PhotoAlbum(id, names[id].orEmpty(), count) })
+            val occurrences = names.values.groupingBy { it }.eachCount()
+            return PhotoLibrary(newest, counts.map { (id, count) ->
+                val name = names[id].orEmpty()
+                PhotoAlbum(id, if (occurrences[name] == 1) name else paths[id] ?: name, count)
+            })
         }
     }
 }

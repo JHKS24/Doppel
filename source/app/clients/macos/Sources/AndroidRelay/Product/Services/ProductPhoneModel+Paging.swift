@@ -9,6 +9,7 @@ extension ProductPhoneModel {
     struct CapturedMessageRead<Row: Sendable>: Sendable {
         let rows: [Row]
         let freshness: SnapshotFreshness
+        let complete: Bool
     }
     func collectMessagePages<T: Decodable & Sendable>(
         _ action: String, query: [String: V2JSONValue], automatic: Bool = false, as type: T.Type
@@ -74,7 +75,8 @@ extension ProductPhoneModel {
         else { throw ProductError.changedDevice }
         guard inventoryIsCurrent() else { throw CancellationError() }
         guard service.allows(.messages) else { throw ProductError.remote("disabled") }
-        return CapturedMessageRead(rows: rows, freshness: freshness)
+        return CapturedMessageRead(
+            rows: rows, freshness: freshness, complete: items.first?["inventoryComplete"] != .bool(false))
     }
     func clearMessageSearch() {
         messageSearchID = UUID()
@@ -98,13 +100,28 @@ extension ProductPhoneModel {
             messageSearchFailure = nil
         } catch { if messageSearchID == searchID { messageSearchFailure = .init(error) } }
     }
+    var canReadMMSLimits: Bool {
+        mmsLimitsAvailable || service.negotiatedCapabilities.isSuperset(of: ["messageFieldsV2", "mmsLimitsV2"])
+    }
+
+    func messageSubscriptionID(for requestedSIM: String) -> Int? {
+        let id = requestedSIM.isEmpty ? defaultSubscriptionID : Int(requestedSIM)
+        return subscriptions.first { $0.id == id }?.id
+    }
+
     func messageMMSLimit(for requestedSIM: String) -> V2MmsLimit? {
-        guard mmsLimitsAvailable else { return nil }
-        guard let id = requestedSIM.isEmpty ? defaultSubscriptionID : Int(requestedSIM) else { return nil }
+        guard canReadMMSLimits else { return nil }
+        if messageSubscriptionsLoadState == .failed(.permission) {
+            guard requestedSIM.isEmpty, mmsLimitsLoadState == .loaded, mmsLimits?.limits.count == 1,
+                refusedRoster == rosterTerms(service.status, policy: service.phonePolicy)
+            else { return nil }
+            return mmsLimits?.limits.first
+        }
+        guard let id = messageSubscriptionID(for: requestedSIM) else { return nil }
         return mmsLimits?.limits.first { $0.subscriptionID == id }
     }
     func scheduleMessageLimitsRefresh() {
-        guard mmsLimitsAvailable, service.allows(.messages), messageLimitsRefreshTask == nil else { return }
+        guard canReadMMSLimits, service.allows(.messages), messageLimitsRefreshTask == nil else { return }
         let context = contextGeneration
         messageLimitsRefreshTask = Task { [weak self] in
             guard let self else { return }
@@ -117,7 +134,7 @@ extension ProductPhoneModel {
     @discardableResult
     func refreshMessageMMSLimits() async throws -> V2MmsLimits {
         if let existing = messageLimitsRequestTask { return try await existing.value }
-        guard mmsLimitsAvailable else { throw ProductError.remote("unsupported") }
+        guard canReadMMSLimits else { throw ProductError.remote("unsupported") }
         guard let target = service.status?.deviceID else { throw ProductError.changedDevice }
         let context = contextGeneration
         let revision = subscriptionsRevision
@@ -152,15 +169,15 @@ extension ProductPhoneModel {
     {
         guard session.fileURL != nil else { return (requestedSIM, nil) }
         try await refreshSubscriptions(feature: .messages, reuseCurrent: true)
-        guard mmsLimitsAvailable, let device = service.status?.deviceID else { return (requestedSIM, nil) }
-        let selectedSIM = requestedSIM.isEmpty ? defaultSubscriptionID : Int(requestedSIM)
+        guard canReadMMSLimits, let device = service.status?.deviceID else { return (requestedSIM, nil) }
+        if messageSubscriptionsLoadState == .failed(.permission) {
+            return (requestedSIM, messageMMSLimit(for: requestedSIM))
+        }
+        guard device == subscriptionsDevice, let sim = messageSubscriptionID(for: requestedSIM) else {
+            throw ProductError.remote("sim")
+        }
         if case .failed = mmsLimitsLoadState { return (requestedSIM, nil) }
-        guard device == subscriptionsDevice, let limits = mmsLimits, mmsLimitsLoadState == .loaded else {
-            throw ProductError.remote("sim")
-        }
-        guard let sim = selectedSIM, let limit = limits.limits.first(where: { $0.subscriptionID == sim }) else {
-            throw ProductError.remote("sim")
-        }
-        return (String(sim), limit)
+        guard let limits = mmsLimits, mmsLimitsLoadState == .loaded else { throw ProductError.remote("sim") }
+        return (String(sim), limits.limits.first { $0.subscriptionID == sim })
     }
 }

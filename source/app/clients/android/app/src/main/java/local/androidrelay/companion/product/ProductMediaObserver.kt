@@ -12,10 +12,18 @@ import android.os.Looper
 import local.androidrelay.companion.notifications.RelayNotificationListenerService
 
 object ProductMediaObserver {
-    data class Snapshot(val controller: MediaController, val metadata: MediaMetadata?, val playback: PlaybackState?)
+    internal data class Snapshot(val controller: MediaController, val metadata: MediaMetadata?, val playback: PlaybackState?,
+                                 val trackChangeCount: Long, val notificationCover: MediaNotificationCover)
     private data class Observed(val controller: MediaController, val callback: MediaController.Callback,
                                 var metadata: MediaMetadata?, var playback: PlaybackState?,
-                                val publication: MediaStatePublication)
+                                val publication: MediaStatePublication) {
+        val tracks = MediaTrackChanges(ProductMedia.text(metadata))
+        val notificationCover = MediaNotificationCover()
+        fun updateMetadata(next: MediaMetadata?) {
+            tracks.update(ProductMedia.text(next))
+            metadata = next
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private var manager: MediaSessionManager? = null
     private val sessions = mutableMapOf<MediaSession.Token, Observed>()
@@ -23,16 +31,16 @@ object ProductMediaObserver {
     private var listener: MediaSessionManager.OnActiveSessionsChangedListener? = null
     private var generation = 0L
 
-    fun snapshot(): List<Snapshot> = if (RelayNotificationListenerService.isConnected()) published else emptyList()
+    internal fun snapshot(): List<Snapshot> = if (RelayNotificationListenerService.isConnected()) published else emptyList()
     private fun publish() {
-        published = sessions.values.map { Snapshot(it.controller, it.metadata, it.playback) }
+        published = sessions.values.map { Snapshot(it.controller, it.metadata, it.playback, it.tracks.count, it.notificationCover) }
     }
 
     fun commandDispatched(controller: MediaController) = handler.post {
         val current = sessions[controller.sessionToken] ?: return@post
         current.publication.commandDispatched {
             current.playback = controller.playbackState
-            current.metadata = controller.metadata
+            current.updateMetadata(controller.metadata)
             publish()
         }
     }
@@ -82,7 +90,7 @@ object ProductMediaObserver {
             val callback = object : MediaController.Callback() {
                 override fun onMetadataChanged(metadata: MediaMetadata?) {
                     val current = sessions[controller.sessionToken]?.takeIf { it.callback === this } ?: return
-                    publication.metadataChanged { current.metadata = metadata; publish() }
+                    publication.metadataChanged { current.updateMetadata(metadata); publish() }
                 }
                 override fun onPlaybackStateChanged(state: PlaybackState?) {
                     val current = sessions[controller.sessionToken]?.takeIf { it.callback === this } ?: return
@@ -111,6 +119,28 @@ object ProductMediaObserver {
         }
         publish()
         ProductSignals.mediaChanged()
+    }
+}
+
+internal class MediaNotificationCover {
+    private var revision: String? = null
+
+    @Synchronized fun read(load: () -> String?) = load().also { revision = it }
+
+    @Synchronized fun changed(mayShowCover: Boolean, load: () -> String?): Boolean {
+        val previous = revision
+        return (mayShowCover || previous != null) && read(load) != previous
+    }
+}
+
+internal class MediaTrackChanges(private var last: ProductMediaText.Lines) {
+    var count = 0L
+        private set
+
+    fun update(track: ProductMediaText.Lines) {
+        if (track.title.isBlank() || track == last) return
+        last = track
+        count++
     }
 }
 

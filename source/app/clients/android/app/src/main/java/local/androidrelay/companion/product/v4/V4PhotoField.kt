@@ -26,7 +26,6 @@ internal open class V4PhotoField(
     private val more: () -> Unit,
     val places: V4PhotoPlaces = V4PhotoPlaces(ui.theme.px(ProductPhotoCell.STRIP_DP.toFloat()), ui.theme.px(GAP), ui.theme.px(SIDE), ui.theme.px(WISH)),
     private val look: ProductPhotoCell.Look = ProductPhotoCell.Look.STRIP,
-    private val tall: Int? = null,
 ) : ViewGroup(context) {
     private val theme = ui.theme
     var photos: List<PhotoItem> = emptyList()
@@ -168,7 +167,10 @@ internal open class V4PhotoField(
 
     private fun side() = (if (grid) places.cell else places.strip).roundToInt()
 
-    private fun measure(cell: View) = cell.measure(MeasureSpec.makeMeasureSpec(side(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(tall ?: side(), MeasureSpec.EXACTLY))
+    private fun measure(cell: View) {
+        val size = MeasureSpec.makeMeasureSpec(side(), MeasureSpec.EXACTLY)
+        cell.measure(size, size)
+    }
 
     private fun size(cell: ProductPhotoCell) {
         measure(cell)
@@ -205,7 +207,7 @@ internal open class V4PhotoField(
             V4PhotoPlaces.At.GRID -> places.gridLeft(place)
         }
         val y = when (way.at) {
-            V4PhotoPlaces.At.STRIP -> tall?.let { (height - it) / 2f } ?: 0f
+            V4PhotoPlaces.At.STRIP -> if (look == ProductPhotoCell.Look.FILM) (height - cell.height) / 2f else 0f
             V4PhotoPlaces.At.BETWEEN -> top * open
             V4PhotoPlaces.At.GRID -> top
         }

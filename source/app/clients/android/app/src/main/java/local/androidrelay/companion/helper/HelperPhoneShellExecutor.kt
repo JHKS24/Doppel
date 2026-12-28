@@ -28,11 +28,14 @@ internal class HelperPhoneShellPreparation internal constructor(
     override fun close() = cancelAction()
 }
 
-internal class HelperPhoneShellPrepared internal constructor(private val session: HelperPhoneShellCoordinator.Session) {
-    val identity: HelperExecutionIdentity get() = session.executionIdentity()
-    val result: CompletableFuture<HelperShellResult> get() = session.result
-    fun commit(): Boolean = session.commit()
-    fun cancel() = session.cancel()
+internal class HelperPhoneShellPrepared(
+    val identity: HelperExecutionIdentity,
+    val result: CompletableFuture<HelperShellResult>,
+    private val start: () -> Boolean,
+    private val cancelAction: () -> Unit
+) {
+    fun commit(): Boolean = start()
+    fun cancel() = cancelAction()
 }
 
 internal class HelperPhoneShellExecutor(
@@ -113,7 +116,7 @@ internal object HelperPhoneShellCoordinator {
         }
 
         fun onReady(callerUID: Int, binder: IBinder, bytes: ByteArray): Boolean {
-            synchronized(this) {
+            val verified = synchronized(this) {
                 if (callerUID != HelperPhoneShellProtocol.SHELL_UID || binder != monitorBinder || !current() || identity != null || bytes.size !in 2..4096) return false
                 val parsed = runCatching { HelperExecutionIdentity.parse(JSONObject(String(bytes, Charsets.UTF_8))) }.getOrNull() ?: return false
                 if (parsed.pid == null || parsed.pgid != parsed.pid || parsed.sid != parsed.pid || parsed.processStartedAt == null ||
@@ -121,9 +124,10 @@ internal object HelperPhoneShellCoordinator {
                     parsed.watcher.pgid != parsed.watcher.pid || parsed.watcher.sid != parsed.watcher.pid ||
                     parsed.watcher.processStartedAt == null || parsed.watcher.bootID != parsed.bootID) return false
                 identity = parsed; startup.cancel(false)
+                parsed
             }
             armHeartbeat()
-            ready.complete(HelperPhoneShellPrepared(this))
+            ready.complete(HelperPhoneShellPrepared(verified, result, ::commit, ::cancel))
             return true
         }
 
@@ -134,8 +138,6 @@ internal object HelperPhoneShellCoordinator {
             } ?: return failTerminal(unknownResult())
             finishTerminal(runCatching { shell.result(closed.stdout, closed.stderr, closed.metadata) }.getOrElse { unknownResult() })
         }
-
-        fun executionIdentity(): HelperExecutionIdentity = synchronized(this) { checkNotNull(identity) }
 
         fun commit(): Boolean {
             val (target, allowed) = synchronized(this) {

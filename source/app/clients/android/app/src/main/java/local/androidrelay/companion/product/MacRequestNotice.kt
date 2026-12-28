@@ -33,8 +33,10 @@ internal class MacRequestNotices(
         post(Notice(kind, title, detail, waiting.maxOf { it.remainingMillis }.coerceAtLeast(1), (now - before).isNotEmpty()))
     }
 
-    fun permissions(records: List<PermissionRequestRecord>, nowEpochMillis: Long, requester: (PermissionRequestRecord) -> String) {
-        val unanswered = records.filter { it.snapshot.status == PermissionRequestStatus.PENDING }
+    fun permissions(records: List<PermissionRequestRecord>, nowEpochMillis: Long, inFront: Boolean = false, requester: (PermissionRequestRecord) -> String) {
+        val unanswered = records.filter {
+            it.snapshot.status == PermissionRequestStatus.PENDING && (!inFront || it.ticket in shown[Kind.PERMISSION].orEmpty())
+        }
         update(Kind.PERMISSION, unanswered.map { Waiting(it.ticket, it.request.expiresAtEpochMilliseconds - nowEpochMillis) }) {
             checkNotNull(PermissionRequestPresentation.notice(unanswered, requester))
         }
@@ -52,6 +54,7 @@ object MacRequestNotice {
     private const val LABEL = "Mac의 요청"
     private val main = Handler(Looper.getMainLooper())
     private var installed = false
+    var inFront = false
 
     fun allowed(context: Context) = PhoneTapNotice.allowed(context, CHANNEL)
 
@@ -63,7 +66,7 @@ object MacRequestNotice {
             app.getSystemService(NotificationManager::class.java)?.cancel(it.id)
         })
         PhonePermissionRequests.addListener { rows ->
-            notices.permissions(rows, System.currentTimeMillis()) { record ->
+            notices.permissions(rows, System.currentTimeMillis(), inFront) { record ->
                 PermissionRequestPresentation.peerName(record.owner,
                     runCatching { RelayConfigurationStore.loadProfiles(app) }.getOrDefault(emptyList()))
                     ?: UiText.text("확인되지 않은 Mac")

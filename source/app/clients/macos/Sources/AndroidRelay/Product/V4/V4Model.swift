@@ -38,8 +38,7 @@ enum V4DeviceCard {
         if phase == .paused { return .pausedHere(minutesLeft: 1) }
         if connected { return .connected }
         switch phase {
-        case .disconnected: return .disconnected
-        case .connected: return .connected
+        case .connected, .disconnected: return .disconnected
         case .searching, .connecting, .reconnecting, .paused: return .searching(phase, gap: gap)
         }
     }
@@ -199,11 +198,13 @@ enum V4SettingsEntry: String, CaseIterable, Identifiable {
         default: [self]
         }
     }
-    var sidebarTitle: String {
+    var sidebarTitle: String { sidebarTitle(language: L10n.language) }
+
+    func sidebarTitle(language: AppLanguage) -> String {
         switch self {
-        case .messages, .calls: L10n.render("연락")
-        case .clipboard, .files: L10n.render("공유")
-        default: title
+        case .messages, .calls: L10n.render("연락", language: language)
+        case .clipboard, .files: L10n.render("공유", language: language)
+        default: title(language: language)
         }
     }
 
@@ -322,7 +323,7 @@ enum V4SettingsEntry: String, CaseIterable, Identifiable {
         case .general:
             let appearanceItems: Set<String> = [appearanceItem, "accent", "appearance", "media-card"]
             return preferAppearance || appearanceItems.contains(location.itemID ?? "") ? .appearance : .general
-        case .calls: return location.itemID == messagesItem ? .messages : .calls
+        case .calls: return location.itemID == messagesItem || location.itemID == "message-preview" ? .messages : .calls
         case .privacyHelp:
             return location.itemID == helperItem || location.itemID?.hasPrefix("helper-") == true
                 ? .helper : .privacyHelp
@@ -331,22 +332,35 @@ enum V4SettingsEntry: String, CaseIterable, Identifiable {
         }
     }
 
-    static func featureTarget(_ feature: ProductFeature) -> String { "v4-feature-" + feature.rawValue }
+    static func featureTarget(_ feature: ProductFeature) -> String {
+        feature == .messages ? messagesItem : "v4-feature-" + feature.rawValue
+    }
+
+    static func showsSetting(_ id: String, developer: Bool, viewOnlyProjection: Bool) -> Bool {
+        switch id {
+        case "screen-capture-route": developer || viewOnlyProjection
+        case "mac-away", "screen-recovery": developer
+        default: true
+        }
+    }
     static let featureListTarget = "v4-features"
 
     static func featureLocation(_ feature: ProductFeature) -> SettingsLocation {
         let entry = allCases.first { $0.features.contains(feature) }!
-        return SettingsLocation(
-            page: entry.location.page, itemID: entry == .messages ? messagesItem : featureTarget(feature))
+        return SettingsLocation(page: entry.location.page, itemID: featureTarget(feature))
     }
 
     static func searchLocation(_ item: SettingsSearchItem) -> SettingsLocation {
         searchLocation(item, profile: .custom, style: .toolbar)
     }
 
-    static func searchLocation(_ item: SettingsSearchItem, profile: MobileScreenProfile, style: MirrorChromeStyle)
-        -> SettingsLocation
-    {
+    static func searchLocation(
+        _ item: SettingsSearchItem, profile: MobileScreenProfile, style: MirrorChromeStyle,
+        opensProtectionSettings: @autoclosure () -> Bool = true
+    ) -> SettingsLocation {
+        if item.id == "screen-protection-status", !opensProtectionSettings() {
+            return .init(page: .screen, itemID: "screen-cover")
+        }
         if profile != .custom,
             ["internet-size", "internet-bitrate", "internet-fps", "internet-codec"].contains(item.id)
         {
@@ -365,7 +379,6 @@ enum V4SettingsEntry: String, CaseIterable, Identifiable {
             return featureLocation(feature)
         }
         if item.id == "features" { return SettingsLocation(page: .features, itemID: featureListTarget) }
-        if item.id == "bulk-enable" { return .init(page: .features) }
         if permissionItems.contains(item.id) { return SettingsLocation(page: .features, itemID: item.id) }
         return item.location
     }
@@ -376,7 +389,11 @@ enum V4SettingsEntry: String, CaseIterable, Identifiable {
 
     static func searchPageNames(_ item: SettingsSearchItem) -> [String] {
         let entry = selected(searchLocation(item), preferAppearance: false)
-        return AppLanguage.allCases.map { entry.title(language: $0) }
+        return AppLanguage.allCases.flatMap { language in
+            let page = entry.title(language: language)
+            let group = entry.sidebarTitle(language: language)
+            return page == group ? [page] : [page, group]
+        }
     }
 
     enum Dot: Equatable { case on, off, partial }
@@ -424,7 +441,7 @@ enum V4FeatureLine {
 
     static func labels(
         _ setup: ProductFeatureSetupState, feature: ProductFeature, mac: Bool, status: ProductStatus?,
-        macNotificationsReady: Bool?
+        macNotificationsReady: Bool?, clipboard: ClipboardDetection? = nil
     ) -> (mac: RelayFeatureState, phone: RelayFeatureState) {
         let macLabel: RelayFeatureState =
             !mac
@@ -437,6 +454,7 @@ enum V4FeatureLine {
             case .off: .off
             case .unknown: .unchecked
             case .allowed where feature == .clipboard && status?.isPrimaryMac == false: .primaryMac
+            case .allowed where feature == .clipboard && mac && clipboard != nil: clipboard?.phoneLabel ?? .unchecked
             case .allowed:
                 setup == .ready
                     ? .allowed : status?.accessGranted(feature).map { $0 ? .allowed : .needed } ?? .unchecked

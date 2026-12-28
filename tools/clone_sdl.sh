@@ -19,9 +19,9 @@ else
 fi
 cmake -S "$source" -B "$build/sdl-build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$build/sdl" \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DSDL_SHARED=OFF -DSDL_STATIC=ON \
-    "-DCMAKE_C_FLAGS=-ffile-prefix-map=$build=. -ffile-prefix-map=$cache=." \
-    "-DCMAKE_OBJC_FLAGS=-ffile-prefix-map=$build=. -ffile-prefix-map=$cache=." \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:?}" -DSDL_SHARED=OFF -DSDL_STATIC=ON \
+    -DCMAKE_C_FLAGS="-Werror=unguarded-availability-new -ffile-prefix-map=$build=. -ffile-prefix-map=$cache=." \
+    -DCMAKE_OBJC_FLAGS="-Werror=unguarded-availability-new -ffile-prefix-map=$build=. -ffile-prefix-map=$cache=." \
     -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
     -DSDL_INSTALL=ON -DCMAKE_INSTALL_MESSAGE=LAZY
 cmake --build "$build/sdl-build" --parallel 4

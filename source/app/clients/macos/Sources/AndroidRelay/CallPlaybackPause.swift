@@ -37,8 +37,10 @@ import Foundation
             guard active.insert(phone).inserted, active.count == 1, enabled else { return }
             resume?.cancel()
             resume = nil
-            guard pause == nil else { return }
+            let previous = pause
             pause = Task { [playback, record] in
+                if let saved = await previous?.value { return saved }
+                guard !Task.isCancelled else { return nil }
                 do {
                     let saved = try await playback.pauseForCall()
                     if !Task.isCancelled { record(saved == nil ? .noPlayback : .paused) }

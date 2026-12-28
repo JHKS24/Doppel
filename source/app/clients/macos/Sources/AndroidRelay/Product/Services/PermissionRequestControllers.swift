@@ -70,15 +70,14 @@ import Foundation
 }
 
 @MainActor final class PhonePermissionRequestController: ObservableObject {
-    @Published private(set) var current: PermissionRequestRecord?
+    @Published private(set) var records: [PermissionRequestRecord] = []
+    var current: PermissionRequestRecord? { records.last }
     private(set) var intent = UUID()
-    private var transport: PermissionRequestTransport?
-    private var selected: () -> Bool = { false }
-    private var poll: Task<Void, Never>?
-    private var deadline: Int64 = 0
-    private var clockReady = false
+    private var operations:
+        [PermissionRequestCategory: (operation: PhonePermissionRequestOperation, observation: AnyCancellable)] = [:]
     private let wallNow: () -> Int64
     private let monotonicNow: () -> Int64
+
     init(
         wallNow: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
         monotonicNow: @escaping () -> Int64 = { Int64(ProcessInfo.processInfo.systemUptime * 1000) }
@@ -86,13 +85,80 @@ import Foundation
         self.wallNow = wallNow
         self.monotonicNow = monotonicNow
     }
-    deinit { poll?.cancel() }
+
+    func current(for category: PermissionRequestCategory) -> PermissionRequestRecord? {
+        records.first { $0.request.category == category }
+    }
+
+    func request(
+        _ category: PermissionRequestCategory, transport: PermissionRequestTransport,
+        selected: @escaping () -> Bool
+    ) async -> PermissionRequestSnapshot {
+        await operation(for: category).request(category, transport: transport, selected: selected)
+    }
+
+    func waitForCompletion(of requestID: String, timeout: Duration = .seconds(90)) async {
+        let operation = operations.values.first { $0.operation.current?.request.requestID == requestID }?.operation
+        await operation?.waitForCompletion(of: requestID, timeout: timeout)
+    }
+
+    func unavailable(_ category: PermissionRequestCategory, deviceID: String, status: PermissionRequestStatus) {
+        operation(for: category).unavailable(category, deviceID: deviceID, status: status)
+    }
+
+    func refresh() {
+        for entry in operations.values { entry.operation.refresh() }
+    }
+
+    func cancel(category: PermissionRequestCategory) {
+        operations[category]?.operation.cancel()
+    }
+
+    func cancel() {
+        intent = UUID()
+        for entry in operations.values { entry.operation.cancel() }
+    }
+
+    private func operation(for category: PermissionRequestCategory) -> PhonePermissionRequestOperation {
+        if let entry = operations[category] { return entry.operation }
+        let operation = PhonePermissionRequestOperation(wallNow: wallNow, monotonicNow: monotonicNow)
+        let observation = operation.$current.sink { [weak self] record in
+            guard let self, let record else { return }
+            if let index = records.firstIndex(where: { $0.request.category == category }) {
+                if records[index].id == record.id {
+                    records[index] = record
+                    return
+                }
+                records.remove(at: index)
+            }
+            records.append(record)
+        }
+        operations[category] = (operation, observation)
+        return operation
+    }
+}
+
+@MainActor private final class PhonePermissionRequestOperation {
+    @Published private(set) var current: PermissionRequestRecord?
+    private var transport: PermissionRequestTransport?
+    private var selected: () -> Bool = { false }
+    private var task: Task<Void, Never>?
+    private var deadline: Int64 = 0
+    private var clockReady = false
+    private let wallNow: () -> Int64
+    private let monotonicNow: () -> Int64
+    init(wallNow: @escaping () -> Int64, monotonicNow: @escaping () -> Int64) {
+        self.wallNow = wallNow
+        self.monotonicNow = monotonicNow
+    }
+    deinit { task?.cancel() }
 
     func request(
         _ category: PermissionRequestCategory, transport: PermissionRequestTransport,
         selected: @escaping () -> Bool
     ) async -> PermissionRequestSnapshot {
         cancel()
+        let cancellation = current?.owner == transport.owner ? task : nil
         var input = PermissionRequestInput(
             requestID: UUID().uuidString.lowercased(), category: category,
             expiresAtEpochMilliseconds: wallNow() + PermissionRequestContract.maximumLifetimeMilliseconds)
@@ -100,6 +166,7 @@ import Foundation
         self.transport = transport
         self.selected = selected
         current = record
+        await cancellation?.value
         let started = monotonicNow()
         do {
             guard selected(), await transport.isLive(), current?.id == record.id, current?.snapshot.status == .pending
@@ -130,7 +197,7 @@ import Foundation
         if current?.id == record.id,
             current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
         {
-            poll = Task { [weak self] in
+            task = Task { [weak self] in
                 var delay = Duration.milliseconds(750)
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: delay) } catch { return }
@@ -138,14 +205,21 @@ import Foundation
                     let elapsed = self.monotonicNow() - self.deadline
                     guard current.snapshot.status.isPending || (current.snapshot.permissionGranted && elapsed < 0)
                     else { return }
-                    if elapsed >= PermissionRequestContract.maximumLifetimeMilliseconds { delay = .seconds(5) }
+                    delay = .milliseconds(
+                        max(
+                            750, min(300_000, 5_000 * (elapsed / PermissionRequestContract.maximumLifetimeMilliseconds))
+                        ))
                     await self.exchange(ticket: record.id, operation: .status)
                 }
             }
         }
         return current?.id == record.id ? current!.snapshot : .init(input, status: .cancelled)
     }
-    func waitForCompletion(of requestID: String, timeout: Duration = .seconds(90)) async {
+    func refresh() {
+        guard let record = current, record.snapshot.status == .awaitingOS else { return }
+        Task { await exchange(ticket: record.id, operation: .status) }
+    }
+    func waitForCompletion(of requestID: String, timeout: Duration) async {
         let waiter = PhonePermissionCompletionWaiter()
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -167,9 +241,10 @@ import Foundation
             owner: .init(pairingID: "", session: "", route: "", deviceID: deviceID), request: input, status: status)
     }
     func cancel() {
-        intent = UUID()
-        poll?.cancel()
-        poll = nil
+        if clockReady {
+            task?.cancel()
+            task = nil
+        }
         let old = clockReady ? transport : nil
         clockReady = false
         guard let record = current, record.snapshot.status.isPending else {
@@ -178,8 +253,9 @@ import Foundation
         }
         current?.snapshot = .init(record.request, status: .cancelled)
         transport = nil
-        Task {
-            guard let old, await old.isLive() else { return }
+        guard let old else { return }
+        task = Task {
+            guard await old.isLive() else { return }
             _ = try? await old.exchange(record.request.withOperation(.cancel))
         }
     }
@@ -190,15 +266,11 @@ import Foundation
         guard selected(), await transport.isLive(), current?.id == ticket, selected(),
             current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
         else {
-            if current?.id == ticket,
-                current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
-            {
-                current?.snapshot = .init(record.request, status: .cancelled)
-            }
+            end(ticket, .cancelled)
             return
         }
         guard operation == .status || record.snapshot.status != .pending || monotonicNow() < deadline else {
-            current?.snapshot = .init(record.request, status: .expired)
+            end(ticket, .expired)
             return
         }
         do {
@@ -210,32 +282,28 @@ import Foundation
             guard selected(), await transport.isLive(), current?.id == ticket, selected(),
                 current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
             else {
-                if current?.id == ticket,
-                    current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
-                {
-                    current?.snapshot = .init(record.request, status: .cancelled)
-                }
+                end(ticket, .cancelled)
                 return
             }
             guard result.matches(record.request), result.status != .pending || monotonicNow() < deadline else {
-                current?.snapshot = .init(record.request, status: .expired)
+                end(ticket, .expired)
                 return
             }
             current?.snapshot = result
         } catch {
-            guard current?.id == ticket,
-                current?.snapshot.status.isPending == true || current?.snapshot.permissionGranted == true
-            else { return }
+            guard current?.id == ticket, current?.snapshot.status.isPending == true else { return }
             if operation == .status, Self.isTransientStatusError(error),
                 (record.snapshot.status != .pending || monotonicNow() < deadline), selected(), await transport.isLive(),
                 current?.id == ticket, selected()
             {
                 return
             }
-            current?.snapshot = .init(
-                record.request,
-                status: record.snapshot.status == .pending && monotonicNow() >= deadline ? .expired : .cancelled)
+            end(ticket, record.snapshot.status == .pending && monotonicNow() >= deadline ? .expired : .cancelled)
         }
+    }
+    private func end(_ ticket: UUID, _ status: PermissionRequestStatus) {
+        guard let record = current, record.id == ticket, record.snapshot.status.isPending else { return }
+        current?.snapshot = .init(record.request, status: status)
     }
     private static func isTransientStatusError(_ error: Error) -> Bool {
         if case ProductError.remote(let code) = error { return ["timeout", "busy", "unavailable"].contains(code) }

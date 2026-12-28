@@ -25,8 +25,16 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.SecureRandom
 
+internal class RecentPhotoAlbums(private val budget: RecentCatalogBudget) {
+    private val names = HashMap<String, String>()
+
+    fun retain(name: String): String = names.getOrPut(name) {
+        budget.claim(2L * name.length)
+        name
+    }
+}
+
 object RecentShareCatalog {
-    private const val THIRTY_DAYS_MILLIS = 30L * 24 * 60 * 60 * 1_000
     private const val MAX_PAGE = 100
     private const val FILE_TREE_KEY = "recent.files.tree"
     private const val TOKEN_KEY = "recent.token.key"
@@ -37,7 +45,7 @@ object RecentShareCatalog {
     private class Items : ArrayList<Item>() {
         private val budget = RecentCatalogBudget()
         override fun add(element: Item): Boolean {
-            budget.claim(256L + 2L * (element.uri.toString().length + element.name.length + element.mime.length + element.folder.length))
+            budget.claim(element.metadataBytes + 2L * element.folder.length)
             return super.add(element)
         }
     }
@@ -50,7 +58,9 @@ object RecentShareCatalog {
         val modifiedAtMilliseconds: Long,
         val folder: String,
         val createdAtMilliseconds: Long? = null,
-    )
+    ) {
+        val metadataBytes get() = 256L + 2L * (uri.toString().length + name.length + mime.length)
+    }
 
     fun saveFileTree(context: Context, uri: Uri, flags: Int = Intent.FLAG_GRANT_READ_URI_PERMISSION) = synchronized(scopeLock) {
         require(uri.scheme == "content" && DocumentsContract.isTreeUri(uri))
@@ -88,7 +98,7 @@ object RecentShareCatalog {
         .contains(FILE_TREE_KEY)
     fun selectedFolderName(context: Context): String? = fileTree(context)?.takeIf {
         it.authority == "com.android.externalstorage.documents"
-    }?.let { DocumentsContract.getTreeDocumentId(it).substringAfter(':').trim('/').ifEmpty { null } }
+    }?.let { PhoneVolumes.of(context).documentName(DocumentsContract.getTreeDocumentId(it)) }
 
     fun access(context: Context, kind: String): String = when (kind) {
         "photos" -> if (ProductPermissions.hasPhotoAccess(context)) "granted" else "permission_required"
@@ -104,7 +114,7 @@ object RecentShareCatalog {
         val kind = parameters.optString("kind")
         require(kind == "photos" || kind == "files")
         val range = parameters.optString("range", "30d")
-        require(range == "30d" || range == "all")
+        require(RecentPhotoTimeline.accepts(range))
         val offset = parameters.optInt("offset", 0).coerceAtLeast(0)
         val limit = parameters.optInt("limit", 50).coerceIn(1, MAX_PAGE)
         val access: String
@@ -178,7 +188,7 @@ object RecentShareCatalog {
     private fun ready(value: SharedFileManifest) = JSONObject().put("id", value.transferID).put("name", value.name).put("size", value.byteCount)
         .put("sha256", value.sha256).put("mime", value.mimeType)
 
-    private fun sourceSize(context: Context, uri: Uri): Long = if (uri.scheme == "file") approvedFile(uri).length() else
+    private fun sourceSize(context: Context, uri: Uri): Long = if (uri.scheme == "file") approvedFile(context, uri).length() else
         context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)
             ?.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }?.coerceAtLeast(0) ?: 0
 
@@ -203,7 +213,7 @@ object RecentShareCatalog {
             } else when (fileAccess(context)) {
                 RecentFileAccess.ALL_FILES -> {
                     require(uri.scheme == "file") { "permission" }
-                    approvedFile(uri)
+                    approvedFile(context, uri)
                 }
                 RecentFileAccess.SELECTED_FOLDER -> {
                     val tree = fileTree(context) ?: error("permission")
@@ -224,7 +234,7 @@ object RecentShareCatalog {
         val root = tree?.let { DocumentsContract.buildDocumentUriUsingTree(it, DocumentsContract.getTreeDocumentId(it)) }
         val current: () -> Boolean = { synchronized(scopeLock) {
             scopeEpoch(context) == epoch && fileAccess(context) == access && when(access) {
-                RecentFileAccess.ALL_FILES -> { approvedFile(uri); true }
+                RecentFileAccess.ALL_FILES -> { approvedFile(context, uri); true }
                 RecentFileAccess.SELECTED_FOLDER -> fileTree(context) == tree
                 RecentFileAccess.PERMISSION_REQUIRED -> false
             }
@@ -233,9 +243,9 @@ object RecentShareCatalog {
         current to verify
     }
 
-    internal fun phoneFile(uri: Uri): File {
+    internal fun phoneFile(context: Context, uri: Uri): File {
         check(hasAllFilesAccess()) { "permission" }
-        return approvedFile(uri)
+        return approvedFile(context, uri)
     }
 
     internal fun mimeOf(file: File): String =
@@ -246,8 +256,9 @@ object RecentShareCatalog {
         ArrayList<RecentDocumentChildren.Row>().apply { RecentDocumentChildren.forEach(context, tree, directoryID(context, tree, folder, null), null, ::add) }
     }
 
-    @Suppress("DEPRECATION")
-    private fun approvedFile(uri: Uri): File = RecentFileContainment.resolve(Environment.getExternalStorageDirectory(), File(requireNotNull(uri.path)))
+    private fun approvedFile(context: Context, uri: Uri): File = File(requireNotNull(uri.path)).let {
+        RecentFileContainment.resolve(PhoneVolumes.holding(context, it), it)
+    }
 
     fun thumbnail(context: Context, parameters: JSONObject, cancellation: CancellationSignal = CancellationSignal()): JSONObject {
         check(ProductPermissions.hasPhotoAccess(context)) { "permission" }
@@ -276,7 +287,7 @@ object RecentShareCatalog {
             .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
     }
 
-    private fun photos(context: Context, range: String, read: RelayPageRead?): List<Item> {
+    private fun photos(context: Context, range: String, read: RelayPageRead?, budget: RecentCatalogBudget = RecentCatalogBudget()): List<Item> {
         val resolver = context.contentResolver
         val projection = arrayOf(
             MediaStore.Images.Media._ID,
@@ -287,8 +298,9 @@ object RecentShareCatalog {
             MediaStore.Images.Media.DATE_ADDED,
             MediaStore.Images.Media.DATE_MODIFIED,
             MediaStore.Images.Media.RELATIVE_PATH,
+            MediaStore.Images.Media.VOLUME_NAME,
         )
-        val now = System.currentTimeMillis()
+        val period = RecentPhotoTimeline.period(range, System.currentTimeMillis())
         return resolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, null, null, null, read?.cancellation)
             ?.use { cursor ->
                 val id = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
@@ -299,36 +311,44 @@ object RecentShareCatalog {
                 val added = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
                 val modified = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_MODIFIED)
                 val folder = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.RELATIVE_PATH)
-                Items().apply {
+                val volume = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.VOLUME_NAME)
+                val volumes = PhoneVolumes.of(context)
+                val albums = RecentPhotoAlbums(budget)
+                ArrayList<Item>().apply {
                     while (cursor.moveToNext()) {
                         read?.check()
                         val timestamp = RecentPhotoTimeline.timestamp(cursor.getLong(taken), cursor.getLong(added))
-                        if (!RecentPhotoTimeline.includes(timestamp, range, now)) continue
+                        if (!RecentPhotoTimeline.includes(timestamp, period)) continue
                         add(Item(
                             ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cursor.getLong(id)),
                             cursor.getString(name) ?: UiText.text("사진"),
                             cursor.getLong(sizeColumn).coerceAtLeast(0),
                             cursor.getString(mime) ?: "image/*",
                             (cursor.getLong(modified) * 1_000).takeIf { it > 0 } ?: timestamp,
-                            cursor.getString(folder).orEmpty().trim('/').ifEmpty { UiText.text("사진") },
+                            albums.retain(volumes.album(cursor.getString(volume),
+                                cursor.getString(folder).orEmpty().trim('/').ifEmpty { UiText.text("사진") })),
                             timestamp.takeIf { it > 0 },
-                        ))
+                        ).also { budget.claim(it.metadataBytes) })
                     }
                 }
             } ?: error("unavailable")
     }
 
-    @Suppress("DEPRECATION")
     private fun browseAllFiles(context: Context, range: String, folder: String, read: RelayPageRead? = null): List<Item> = RecentFolderFailure.read({ read?.check() }) {
-        val root = Environment.getExternalStorageDirectory().canonicalFile
-        val now = System.currentTimeMillis()
+        val volumes = PhoneVolumes.of(context)
+        val place = volumes.place(folder)
+        val root = place.root.canonicalFile
+        val period = RecentPhotoTimeline.period(range, System.currentTimeMillis())
         val result = Items()
-        RecentFileContainment.forEachChild(root, folder, check = { read?.check() }) { safe ->
+        if (folder.isEmpty()) volumes.others.forEach {
+            result.add(Item(Uri.fromFile(it.root), it.name, 0, DocumentsContract.Document.MIME_TYPE_DIR, it.root.lastModified(), it.name))
+        }
+        RecentFileContainment.forEachChild(root, place.path, check = { read?.check() }) { safe ->
             val modified = safe.lastModified()
-            if (!safe.isDirectory && range == "30d" && modified !in (now - THIRTY_DAYS_MILLIS)..now) return@forEachChild
+            if (!safe.isDirectory && !RecentPhotoTimeline.includes(modified, period)) return@forEachChild
             val mime = if (safe.isDirectory) DocumentsContract.Document.MIME_TYPE_DIR else mimeOf(safe)
             result.add(Item(Uri.fromFile(safe), safe.name, if (safe.isDirectory) 0 else safe.length(), mime,
-                modified, if (safe.isDirectory) safe.relativeTo(root).invariantSeparatorsPath else folder))
+                modified, if (safe.isDirectory) place.named(safe.relativeTo(root).invariantSeparatorsPath) else folder))
         }
         result
     }
@@ -350,10 +370,10 @@ object RecentShareCatalog {
 
     fun writableFolder(context: Context, folder: String, album: Boolean): String? = synchronized(scopeLock) {
         PhoneFolderNames.validatePath(folder)
+        val place = PhoneVolumes.of(context).place(folder)
         val uri = when (fileAccess(context)) {
             RecentFileAccess.ALL_FILES -> {
-                val root = Environment.getExternalStorageDirectory()
-                val dir = RecentFileContainment.resolve(root, File(root, folder), directory = true)
+                val dir = place.directory()
                 if (!dir.canWrite()) return null
                 Uri.fromFile(dir)
             }
@@ -362,7 +382,7 @@ object RecentShareCatalog {
                 if (context.contentResolver.persistedUriPermissions.none { it.uri == tree && it.isWritePermission }) return null
                 val relative = if (album) {
                     if (tree.authority != "com.android.externalstorage.documents") return null
-                    PhoneFolderNames.albumInTree(DocumentsContract.getTreeDocumentId(tree), folder) ?: return null
+                    PhoneFolderNames.albumInTree(DocumentsContract.getTreeDocumentId(tree), place.path, place.media) ?: return null
                 } else folder
                 val doc = DocumentsContract.buildDocumentUriUsingTree(tree, directoryID(context, tree, relative, null))
                 val flags = context.contentResolver.query(doc, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)
@@ -380,8 +400,8 @@ object RecentShareCatalog {
         when (requireFileAccess(context)) {
             RecentFileAccess.ALL_FILES -> {
                 require(uri.scheme == "file") { "permission" }
-                val root = Environment.getExternalStorageDirectory()
-                val dir = RecentFileContainment.resolve(root, File(requireNotNull(uri.path)), directory = true)
+                val folder = File(requireNotNull(uri.path))
+                val dir = RecentFileContainment.resolve(PhoneVolumes.holding(context, folder), folder, directory = true)
                 require(Uri.fromFile(dir) == uri) { "permission" }
             }
             RecentFileAccess.SELECTED_FOLDER -> {
@@ -404,10 +424,10 @@ object RecentShareCatalog {
                     row.mime ?: "application/octet-stream", row.modified, folder))
             }
         }
-        val now = System.currentTimeMillis()
+        val period = RecentPhotoTimeline.period(range, System.currentTimeMillis())
         children(documentID).filter {
-            it.mime == DocumentsContract.Document.MIME_TYPE_DIR || range == "all" ||
-                it.modifiedAtMilliseconds in (now - THIRTY_DAYS_MILLIS)..now
+            it.mime == DocumentsContract.Document.MIME_TYPE_DIR ||
+                RecentPhotoTimeline.includes(it.modifiedAtMilliseconds, period)
         }.map {
             if (it.mime == DocumentsContract.Document.MIME_TYPE_DIR)
                 it.copy(folder = listOf(folder, it.name).filter(String::isNotEmpty).joinToString("/")) else it
@@ -419,9 +439,10 @@ object RecentShareCatalog {
         val kind = p.getString("kind")
         val range = p.optString("range", "all")
         val folder = p.optString("folder", "").trim('/')
-        require(range in setOf("all", "30d") && folder.split('/').none { it == "." || it == ".." || it.contains('\u0000') }) { "invalid" }
+        require(RecentPhotoTimeline.accepts(range) && folder.split('/').none { it == "." || it == ".." || it.contains('\u0000') }) { "invalid" }
         val epoch = scopeEpoch(context)
-        val values = if (kind == "photos") photos(context, range, read) else when (requireFileAccess(context)) {
+        val budget = RecentCatalogBudget()
+        val values = if (kind == "photos") photos(context, range, read, budget) else when (requireFileAccess(context)) {
             RecentFileAccess.ALL_FILES -> browseAllFiles(context, range, folder, read)
             RecentFileAccess.SELECTED_FOLDER -> browseSelectedFolder(context, range, folder, read)
             else -> error("permission")
@@ -434,10 +455,9 @@ object RecentShareCatalog {
         fun key(item: Item) = RecentOrderKey(item.uri.toString(), item.name, item.modifiedAtMilliseconds,
             item.createdAtMilliseconds, item.mime == DocumentsContract.Document.MIME_TYPE_DIR)
         val ordered = values.sortedWith { a, b -> RecentSort.compare(key(a), key(b), sort, direction == "desc") }
-        val budget = RecentCatalogBudget()
-        ordered.forEach {
+        if (kind == "files") ordered.forEach {
             read.check()
-            budget.claim(256L + 2L * (it.uri.toString().length + it.name.length + it.mime.length + it.folder.length))
+            budget.claim(it.metadataBytes + 2L * it.folder.length)
         }
         val key = secret(context)
         val tokenEpoch = if (kind == "files") epoch else "photos"

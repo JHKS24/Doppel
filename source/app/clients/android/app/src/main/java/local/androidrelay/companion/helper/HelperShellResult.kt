@@ -28,15 +28,22 @@ internal data class HelperShellResult private constructor(val metadata:HelperShe
     companion object {
         fun make(stdout:ByteArray,stderr:ByteArray,metadata:HelperShellResultMetadata,mask:HelperShellMask):HelperShellResult {
             if(stdout.size>65536 || stderr.size>65536-stdout.size || metadata.stageExitCodes.size>4) throw HelperFailure(HelperError.INVALID)
-            val out=mask.tokens(HelperShellMask.decodeUTF8(stdout));val err=mask.tokens(HelperShellMask.decodeUTF8(stderr))
-            val full=HelperShellResult(metadata,out.joinToString("") {it.text},err.joinToString("") {it.text},false)
+            val filtered = HelperShellContentPolicy.filter(stdout, stderr)
+            val facts = buildList {
+                addAll(metadata.facts)
+                if (filtered.protectedContentWithheld) add(HelperShellResultFact.PROTECTED_CONTENT_WITHHELD)
+                if (filtered.bulkDataWithheld) add(HelperShellResultFact.BULK_DATA_WITHHELD)
+            }
+            val safe = metadata.copy(facts = facts.distinct())
+            val out=mask.tokens(HelperShellMask.decodeUTF8(filtered.stdout));val err=mask.tokens(HelperShellMask.decodeUTF8(filtered.stderr))
+            val full=HelperShellResult(safe,out.joinToString("") {it.text},err.joinToString("") {it.text},false)
             if(full.worstJSONBytes<=16384) return full
-            val overhead=HelperShellResult(metadata,"","",false).worstJSONBytes
+            val overhead=HelperShellResult(safe,"","",false).worstJSONBytes
             val available=16384-overhead;val outCost=out.sumOf {stringContentCost(it.text)};val errCost=err.sumOf {stringContentCost(it.text)}
             var outBudget=(available+1)/2;var errBudget=available/2
             if(outCost<=outBudget) {outBudget=outCost;errBudget=available-outCost}
             else if(errCost<=errBudget) {errBudget=errCost;outBudget=available-errCost}
-            return HelperShellResult(metadata,middleCut(out,outBudget),middleCut(err,errBudget),true)
+            return HelperShellResult(safe,middleCut(out,outBudget),middleCut(err,errBudget),true)
         }
         private fun middleCut(tokens:List<HelperShellMaskToken>,budget:Int):String {
             val costs=tokens.map {stringContentCost(it.text)}

@@ -110,7 +110,6 @@ private enum ClipboardImageSenderPolicy {
         let result: ProductReceipt = try await service.request(
             "clipboardImageFinish", parameters: ["id": id],
             feature: .clipboard, target: device, as: ProductReceipt.self)
-        try checkCurrent()
         guard result.id == id, result.state == "complete", result.offset == png.count else {
             throw ProductError.invalidFile
         }

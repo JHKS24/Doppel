@@ -57,10 +57,18 @@ abstract class ShareFilesActivity : local.androidrelay.companion.LocalizedActivi
         if (types.size == 1) intent.type = types.single()
         val sensitive = intent.getBooleanExtra(ClipDescription.EXTRA_IS_SENSITIVE, false)
         val clipboard = settings.enabled("clipboard") && intent.action == Intent.ACTION_SEND
-        val choices = ShareFileRoutes.choices(types, clipboard, settings.enabled("files"), settings.enabled("photos"), sensitive)
+        val files = settings.enabled("files")
+        val choices = ShareFileRoutes.choices(types, clipboard, files, settings.enabled("photos"), sensitive)
         when {
             choices.size > 1 -> chooseRoute(uris, types, choices)
-            choices.firstOrNull() == ShareFileRoute.ORIGINAL_FILE -> shareOriginal(uris, types)
+            choices.firstOrNull() == ShareFileRoute.ORIGINAL_FILE -> {
+                val (items, formats) = ShareFileRoutes.originals(uris, types, files)
+                if (items.size < uris.size) {
+                    val skipped = UiText.format("파일 {0}개를 보내지 못했어요.", uris.size - items.size)
+                    Toast.makeText(applicationContext, skipped + " " + UiText.text("파일 공유가 꺼져 있어요"), Toast.LENGTH_LONG).show()
+                }
+                shareOriginal(items, formats)
+            }
             choices.isNotEmpty() -> shareClipboard(uris.single())
             sensitive && !settings.enabled("clipboard") -> clipboardOff()
             sensitive -> rejected()

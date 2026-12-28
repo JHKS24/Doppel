@@ -5,12 +5,16 @@ enum HomeRecentSelection {
     static let notificationLimit = 3
 
     static func notifications(_ items: [AndroidNotificationSnapshot]) -> [AndroidNotificationSnapshot] {
-        var result: [AndroidNotificationSnapshot] = []
+        latestNotifications(items, time: \.postedAtEpochMilliseconds, id: \.id)
+    }
+
+    static func latestNotifications<T>(_ items: some Sequence<T>, time: (T) -> Int64, id: (T) -> String) -> [T] {
+        var result: [T] = []
         result.reserveCapacity(notificationLimit + 1)
         for item in items {
             let index =
                 result.firstIndex {
-                    newer(item.postedAtEpochMilliseconds, item.id, than: $0.postedAtEpochMilliseconds, $0.id)
+                    newer(time(item), id(item), than: time($0), id($0))
                 } ?? result.endIndex
             guard index < notificationLimit else { continue }
             result.insert(item, at: index)

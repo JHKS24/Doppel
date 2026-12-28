@@ -35,6 +35,7 @@ import Foundation
     private var seenRoute: String?
     private var readPending = false
     private var allowPending: String?
+    private var rememberedPending = false
     private var recheckedKey: String?
 
     private struct Refused: LocalizedError {
@@ -42,7 +43,7 @@ import Foundation
     }
 
     private enum Outcome: Equatable {
-        case busy, failed
+        case busy, failed, refused
         case done(SensitiveNotificationAccess)
     }
 
@@ -189,8 +190,8 @@ import Foundation
         case .done(let value):
             forget()
             if value == .notAllowed { error = Refused() }
-        case .failed: if rememberedPhone == target { forget() }
-        case .busy: break
+        case .refused: if rememberedPhone == target { forget() }
+        case .failed, .busy: break
         }
     }
 
@@ -211,14 +212,18 @@ import Foundation
     }
 
     private func runRemembered() async {
-        guard rememberedReady, let target = rememberedPhone, !isWorking else { return }
-        forget()
+        guard rememberedReady else { return }
+        guard !isWorking else {
+            rememberedPending = true
+            return
+        }
         switch await run(allow: true) {
         case .done(.allowed):
+            forget()
             await announce(L10n.render("이제 인증번호 알림도 내용이 보여요."))
             await refreshed()
-        case .done(.unavailable), .busy: remember(target)
-        case .done, .failed: break
+        case .done(.unavailable), .failed, .busy: break
+        case .done, .refused: forget()
         }
     }
 
@@ -231,6 +236,7 @@ import Foundation
         seenRoute = service.sensitiveNotificationRoute
         isWorking = true
         error = nil
+        rememberedPending = !allow
         defer {
             isWorking = false
             let pendingAllow = allowPending
@@ -238,7 +244,7 @@ import Foundation
             if let pendingAllow, pendingAllow == service.mainDeviceID {
                 readPending = false
                 Task { await self.allow() }
-            } else if rememberedReady {
+            } else if rememberedPending, rememberedReady {
                 Task { await runRemembered() }
             } else if readPending {
                 readPending = false
@@ -247,7 +253,10 @@ import Foundation
         }
         let epoch = service.identityEpoch
         do {
-            let value = try await service.sensitiveNotificationAccess(allow: allow)
+            let value =
+                try await allow && access == .allowed
+                ? service.reconnectNotificationListener()
+                : service.sensitiveNotificationAccess(allow: allow)
             guard epoch == service.identityEpoch else { return .failed }
             access = value
             confirm(value)
@@ -256,7 +265,19 @@ import Foundation
             guard epoch == service.identityEpoch else { return .failed }
             access = .unavailable
             self.error = error
-            return .failed
+            return Self.isRefusal(error) ? .refused : .failed
+        }
+    }
+
+    static func isRefusal(_ error: Error) -> Bool {
+        switch error {
+        case CompanionBridgeError.commandRejected: true
+        case CommandRunnerError.commandFailed(_, _, let message):
+            !message.allSatisfy(\.isWhitespace)
+                && !message.split(whereSeparator: \.isNewline).contains { line in
+                    ["adb: ", "error: ", "cmd: "].contains { line.hasPrefix($0) }
+                }
+        default: false
         }
     }
 

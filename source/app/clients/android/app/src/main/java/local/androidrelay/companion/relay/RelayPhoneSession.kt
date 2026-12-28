@@ -246,9 +246,11 @@ internal class RelayPhoneSession(val pairingID: String, val owner: String, val c
         return V2JSON.encode(V2Rekey(reason = V2RekeyReason.ROUTE_RESET))
     }
     private var macControlSequence = 0L
-    @Synchronized fun nextMacControlSequence(): Long {
+    private var lockRequest: Pair<String, Long>? = null
+    @Synchronized fun nextMacControlSequence(lock: String? = null): Long {
         check(ready && !channel.needsRekey && MacControlV2Adapter.CAPABILITY in channel.negotiatedCapabilities) { "handshake_required" }
-        return ++macControlSequence
+        lockRequest?.takeIf { it.first == lock }?.let { return it.second }
+        return (++macControlSequence).also { if (lock != null) lockRequest = lock to it }
     }
     @Synchronized private fun beginDrain() {
         if (drainAt != null) return
@@ -346,6 +348,7 @@ internal object RelayPhoneSessions {
             if (field != value) primaryRevision++
             field = value
         }
+    internal val primaryPairingID: String? get() = primary
     private var authorizations: Map<String, Triple<String, String, Boolean>>? = null
     private val currentAuthorities = java.util.concurrent.ConcurrentHashMap<String, RelayPhoneSession>()
     private val knownAuthorities = java.util.concurrent.ConcurrentHashMap.newKeySet<RelayPhoneSession>()
@@ -520,9 +523,10 @@ internal object RelayPhoneSessions {
             isCurrent = { isPrimary(next) }, reachable = { next.paths?.current != null }) { id, payload, admission ->
             runCatching {
                 val bound = org.json.JSONObject(payload.toString())
-                bound.getJSONObject("request").put("session", peer).put("sequence", next.nextMacControlSequence())
-                val encoded = RelayEnvelopeCodec.encode(RelayEnvelopeCodec.create(local.androidrelay.companion.protocol.RelayMessageKind.MAC_CONTROL_REQUEST, bound, id = id))
                 val action = bound.getJSONObject("request").getString("action")
+                val lock = id.takeIf { action == local.androidrelay.companion.maccontrol.MacControlAction.LOCK.wireValue }
+                bound.getJSONObject("request").put("session", peer).put("sequence", next.nextMacControlSequence(lock))
+                val encoded = RelayEnvelopeCodec.encode(RelayEnvelopeCodec.create(local.androidrelay.companion.protocol.RelayMessageKind.MAC_CONTROL_REQUEST, bound, id = id))
                 val stopping = action == local.androidrelay.companion.maccontrol.MacControlAction.STOP_FIND_MAC.wireValue
                 val start = if (action == local.androidrelay.companion.maccontrol.MacControlAction.FIND_MAC.wireValue)
                     bound.getJSONObject("request").getString("findToken") else null
@@ -614,6 +618,7 @@ internal object RelayPhoneSessions {
                 }
                 current()?.takeIf(::isPrimary)?.let(::publishControl)
             }
+            local.androidrelay.companion.maccontrol.MacControlClient.primaryChanged()
         }
     }
     fun pairingForRecord(frame: ByteArray): String? = currentAuthorities.values.firstOrNull {

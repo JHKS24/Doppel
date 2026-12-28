@@ -62,8 +62,7 @@ import Foundation
         guard let resourceID else { throw GatewayError.closed }
         guard remaining > .zero else { throw GatewayError.timedOut }
         let started = clockNow()
-        let result = try await connection.request(
-            .guardRenew, resourceID: resourceID, timeout: min(.seconds(3), remaining))
+        let result = try await connection.request(.guardRenew, resourceID: resourceID, timeout: remaining)
         guard self.resourceID == resourceID, result.resourceID == resourceID else { throw V2Error.invalid }
         return try accepted(result, started: started)
     }

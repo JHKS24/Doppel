@@ -72,19 +72,22 @@ actor HelperMacChatGPTProvider: HelperPlanProviding {
     }
     func registration() -> [String: String]? {
         let value = meta()
-        guard let id = value["clientID"] as? String, let email = value["email"] as? String, !email.isEmpty,
+        guard !signedOut, value["signedOut"] as? Bool != true,
+            let id = value["clientID"] as? String, let email = value["email"] as? String, !email.isEmpty,
             let sub = value["sub"] as? String
         else { return nil }
         return ["clientID": id, "email": email, "sub": sub]
     }
-    func learnPeerRegistration(_ value: [String: String]) throws {
-        guard let id = value["clientID"], id.hasPrefix("oaiapp_"), id.count <= 256,
-            let email = value["email"], email.count <= 320, let sub = value["sub"], !sub.isEmpty, sub.count <= 512
-        else { throw HelperSignInFailure.invalidClient }
+    func learnPeerRegistration(_ value: [String: String]?) throws {
+        if let value {
+            guard let id = value["clientID"], id.hasPrefix("oaiapp_"), id.count <= 256,
+                let email = value["email"], email.count <= 320, let sub = value["sub"], !sub.isEmpty, sub.count <= 512
+            else { throw HelperSignInFailure.invalidClient }
+        }
         var current = meta()
-        current["sharedClientID"] = id
-        current["sharedEmail"] = email
-        current["sharedSub"] = sub
+        let shared = ["sharedClientID": value?["clientID"], "sharedEmail": value?["email"], "sharedSub": value?["sub"]]
+        guard shared.contains(where: { current[$0.key] as? String != $0.value }) else { return }
+        for (key, text) in shared { current[key] = text }
         try write(current)
     }
     func status() async -> HelperPlanStatus {
@@ -355,7 +358,7 @@ actor HelperMacChatGPTProvider: HelperPlanProviding {
             await changed?()
         } catch let failure as HelperSignInFailure {
             guard epoch == attemptEpoch else { return }
-            if failure == .invalidClient, usingShared {
+            if failure == .invalidClient, clientID != "dynamic_agent_client" {
                 var pending = meta()
                 pending.removeValue(forKey: "pendingClientID")
                 try? write(pending)
@@ -405,23 +408,26 @@ actor HelperMacChatGPTProvider: HelperPlanProviding {
             refreshTask.cancel()
             _ = try? await refreshTask.value
         }
-        let current = try? await token()
         var confirmed = false
-        if let refresh = current?["refreshToken"] as? String, let clientID = meta()["clientID"] as? String,
-            let discovery = try? await discover(),
-            let endpoint = try? HelperMacOIDC.endpoint(discovery, name: "revocation_endpoint")
-        {
-            let response = try? await auth.request(
-                .init(
-                    url: endpoint, method: "POST", purpose: .revocation,
-                    form: ["token": refresh, "token_type_hint": "refresh_token", "client_id": clientID],
-                    discovered: [endpoint.absoluteString]))
-            confirmed = response?.status == 200
-        }
+        do {
+            let current = try await token()
+            confirmed = current == nil
+            if let refresh = current?["refreshToken"] as? String, let clientID = meta()["clientID"] as? String {
+                let discovery = try await discover()
+                let endpoint = try HelperMacOIDC.endpoint(discovery, name: "revocation_endpoint")
+                let response = try await auth.request(
+                    .init(
+                        url: endpoint, method: "POST", purpose: .revocation,
+                        form: ["token": refresh, "token_type_hint": "refresh_token", "client_id": clientID],
+                        discovered: [endpoint.absoluteString]))
+                confirmed = response.status == 200
+            }
+        } catch {}
         let deleted = (try? await secure.delete()) != nil
         var meta = meta()
         meta["signInRequired"] = false
         meta["signedOut"] = true
+        meta.removeValue(forKey: "pendingClientID")
         let remembered = (try? write(meta)) != nil
         failedUnreadable = false
         signIn = .idle

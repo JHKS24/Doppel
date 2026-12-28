@@ -1,6 +1,8 @@
 package local.androidrelay.companion
 
 import local.androidrelay.companion.product.ProductComponents
+import local.androidrelay.companion.product.ProductSignals
+import local.androidrelay.companion.sharing.PhoneVolumes
 import android.app.Activity
 import android.app.Application
 import android.app.LocaleManager
@@ -18,12 +20,21 @@ object UiText {
     @Volatile private var table: Map<String, String> = emptyMap()
     @Volatile var language: String = "ko"
         private set
+    internal fun migrateLanguage(context: Context) {
+        if (Build.VERSION.SDK_INT < 33) return
+        val prefs = context.getSharedPreferences(preferences, Context.MODE_PRIVATE)
+        val legacy = prefs.getString("language", null) ?: return
+        val manager = context.getSystemService(LocaleManager::class.java)
+        LocaleSelection.migrate(manager.applicationLocales.toLanguageTags(), legacy,
+            { manager.applicationLocales = LocaleList.forLanguageTags(it) },
+            { prefs.edit().remove("language").apply() })
+    }
     fun initialize(context: Context) {
-        val applicationLanguage = if (Build.VERSION.SDK_INT >= 33)
-            context.getSystemService(LocaleManager::class.java).applicationLocales.let { if (it.isEmpty) null else it[0]?.toLanguageTag() } else null
-        language = LocaleSelection.choose(applicationLanguage,
-            context.getSharedPreferences(preferences, Context.MODE_PRIVATE).getString("language", null),
-            android.content.res.Resources.getSystem().configuration.locales[0]?.toLanguageTag())
+        val applicationLanguages = if (Build.VERSION.SDK_INT >= 33)
+            context.getSystemService(LocaleManager::class.java).applicationLocales.toLanguageTags() else null
+        language = LocaleSelection.choose(applicationLanguages, android.content.res.Resources.getSystem().configuration.locales[0]?.toLanguageTag()) {
+            context.getSharedPreferences(preferences, Context.MODE_PRIVATE).getString("language", null)
+        }
         if (table.isNotEmpty()) return
         synchronized(this) {
             if (table.isNotEmpty()) return
@@ -35,6 +46,8 @@ object UiText {
                 setLocale(Locale.ENGLISH)
             })
             table = fromAssets + mapOf(
+                "정확한 알람을 허용하지 않아 정한 시각보다 늦게 켜질 수 있어요." to english.getString(R.string.phone_off_inexact),
+                "{0}보다 늦게 켜질 수 있어요." to english.getString(R.string.phone_off_delayed),
                 "디스크 읽기" to english.getString(R.string.resource_disk_read),
                 "디스크 쓰기" to english.getString(R.string.resource_disk_write),
                 "측정 합계" to english.getString(R.string.resource_io_measured_total),
@@ -87,11 +100,13 @@ object UiText {
     fun select(activity: Activity, value: String) {
         require(value == "ko" || value == "en")
         if (value == language) return
-        activity.getSharedPreferences(preferences, Context.MODE_PRIVATE).edit().putString("language", value).apply()
         language = value
         if (Build.VERSION.SDK_INT >= 33) {
             activity.getSystemService(LocaleManager::class.java).applicationLocales = LocaleList.forLanguageTags(value)
-        } else activity.recreate()
+        } else {
+            activity.getSharedPreferences(preferences, Context.MODE_PRIVATE).edit().putString("language", value).apply()
+            activity.recreate()
+        }
         local.androidrelay.companion.guard.GuardClient.callAsync(activity.applicationContext, "languageChanged", value)
     }
     fun choose(activity: Activity) {
@@ -143,6 +158,11 @@ class RelayApplication : Application() {
     internal val reverseScreen by lazy { local.androidrelay.companion.relay.ReverseScreenClient() }
     override fun onCreate() {
         super.onCreate()
+        ConnectionBarUpdate.install(this)
+        if (Application.getProcessName() == packageName) {
+            UiText.migrateLanguage(this)
+            PhoneVolumes.observe(this, ProductSignals::volumesChanged)
+        }
         UiText.initialize(this)
         local.androidrelay.companion.maccontrol.MacFindRuntime.install(this)
         local.androidrelay.companion.product.ProductTrackpadPorts.create = { local.androidrelay.companion.product.ProductMacTrackpadPort() }

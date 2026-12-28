@@ -11,9 +11,9 @@ struct SetupPhoneUpdatePrompt: View {
             HStack(alignment: .top, spacing: RelayMetrics.Spacing.m) {
                 Image(systemName: "arrow.down.circle").foregroundStyle(.secondary).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xxs) {
-                    Text(ScreenGatewayIssue.updatePhone.title).font(.callout).fixedSize(
+                    Text(L10n.render("화면 연결을 사용하려면 폰 앱을 설치하거나 업데이트해 주세요")).font(.callout).fixedSize(
                         horizontal: false, vertical: true)
-                    Text(L10n.render("USB나 같은 Wi-Fi로 연결하면 이 과정에서 폰 앱을 업데이트해요."))
+                    Text(L10n.render("USB나 같은 Wi-Fi로 연결하면 이 과정에서 폰 앱을 설치하거나 업데이트해요."))
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -87,6 +87,9 @@ struct DeviceSetupView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            if setup.stage == .ready, let screenNeed = setup.screenNeed {
+                PhoneControlNeedRow(need: screenNeed) { _ in openPhoneScreen() }
+            }
             Divider()
             HStack(spacing: RelayMetrics.Spacing.m) {
                 if setup.stage != .prepare {
@@ -96,12 +99,13 @@ struct DeviceSetupView: View {
                 }
                 Spacer(minLength: 0)
                 if setup.stage == .ready {
-                    Button(L10n.render("완료")) { dismiss() }.relayCancelAction()
-                    Button(L10n.render("폰 화면 열기")) {
+                    Button(L10n.render("완료")) {
+                        work?.cancel()
+                        setup.cancelOpening()
                         dismiss()
-                        openScreen()
-                    }
-                    .buttonStyle(RelayActionButtonStyle(prominent: true))
+                    }.relayCancelAction()
+                    Button(L10n.render("폰 화면 열기")) { openPhoneScreen() }
+                        .buttonStyle(RelayActionButtonStyle(prominent: true)).disabled(setup.openingScreen)
                 } else {
                     Button(L10n.render("닫기")) {
                         work?.cancel()
@@ -117,9 +121,12 @@ struct DeviceSetupView: View {
             minHeight: RelayMetrics.Size.shellSetupMinimumHeight, idealHeight: RelayMetrics.Size.shellSetupIdealHeight
         )
         .interactiveDismissDisabled(setup.busy)
-        .staysWhenChanged([pairingAddress, pairingCode, connectionAddress], saving: setup.busy)
+        .staysWhenChanged([pairingAddress, pairingCode, connectionAddress, "\(setup.busy)"])
         .onAppear { setup.begin(previouslyConnected: previouslyConnected) }
-        .onDisappear { pairingCode = "" }
+        .onDisappear {
+            pairingCode = ""
+            setup.cancelOpening()
+        }
         .task(id: "\(wireless)/\(connection.usesForeignADB)/\(setup.stage)") {
             guard wireless, !connection.usesForeignADB, setup.stage.step == 1 else { return }
             await setup.discover()
@@ -140,6 +147,18 @@ struct DeviceSetupView: View {
         .onChange(of: wireless) { _, _ in
             discoveredID = nil
             setup.returnTo(.prepare)
+        }
+    }
+
+    private func openPhoneScreen() {
+        guard let service else {
+            dismiss()
+            openScreen()
+            return
+        }
+        setup.openPhoneScreen(on: { service.mainDeviceID }, turnOn: { await service.turnOnPhoneScreen() }) {
+            dismiss()
+            openScreen()
         }
     }
 
@@ -207,7 +226,7 @@ struct DeviceSetupView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     TextField(L10n.render("연결 IP 주소:포트, 예: 192.168.0.8:40567"), text: $connectionAddress)
                 }
-                if let line = WirelessSetupHint.addressLine(typedText, allowRouted: allowsRoutedAddress) {
+                if let line = WirelessSetupHint.addressLine(typedText) {
                     Text(line.text).font(.caption)
                         .foregroundStyle(line.problem ? RelayStatusColor.danger : Color.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -225,10 +244,8 @@ struct DeviceSetupView: View {
     }
     private var missing: [String] {
         WirelessSetupHint.missing(
-            pairing: setup.stage == .pair, address: selectedAddress, typed: !typedText.isEmpty, code: pairingCode,
-            allowRouted: allowsRoutedAddress)
+            pairing: setup.stage == .pair, address: selectedAddress, typed: !typedText.isEmpty, code: pairingCode)
     }
-    private var allowsRoutedAddress: Bool { setup.stage != .pair && setup.allowsRoutedConnectionAddress }
     private var availablePhones: [SetupDiscoveredPhone] {
         setup.discoveredPhones.filter {
             $0.kind == (setup.stage == .pair ? .pairing : .connection)
@@ -314,10 +331,7 @@ struct DeviceSetupView: View {
                         ? L10n.render("인증하고 연결")
                         : setup.allowsRoutedConnectionAddress ? L10n.render("연결") : L10n.render("앱 설치 및 연결")
                 ) {
-                    guard
-                        let address = WirelessSetupContract.typedAddress(
-                            selectedAddress, allowRoutedAddress: allowsRoutedAddress)
-                    else { return }
+                    guard let address = WirelessSetupContract.typedAddress(selectedAddress) else { return }
                     if setup.stage == .pair {
                         let code = pairingCode
                         pairingCode = ""
@@ -406,30 +420,22 @@ enum WirelessSetupHint {
         let problem: Bool
     }
 
-    static func addressLine(_ typed: String, allowRouted: Bool = false) -> Line? {
+    static func addressLine(_ typed: String) -> Line? {
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        if let address = WirelessSetupContract.typedAddress(text, allowRoutedAddress: allowRouted) {
+        if let address = WirelessSetupContract.typedAddress(text) {
             return Line(text: L10n.render("\(address)로 연결"), problem: false)
-        }
-        if WirelessSetupContract.typedAddress(text, allowRoutedAddress: true) != nil {
-            return Line(
-                text: L10n.render("이 Wi-Fi의 주소로는 연결할 수 없어요. USB로 연결하거나 집 Wi-Fi 같은 다른 네트워크를 써 주세요."), problem: true)
         }
         return Line(text: L10n.render("숫자 IP:포트 형식으로 입력해 주세요(예: 192.168.0.8:37123)"), problem: true)
     }
 
-    static func missing(pairing: Bool, address: String, typed: Bool, code: String, allowRouted: Bool = false)
-        -> [String]
-    {
+    static func missing(pairing: Bool, address: String, typed: Bool, code: String) -> [String] {
         var result: [String] = []
-        if WirelessSetupContract.typedAddress(address, allowRoutedAddress: allowRouted) == nil {
+        if WirelessSetupContract.typedAddress(address) == nil {
             if !typed {
                 result.append(L10n.render("발견된 폰을 고르거나 IP 주소와 포트를 입력해 주세요."))
             } else {
-                result.append(
-                    WirelessSetupContract.typedAddress(address, allowRoutedAddress: true) == nil
-                        ? L10n.render("주소를 숫자 IP:포트 형식으로 입력해 주세요.") : L10n.render("이 주소로는 연결할 수 없어요."))
+                result.append(L10n.render("주소를 숫자 IP:포트 형식으로 입력해 주세요."))
             }
         }
         if pairing, WirelessSetupContract.codeInput(code) == nil {

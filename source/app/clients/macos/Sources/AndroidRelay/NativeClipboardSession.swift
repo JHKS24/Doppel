@@ -13,7 +13,10 @@ import Foundation
     var isRunning: Bool { !stopped && process?.isRunning == true }
     init(onFailure: @escaping @MainActor () -> Void) { self.onFailure = onFailure }
 
-    static func startPhoneOwned(adbURL: URL, serial: String, runner: any CommandRunning) async throws {
+    static func startPhoneOwned(
+        adbURL: URL, serial: String, runner: any CommandRunning,
+        stillSelected: @MainActor () -> Bool = { true }
+    ) async throws {
         let result = try await runner.run(
             executableURL: adbURL,
             arguments: ["-s", serial, "shell", "pm", "path", RelayIdentity.current.companionPackage])
@@ -24,6 +27,7 @@ import Foundation
         let path = String(line.dropFirst(8))
         _ = try ScreenGuardClient.shellCommand(apkPath: path, session: UUID().uuidString)
         try Task.checkCancellation()
+        guard stillSelected() else { throw ProductError.changedDevice }
         let command =
             "CLASSPATH='\(path)' /system/bin/nohup /system/bin/app_process / "
             + "local.androidrelay.companion.clipboard.NativeClipboardMain --phone-owned "

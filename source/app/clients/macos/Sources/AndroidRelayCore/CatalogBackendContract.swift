@@ -23,7 +23,8 @@ public struct CatalogPageSequence: Sendable {
     private var observation: V2Observation?
     private var seen = Set<String>()
     private var complete = false
-    public init() {}
+    public let retainedSnapshot: String?
+    public init(retaining snapshot: String? = nil) { retainedSnapshot = snapshot }
     public mutating func append(_ page: V2Page, domain: V2Domain) throws {
         guard !complete, page.observation.domain == domain else { throw V2Error.invalid }
         if let snapshot { guard snapshot == page.snapshotID else { throw V2Error.sourceChanged } }

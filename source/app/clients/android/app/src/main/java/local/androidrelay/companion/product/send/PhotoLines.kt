@@ -2,6 +2,7 @@ package local.androidrelay.companion.product.send
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -105,6 +106,23 @@ internal class PhotoList(context: Context) : ListView(context) {
     }
 }
 
+internal data class PhotoPosition(val id: Long, val top: Int) {
+    fun save(out: Bundle) {
+        out.putLong("firstPhoto", id)
+        out.putInt("photoTop", top)
+    }
+
+    fun row(photos: List<PhotoItem>, lines: List<PhotoLine>): Int {
+        val at = photos.indexOfFirst { it.id == id }
+        return lines.indexOfFirst { it is PhotoLine.Row && at in it.start until it.start + it.count }
+    }
+
+    companion object {
+        fun read(saved: Bundle?) = saved?.takeIf { it.containsKey("firstPhoto") }
+            ?.let { PhotoPosition(it.getLong("firstPhoto"), it.getInt("photoTop")) }
+    }
+}
+
 internal class PhotoLineAdapter(
     private val ui: ProductComponents,
     private val pictures: PictureLoader<PhotoItem>,
@@ -117,24 +135,24 @@ internal class PhotoLineAdapter(
     private var lines: List<PhotoLine> = emptyList()
     private var columns = 3
 
-    fun show(list: ListView, photos: List<PhotoItem>, lines: List<PhotoLine>, columns: Int) {
-        val first = this.lines.getOrNull(list.firstVisiblePosition - list.headerViewsCount)
-        val offset = (list.getChildAt(0)?.top ?: 0) - list.paddingTop
-        val row = when {
-            this.columns == columns || first == null -> -1
-            first is PhotoLine.Day -> lines.indexOf(first)
-            first is PhotoLine.Row -> {
-                val id = this.photos[first.start].id
-                val at = photos.indexOfFirst { it.id == id }
-                lines.indexOfFirst { it is PhotoLine.Row && at in it.start until it.start + it.count }
-            }
-            else -> -1
-        }
+    fun position(list: ListView): PhotoPosition? {
+        val first = list.firstVisiblePosition - list.headerViewsCount
+        val child = if (lines.getOrNull(first) is PhotoLine.Day) 1 else 0
+        val row = lines.getOrNull(first + child) as? PhotoLine.Row ?: return null
+        val top = list.getChildAt(child)?.top ?: return null
+        return PhotoPosition(photos[row.start].id, top - list.paddingTop)
+    }
+
+    fun show(list: ListView, photos: List<PhotoItem>, lines: List<PhotoLine>, columns: Int, saved: PhotoPosition?) {
+        val anchor = saved ?: if (this.columns == columns) null else position(list)
         this.photos = photos
         this.lines = lines
         this.columns = columns
         notifyDataSetChanged()
-        if (row >= 0) list.setSelectionFromTop(row + list.headerViewsCount, offset)
+        if (anchor != null) {
+            val row = anchor.row(photos, lines)
+            if (row >= 0) list.setSelectionFromTop(row + list.headerViewsCount, anchor.top)
+        }
     }
 
     fun mark(list: ListView) {

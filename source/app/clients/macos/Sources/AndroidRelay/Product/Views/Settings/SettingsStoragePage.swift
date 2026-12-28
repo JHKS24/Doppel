@@ -25,7 +25,6 @@ struct SettingsStoragePage: View {
     private let monitor = ResourceMonitorController.shared
     @State private var monitorOptions = ResourceMonitorController.shared.options
     @State private var historyUnavailableReason = ResourceMonitorController.shared.historyUnavailableReason
-    @State private var confirmingClean = false
     @State private var confirmingClearHistory = false
 
     private static let limitChoices = [32, 64, 128, 256, 512, 1_024, 2_048, 5_120]
@@ -75,7 +74,7 @@ struct SettingsStoragePage: View {
                 }.settingsPopUp().disabled(storage.isBusy || !storage.automaticCleanup)
                 HStack {
                     Spacer(minLength: 0)
-                    Button(L10n.render("캐시 지금 정리")) { confirmingClean = true }.disabled(storage.isBusy)
+                    Button(L10n.render("캐시 지금 정리")) { Task { await storage.cleanCache() } }.disabled(storage.isBusy)
                     if storage.isBusy || storage.isRefreshing { ProgressView().controlSize(.small) }
                     Button(L10n.render("사용량 다시 확인")) { Task { await storage.refresh() } }.buttonStyle(
                         RelayActionButtonStyle()
@@ -155,16 +154,10 @@ struct SettingsStoragePage: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
             if storage.usageFailure != nil { Task { await storage.refresh() } }
         }
-        .confirmationDialog(L10n.render("캐시를 정리할까요?"), isPresented: $confirmingClean, titleVisibility: .visible) {
-            Button(L10n.render("정리"), role: .destructive) { Task { await storage.cleanCache() } }
-            Button(L10n.render("취소"), role: .cancel) {}
-        } message: {
-            Text(L10n.render("미리보기와 아이콘 캐시만 지워요. 받은 파일과 기록은 그대로예요."))
-        }
         .confirmationDialog(
             L10n.render("앱 부하 기록을 지울까요?"), isPresented: $confirmingClearHistory, titleVisibility: .visible
         ) {
-            Button(L10n.render("지우기"), role: .destructive) { Task { await monitor.clearHistory() } }
+            Button(L10n.render("지우기"), role: .destructive) { Task { await storage.clearHistory(monitor) } }
             Button(L10n.render("취소"), role: .cancel) {}
         } message: {
             Text(L10n.render("측정 기록만 지워요. 받은 파일과 캐시는 그대로예요."))

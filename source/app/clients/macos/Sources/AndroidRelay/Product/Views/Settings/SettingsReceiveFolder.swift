@@ -14,7 +14,8 @@ enum ReceiveFolderPresentation {
 
 struct SettingsReceiveFolderRows: View {
     @ObservedObject var folder: ReceiveFolderSettings
-    let service: ProductService
+    let report: (Error) -> Void
+    @AppStorage(ProductReceiveDestination.fileDestinationBookmarkKey) private var bookmark: Data?
     @State private var opening = false
 
     var body: some View {
@@ -43,15 +44,12 @@ struct SettingsReceiveFolderRows: View {
             }
         }
         .settingsSearchTarget("receive-folder")
-        .task { _ = await folder.refresh() }
+        .task(id: bookmark) { _ = await folder.refresh() }
         .onDisappear { folder.cancel() }
     }
 
     private func choose() {
-        do {
-            guard try ProductReceiveDestination.choose() != nil else { return }
-            Task { _ = await folder.refresh() }
-        } catch { service.report(error) }
+        do { try ProductReceiveDestination.choose() } catch { report(error) }
     }
 
     private func open() {

@@ -18,6 +18,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import local.androidrelay.companion.MainActivity
+import local.androidrelay.companion.ConnectionBarUpdate
 import local.androidrelay.companion.QuickShareNotificationActions
 import local.androidrelay.companion.R
 import local.androidrelay.companion.protocol.RelayEnvelope
@@ -102,6 +103,7 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
             reachability.available(network.networkHandle)
             Log.i("RelayIndependent", "network.standby_available network=${network.networkHandle}")
             if (shouldRun && (client == null || client?.isReady == true)) connect()
+            scheduleValidationFallback()
         }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = capabilitiesChanged(network, capabilities)
         override fun onLost(network: Network) {
@@ -149,10 +151,11 @@ internal open class RelayPairingConnection(context: android.content.Context, pri
         if (!reachability.update(network.networkHandle, evidence)) return
         client?.defaultNetworkChanged(defaultNetwork?.networkHandle, reachability.usable(defaultNetwork?.networkHandle), localPeerRoute(defaultNetwork))
         if (shouldRun) requestCellularStandby()
-        if (shouldRun && reachability.shouldReconnect(client?.isReady, client?.networkID)) {
+        if (shouldRun && reachability.shouldReconnect(client?.isReady, client?.networkID, relayNetwork()?.networkHandle)) {
             if (reconnect.waitsForServer) reconnect.wake()
             else { reconnect.clear(); connect() }
         }
+        scheduleValidationFallback()
     }
     private fun reconcileNetworkEvidence() {
         defaultNetwork = connectivity.activeNetwork
@@ -726,6 +729,7 @@ class RelayForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true; active = true
+        ConnectionBarUpdate.listen(debuggingChanged)
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL_ID, getString(R.string.relay_channel_name), NotificationManager.IMPORTANCE_LOW))
         startForeground(NOTIFICATION_ID, notification())
         ProductSignals.addLocalListener(changed)
@@ -784,17 +788,15 @@ class RelayForegroundService : Service() {
         lastNotificationTitle = title
         lastDebuggingState = QuickShareNotificationActions.stateKey(this, title)
         val intent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return Notification.Builder(this, CHANNEL_ID).setSmallIcon(R.drawable.product_notification).setContentTitle(title.text)
-            .setStyle(Notification.DecoratedCustomViewStyle())
-            .setCustomContentView(QuickShareNotificationActions.content(this, title, intent))
-            .setCustomBigContentView(QuickShareNotificationActions.content(this, title, intent, big = true))
-            .setContentIntent(intent).setShowWhen(false).setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_SECRET).build()
+        return QuickShareNotificationActions.bar(this, CHANNEL_ID, title, intent)
+            .setShowWhen(false).setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_SECRET).build()
     }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
         active = false
         ProductSignals.removeLocalListener(changed)
         ProductSignals.removeListener(debuggingChanged)
+        ConnectionBarUpdate.remove(debuggingChanged)
         connections.values.toList().forEach { it.close() }; connections.clear()
         handler.removeCallbacksAndMessages(null)
         local.androidrelay.companion.bridge.NativeLANRuntime.release(nativeOwner)

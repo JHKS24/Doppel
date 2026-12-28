@@ -26,6 +26,7 @@ extension ProductRoot {
         phoneUtilities.reconcile(status)
         if WindowSight.shared.isInSight { refreshPhoneControlSurface() }
         phone.retryUnfinishedReads(status)
+        shellCommands.askDebugging(service)
         Task { await receiveSharedFiles() }
         if previous.revision != status.revision {
             reconcileContentSyncSettings()

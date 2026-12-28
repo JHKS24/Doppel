@@ -48,6 +48,14 @@ extension View {
     }
 
     func startsAt<ID: Hashable>(_ chosen: ID?) -> some View {
-        ScrollViewReader { proxy in onAppear { if let chosen { proxy.scrollTo(chosen, anchor: .center) } } }
+        ScrollViewReader { proxy in startsAt(chosen, in: proxy) }
+    }
+
+    func startsAt<ID: Hashable>(_ chosen: @autoclosure @escaping () -> ID?, in proxy: ScrollViewProxy) -> some View {
+        task {
+            guard let id = chosen() else { return }
+            await Task.yield()
+            if !Task.isCancelled { proxy.scrollTo(id, anchor: .center) }
+        }
     }
 }

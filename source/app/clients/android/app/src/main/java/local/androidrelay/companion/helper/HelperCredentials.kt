@@ -20,10 +20,9 @@ internal sealed class HelperRouteModel {
     val defaultEffort get()=when(this) {is Key->model.defaultEffort;is Plan->model.defaultEffort}
     fun effort(requested:String?):String? {
         val efforts=when(this) {is Key->model.efforts;is Plan->model.efforts}
-        if (efforts.isEmpty()) return null
-        val selected=requested?.takeIf {it.isNotEmpty()}
-        if (selected!=null && selected !in efforts) throw HelperFailure(HelperError.MODEL_UNAVAILABLE)
-        return selected
+        if (requested.isNullOrEmpty() || efforts.isEmpty()) return null
+        return requested.takeIf {it in efforts} ?: defaultEffort?.takeIf {it in efforts}
+            ?: "medium".takeIf {it in efforts} ?: efforts.first()
     }
     fun body(builder:HelperRequestBuilder,effort:String?,history:List<Any>,output:Long=12000,finalOnly:Boolean=false,replay:HelperReplay=HelperReplay())=when(this) {
         is Key->builder.build(model,effort,history,output,finalOnly,replay)
@@ -144,5 +143,26 @@ internal object HelperHistory {
             } else redactor.redact(obj("role" to item.getString("role"),"content" to JSONArray(content.filter {it.optString("type")==type}.map {obj("type" to type,"text" to it.getString("text"))}))) as JSONObject
         }
     }
-    fun replay(turns:List<JSONObject>):List<Any> = turns.flatMap { plain(it.getJSONArray("items").values()) }
+    fun displayed(items:List<Any>):List<JSONObject> {
+        val messages=items.filterIsInstance<JSONObject>()
+        return plain(messages.filter {it.optString("role")=="user"}) + messages.filter {it.optString("role")=="assistant"}
+    }
+    fun answers(turns:List<JSONObject>)=turns.mapNotNull {turn->
+        turn.getJSONArray("items").values().filterIsInstance<JSONObject>().lastOrNull {it.optString("role")=="assistant"}
+    }
+    fun redacted(items:List<Any>,answers:List<JSONObject>,mask:(Any)->Any):List<Any> {
+        val remaining=answers.iterator()
+        return items.map {item->
+            if(item is JSONObject && item.optString("role")=="assistant" && remaining.asSequence().any {it===item || same(it,item)})
+                item.providerCopy() else mask(item)
+        }
+    }
+    fun redactedRequest(body:JSONObject,answers:List<JSONObject>,mask:(Any)->Any):JSONObject {
+        val key=if(body.has("input")) "input" else "items"
+        val fields=JSONObject()
+        body.keys().forEach {if(it!=key) fields.put(it,body.get(it))}
+        return (mask(fields) as JSONObject).put(key,JSONArray(redacted(body.getJSONArray(key).values(),answers,mask)))
+    }
+    fun replay(turns:List<JSONObject>,messages:(List<Any>)->List<JSONObject> = ::plain):List<Any> =
+        turns.flatMap {messages(it.getJSONArray("items").values())}
 }

@@ -13,6 +13,7 @@ struct RecordedUnlockPacket: Sendable, CustomStringConvertible, CustomDebugStrin
         case probe = 1, record, stopRecord, replay, step, end, status
         case ready = 101, recording, event, recorded, replaying, sent, ended, recordRequested
     }
+    enum Action: UInt8, Sendable { case down, up, move, cancel, keyDown, keyUp, text, key }
     enum Reason: UInt8, Sendable { case ok, timeout, unsupported, geometry, cancelled, limit, user, io, invalid }
     var op: Op
     var reason: Reason = .ok
@@ -67,7 +68,7 @@ struct RecordedUnlockPacket: Sendable, CustomStringConvertible, CustomDebugStrin
         }
         guard get(0, 4) == 0x5255_3031, data[b + 7] == 0,
             let op = Op(rawValue: data[b + 4]), let reason = Reason(rawValue: data[b + 5]),
-            get(8, 8) != 0, data[b + 6] <= 3
+            get(8, 8) != 0, data[b + 6] <= Action.key.rawValue
         else { return nil }
         return .init(
             op: op, reason: reason, action: data[b + 6], token: get(8, 8), sequence: UInt32(get(16, 4)),

@@ -92,7 +92,12 @@ import Foundation
         selectionChanged(selection)
         guard !running, let device = selection else { return }
         let retryingStatus = statusUnavailable != nil
-        var phoneEnableFailures: Set<ProductFeature> = continuing ? statusUnavailable?.phoneEnableFailures ?? [] : []
+        var phoneEnableFailures: Set<ProductFeature> =
+            switch phase {
+            case .done(let result) where continuing: result.phoneEnableFailures
+            case .statusUnavailable(let failure) where continuing: failure.phoneEnableFailures
+            default: []
+            }
         let id = UUID()
         flowID = id
         startingDevice = device
@@ -122,7 +127,9 @@ import Foundation
             }
         } catch {
             guard live() else { return }
-            if case PhoneFeatureSetupError.statusUnavailable(let failed) = error { phoneEnableFailures = failed }
+            if case PhoneFeatureSetupError.statusUnavailable(let failed) = error {
+                phoneEnableFailures.formUnion(failed)
+            }
             phase = .statusUnavailable(
                 StatusUnavailable(total: hooks.count().total, phoneEnableFailures: phoneEnableFailures))
             return
@@ -155,7 +162,9 @@ import Foundation
         let count = hooks.count()
         let stillOff = status.map { phone in failures.filter { phone.policy[$0.rawValue] == false } } ?? failures
         var seen = Set<String>()
-        let missingFeatures = hooks.missingPhone().map(\.feature).filter { seen.insert($0).inserted }
+        let missingFeatures = hooks.missingPhone().filter { $0.category != .phoneBluetooth }.map(\.feature).filter {
+            seen.insert($0).inserted
+        }
         return Result(
             on: count.on, total: count.total, missing: missingFeatures, remaining: hooks.remaining(),
             phoneOff: hooks.phoneOff(), phoneEnableFailures: stillOff,
@@ -200,11 +209,18 @@ extension EnableAllFlow {
         if phoneOn(.messages), status.accessGranted(.messages) != true {
             result.append((.phoneMessages, ProductFeature.messages.title))
         }
-        if phoneOn(.calls), status.accessGranted(.calls) != true {
-            result.append((.phoneCalls, ProductFeature.calls.title))
+        if phoneOn(.calls) {
+            if status.accessGranted(.calls) != true {
+                result.append((.phoneCalls, ProductFeature.calls.title))
+            } else if status.nearbyAccessGranted == false {
+                result.append((.phoneBluetooth, PermissionRequestPresentation.title(.phoneBluetooth)))
+            }
         }
         if phoneOn(.photos), status.accessGranted(.photos) != true {
             result.append((.phonePhotos, ProductFeature.photos.title))
+        }
+        if phoneOn(.files), status.phoneSettingsRequestsSupported == true, status.accessGranted(.files) == false {
+            result.append((.phoneFiles, ProductFeature.files.title))
         }
         return result
     }
@@ -246,16 +262,34 @@ extension EnableAllFlow {
                 )
             })
     }
-    static func count(prefs: ProductPreferences, service: ProductService, macNotificationsReady: Bool? = nil) -> (
-        on: Int, total: Int
-    ) {
-        let states = setupReadiness(prefs: prefs, service: service, macNotificationsReady: macNotificationsReady)
-        return count(states: states, excluded: excluded(turnedOff: prefs.turnedOff, states: states))
+    static func unavailable(status: ProductStatus?, authorization: RelayUserNotifications.AuthorizationState) -> Set<
+        ProductFeature
+    > {
+        guard let status, status.connected else { return [] }
+        var features = Set<ProductFeature>()
+        if status.isPrimaryMac == false { features.insert(.clipboard) }
+        if status.policy[ProductFeature.notifications.rawValue] == true, status.notificationAccessGranted == true,
+            authorization == .denied || authorization == .alertsDisabled
+        {
+            features.insert(.notifications)
+        }
+        return features
     }
-    static func available(prefs: ProductPreferences, service: ProductService, macNotificationsReady: Bool? = nil) -> (
-        on: Int, total: Int
-    ) {
-        count(states: readiness(prefs: prefs, service: service, macNotificationsReady: macNotificationsReady))
+    static func count(
+        prefs: ProductPreferences, service: ProductService, macNotificationsReady: Bool? = nil,
+        unavailable: Set<ProductFeature> = [], lastKnown: Bool = false
+    ) -> (on: Int, total: Int) {
+        let states = setupReadiness(
+            prefs: prefs, service: service, macNotificationsReady: macNotificationsReady, lastKnown: lastKnown)
+        return count(states: states, excluded: excluded(turnedOff: prefs.turnedOff, states: states).union(unavailable))
+    }
+    static func available(
+        prefs: ProductPreferences, service: ProductService, macNotificationsReady: Bool?,
+        unavailable: Set<ProductFeature>
+    ) -> (on: Int, total: Int) {
+        count(
+            states: readiness(prefs: prefs, service: service, macNotificationsReady: macNotificationsReady),
+            excluded: unavailable)
     }
     static func excluded(turnedOff: Set<ProductFeature>, states: [ProductFeature: ProductFeatureSetupState]) -> Set<
         ProductFeature

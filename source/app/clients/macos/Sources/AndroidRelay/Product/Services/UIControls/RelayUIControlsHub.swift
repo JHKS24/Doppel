@@ -31,10 +31,12 @@ import Foundation
         mirror.controlsProvider = { [weak self] in self?.mirrorPresentation ?? MirrorControlsPresentation() }
         mirror.onToolbarLayoutChanged = { [weak self] layout in self?.toolbar.receive(layout) }
         mirror.onCommandRequested = { [weak self, weak mirror] command in
-            Task {
-                guard let self else { return }
+            guard let request = mirror?.requestID else { return }
+            Task { [weak self, weak mirror] in
+                guard let self, let mirror, mirror.requestID == request else { return }
                 await self.controls.perform(command) { [weak mirror] feedback in
-                    mirror?.showControlFeedback(RelayControlPresentation.message(feedback))
+                    guard let mirror, mirror.requestID == request else { return }
+                    mirror.showControlFeedback(RelayControlPresentation.message(feedback))
                 }
             }
         }

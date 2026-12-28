@@ -68,7 +68,7 @@ internal class V4PhotoDock(private val host: V4Host, saved: Bundle?) {
     private val changed = object : ContentObserver(handler) {
         override fun onChange(self: Boolean) {
             handler.removeCallbacks(reload)
-            handler.postDelayed(reload, 400L)
+            if (!viewer.updates.defer()) handler.postDelayed(reload, SETTLE_MS)
         }
     }
 
@@ -76,7 +76,7 @@ internal class V4PhotoDock(private val host: V4Host, saved: Bundle?) {
     private val scene = ProductSendScene(activity, ui)
     private val desk = Desk()
     private val strip: V4PhotoStrip = V4PhotoStrip(activity, ui, desk, scene, pictures) { shelf.more() }.apply { enlarge = { viewer.show(it) } }
-    private val viewer: V4PhotoViewer = V4PhotoViewer(activity, ui, desk, scene, pictures, strip)
+    private val viewer: V4PhotoViewer = V4PhotoViewer(activity, ui, desk, scene, pictures, strip, reload)
     private val notice = ui.line("").apply {
         gravity = Gravity.CENTER_VERTICAL
         minHeight = theme.dp(CELL_DP)
@@ -198,7 +198,7 @@ internal class V4PhotoDock(private val host: V4Host, saved: Bundle?) {
 
     private fun linked() = host.frame().state == ProductConnectionActions.State.CONNECTED
 
-    private fun jobWords() = going?.let { SendWords.going(it.kinds, it.total - if (linked()) 0 else it.failed, it.received, linked()) }
+    private fun jobWords() = going?.message(linked())
 
     private fun follow() {
         handler.removeCallbacks(again)
@@ -293,12 +293,7 @@ internal class V4PhotoDock(private val host: V4Host, saved: Bundle?) {
 
     private fun readPhotos() {
         if (!front || target == null || area != "photos" || panel.stowed) return
-        if (viewer.open) {
-            handler.removeCallbacks(reload)
-            handler.postDelayed(reload, SETTLE_MS)
-            return
-        }
-        shelf.refresh()
+        if (!viewer.updates.defer()) shelf.refresh()
     }
 
     private fun showPhotos(gone: Set<Uri>) {
@@ -307,9 +302,12 @@ internal class V4PhotoDock(private val host: V4Host, saved: Bundle?) {
         handler.removeCallbacks(catchUp)
         val photos = shelf.photos
         val news = V4PhotoPages.news(strip.photos, photos)
-        if (news == V4PhotoPages.News.NEW && (strip.holds || !panel.still || scene.open || viewer.open)) {
-            handler.postDelayed(catchUp, SETTLE_MS)
-            return
+        if (news == V4PhotoPages.News.NEW) {
+            if (viewer.updates.defer(catchUp)) return
+            if (strip.holds || !panel.still || scene.open) {
+                handler.postDelayed(catchUp, SETTLE_MS)
+                return
+            }
         }
         say(if (photos.isEmpty()) UiText.text("보낼 사진이 아직 없어요") else "")
         val left = selected.removeAll(lost)
@@ -383,6 +381,7 @@ internal class V4PhotoDock(private val host: V4Host, saved: Bundle?) {
         override val pushable get() = this@V4PhotoDock.pushable
         override fun showStage() { target?.showStage() }
         override fun blocked() = blocked("photos")
+        override fun mayShare() = settings.allows("photos")
         override fun send(uris: List<Uri>) = this@V4PhotoDock.send(uris)
         override fun pushed() { if (!settings.prefs.getBoolean(PUSHED, false)) settings.prefs.edit().putBoolean(PUSHED, true).apply() }
         override fun changed() { strip.mark(); draw() }

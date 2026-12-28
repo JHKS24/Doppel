@@ -13,11 +13,11 @@ extension ProductPhoneModel {
         set { setDraftText(newValue, for: newMessageDraftKey) }
     }
     var selectedSubscriptionID: String {
-        get { drafts[activeDraftKey].subscriptionID }
+        get { draftSubscriptionID(for: activeDraftKey) }
         set { setDraftSubscriptionID(newValue, for: activeDraftKey) }
     }
     var newMessageSubscriptionID: String {
-        get { drafts[newMessageDraftKey].subscriptionID }
+        get { draftSubscriptionID(for: newMessageDraftKey) }
         set { setDraftSubscriptionID(newValue, for: newMessageDraftKey) }
     }
     var attachments: MessageAttachmentsController { attachmentSession(for: activeDraftKey) }
@@ -38,7 +38,7 @@ extension ProductPhoneModel {
         let retained = draftKeys.filter { id in
             let draft = drafts[id]
             return id == key || id == selected || id == newMessageDraftKey || !draft.text.isEmpty
-                || !draft.subscriptionID.isEmpty || draft.attachment?.fileURL != nil
+                || draft.subscriptionID != nil || draft.attachment?.fileURL != nil
                 || draft.attachment?.verifiedTransferID != nil
         }
         guard retained.count != draftKeys.count else { return }
@@ -88,7 +88,7 @@ extension ProductPhoneModel {
         _ = try? await withOperationDeadline(timeout: MessagePolicy.draftQuitWait) { await write.value }
     }
     func draftAttachments(for threadID: String) -> MessageAttachmentsController { attachmentSession(for: threadID) }
-    func draftSubscriptionID(for threadID: String) -> String { drafts[threadID].subscriptionID }
+    func draftSubscriptionID(for threadID: String) -> String { drafts[threadID].subscriptionID ?? "" }
     func setDraftSubscriptionID(_ id: String, for threadID: String) {
         objectWillChange.send()
         draftKeys.insert(threadID)
@@ -97,6 +97,7 @@ extension ProductPhoneModel {
     }
     func hasDraft(for threadID: String) -> Bool {
         !drafts[threadID].text.isEmpty || drafts[threadID].attachment?.fileURL != nil
+            || (threadID == newMessageDraftKey && newMessageComposition.isComposing)
     }
     func unreadCount(for thread: AndroidMessageThread) -> Int {
         thread.unreadCount
@@ -145,7 +146,7 @@ extension ProductPhoneModel {
             guard force || permitsContentRead else { return }
             let includeHistory = refreshHistoryRequested
             refreshHistoryRequested = false
-            if !force, threadsCapturedComplete, threadsLoadState == .loaded,
+            if !force, threadsComplete, threadsLoadState == .loaded,
                 let scope = readCacheScope(messages: true), scope == messageInventoryScope
             {
                 if includeHistory { await readSelectedMessages(automatic: true) }
@@ -153,7 +154,6 @@ extension ProductPhoneModel {
             }
             let context = contextGeneration
             let snapshot = threadSnapshotVersion
-            let contentRevision = messageContentRevision
             let readScope = readCacheScope(messages: true)
             let readEpoch = service.status?.subscriptionsSourceEpoch
             let previouslyComplete = threadsComplete
@@ -191,7 +191,7 @@ extension ProductPhoneModel {
                             target == service.status?.deviceID, service.allows(.messages), !Task.isCancelled
                         else { return }
                         var complete = AndroidMessageThreadResponse(permissionGranted: true, threads: captured.rows)
-                        complete.complete = true
+                        complete.complete = captured.complete
                         complete.pagingAvailable = true
                         complete.mmsLimitsAvailable = data.mmsLimitsAvailable
                         let unchanged =
@@ -203,9 +203,20 @@ extension ProductPhoneModel {
                             : SnapshotFreshness(
                                 decision: .applyStale,
                                 observation: captured.freshness.observation, receivedAt: captured.freshness.receivedAt)
-                        updateThreads(complete, freshness: freshness, capturedComplete: true, explicitRead: true)
+                        updateThreads(
+                            complete, freshness: freshness, capturedComplete: captured.complete, explicitRead: true)
+                        if unchanged, readScope == nil, threadsComplete, let observation = freshness.observation,
+                            observation.delivery == .live, observation.domain == .messages,
+                            observation.sourceEpoch == readEpoch
+                        {
+                            messageContentRevision = nil
+                            messageContentEpoch = readEpoch
+                            messageContentStatusRevision = revision
+                            messageContentVerified = true
+                        }
                         messageInventoryScope = unchanged ? capturedScope(freshness, messages: true) : nil
-                        messageInventoryContentRevision = contentRevision
+                        messageInventoryContentRevision = messageContentRevision
+                        if !captured.complete { forgetPagedSummary() }
                     } else {
                         updateThreads(
                             data, freshness: freshness, capturedComplete: data.complete == true, explicitRead: true)
@@ -232,12 +243,17 @@ extension ProductPhoneModel {
                 if snapshot == threadSnapshotVersion, target == service.status?.deviceID, service.allows(.messages),
                     !Task.isCancelled
                 {
+                    if case ProductError.remote("source_changed") = error {
+                        forgetPagedSummary()
+                        messageInventoryScope = nil
+                        refreshRequested = refreshRequested || revision != service.status?.messageRevision
+                        refreshHistoryRequested = refreshHistoryRequested || includeHistory
+                        continue
+                    }
                     threadsLoadState = .failed
                     threadsComplete = false
                     threadsAreStale = true
-                    lastMessagePagedPush = nil
-                    lastMessagePagedPushContentRevision = nil
-                    localMessageCapturedRevision = nil
+                    forgetPagedSummary()
                     if previouslyComplete {
                         staleThreadIDs.formUnion(threads.filter { !$0.id.hasPrefix("local:") }.map(\.id))
                     }
@@ -255,6 +271,11 @@ extension ProductPhoneModel {
         list.pagingAvailable = true
         list.mmsLimitsAvailable = abilities.contains("mmsLimitsV2")
         return list
+    }
+    private func forgetPagedSummary() {
+        lastMessagePagedPush = nil
+        lastMessagePagedPushContentRevision = nil
+        localMessageCapturedRevision = nil
     }
     private func beginSelection(_ id: String) {
         writeTypedDrafts()
@@ -280,18 +301,39 @@ extension ProductPhoneModel {
     }
 
     func select(_ id: String, clearDraft: Bool = true, targetMessageID: String? = nil) async {
+        readUndo = nil
         if selected != id { beginSelection(id) }
         let missing = targetMessageID.map { target in !messages.contains { $0.id == target } } ?? false
+        showAsRead(id)
+        defer { if openingThread?.thread.id == id { openingThread = nil } }
         await readSelectedMessages(changed: missing)
     }
+    private func showAsRead(_ id: String) {
+        guard messagesVisible, service.isConnected, service.allows(.messages), let device = seenDevice,
+            let thread = messageThreadIndex[id], thread.unreadCount > 0,
+            seenState.macEvidence(thread, device: device) != .seen
+        else { return }
+        openingThread = (device, thread)
+    }
+    func shownEvidence(_ thread: AndroidMessageThread, device: String) -> PhoneSeenState.MacEvidence {
+        if let openingThread, openingThread.device == device, openingThread.thread == thread { return .seen }
+        return seenState.macEvidence(thread, device: device)
+    }
 
-    func displayedUnread(_ visible: MessageReadExposure) -> AndroidMessageThread? {
-        guard messagesVisible, selected == visible.thread, messagesLoadState == .loaded,
-            !messagesAreStale, !staleThreadIDs.contains(visible.thread),
-            let thread = messageThreadIndex[visible.thread], thread.unreadCount > 0,
-            thread.newestIncomingAtEpochMilliseconds == visible.time
-        else { return nil }
-        return thread
+    func readMessageHistory(_ id: String, target: String, automatic: Bool = false) async throws
+        -> (result: AndroidTextMessageResponse, freshness: SnapshotFreshness, complete: Bool)
+    {
+        if messagePagingAvailable {
+            let captured = try await collectMessagePages(
+                "messages", query: ["id": .string(id)], automatic: automatic, as: AndroidTextMessage.self)
+            return (.init(permissionGranted: true, messages: captured.rows), captured.freshness, captured.complete)
+        }
+        let read: ObservedProductRead<AndroidTextMessageResponse> = try await AutomaticReadExecution.$prefetch
+            .withValue(automatic) {
+                try await service.phoneRequest("messages", parameters: ["id": id], feature: .messages, target: target)
+            }
+        let legacy = service.status?.protocolVersion == 1
+        return (read.value, SnapshotFreshness(evidence: read.evidence, legacy: legacy), read.evidence != nil || legacy)
     }
 
     func readSelectedMessages(changed: Bool = false, automatic: Bool = false) async {
@@ -339,26 +381,8 @@ extension ProductPhoneModel {
                 let readEpoch = service.status?.subscriptionsSourceEpoch
                 selectionReadRevision = revision
                 do {
-                    let result: AndroidTextMessageResponse
-                    let freshness: SnapshotFreshness
-                    let capturedComplete: Bool
-                    if messagePagingAvailable {
-                        let captured = try await collectMessagePages(
-                            "messages", query: ["id": .string(id)], automatic: automatic, as: AndroidTextMessage.self)
-                        result = AndroidTextMessageResponse(permissionGranted: true, messages: captured.rows)
-                        freshness = captured.freshness
-                        capturedComplete = true
-                    } else {
-                        let read: ObservedProductRead<AndroidTextMessageResponse> =
-                            try await AutomaticReadExecution.$prefetch.withValue(automatic) {
-                                try await service.phoneRequest(
-                                    "messages", parameters: ["id": id], feature: .messages, target: target)
-                            }
-                        result = read.value
-                        freshness = SnapshotFreshness(
-                            evidence: read.evidence, legacy: service.status?.protocolVersion == 1)
-                        capturedComplete = read.evidence != nil || service.status?.protocolVersion == 1
-                    }
+                    let (result, freshness, capturedComplete) = try await readMessageHistory(
+                        id, target: target, automatic: automatic)
                     guard !Task.isCancelled, context == contextGeneration, generation == token, selected == id,
                         target == service.status?.deviceID, service.allows(.messages)
                     else { return }
@@ -369,22 +393,39 @@ extension ProductPhoneModel {
                         messagesLoadState = .failed
                         continue
                     }
-                    let next = result.permissionGranted ? result.messages.uniqueIdentities() : []
+                    var live = result.permissionGranted ? result.messages.uniqueIdentities() : []
+                    let unavailable = live.first?.unavailableRCS ?? []
+                    if !unavailable.isEmpty { live[0].unavailableRCS = nil }
+                    let previous =
+                        retainedReadDevice == target ? currentHistory(id, device: target)?.rows ?? messages : []
+                    let next = Self.retainingRCS(unavailable, in: live, from: previous, thread: id)
                     if messages != next { messages = next }
                     let unchanged =
                         readScope == readCacheScope(messages: true) && revision == service.status?.messageRevision
                         && readEpoch == service.status?.subscriptionsSourceEpoch
                     messagesAreStale = !readEvidenceIsFresh(freshness) || !unchanged
-                    messagesCapturedComplete = capturedComplete && result.permissionGranted
+                    let missing = result.permissionGranted && newestIncomingIsMissing(id, in: live)
+                    let incoming = next.lazy.filter { !$0.isOutgoing }
+                    let latest = incoming.last?.id
+                    let coversUnread =
+                        unavailable.isEmpty
+                        || incoming.filter { $0.isUnread ?? ($0.id == latest) }.count
+                            >= (messageThreadIndex[id]?.unreadCount ?? 0)
+                    messagesCapturedComplete = capturedComplete && result.permissionGranted && !missing && coversUnread
                     messagesComplete = messagesCapturedComplete && !messagesAreStale
-                    messagesLoadState = result.permissionGranted ? .loaded : .failed
+                    messagesLoadState = result.permissionGranted && !(missing && next.isEmpty) ? .loaded : .failed
+                    if !messagesAreStale, result.permissionGranted { reconcileOutgoing(with: live, threadID: id) }
                     if result.permissionGranted {
-                        selectedHistoryScope = unchanged ? capturedScope(freshness, messages: true) : nil
+                        selectedHistoryScope =
+                            unchanged && messagesCapturedComplete ? capturedScope(freshness, messages: true) : nil
                         selectedHistoryFreshness = freshness
                         selectedHistoryGeneration = token
+                        let coversNewest =
+                            !missing || (next.count > live.count && !newestIncomingIsMissing(id, in: next))
                         await storeHistory(
-                            id, rows: next, freshness: freshness, complete: capturedComplete,
-                            scope: selectedHistoryScope)
+                            id, rows: next, freshness: freshness, complete: messagesCapturedComplete,
+                            scope: selectedHistoryScope,
+                            unavailableRCS: capturedComplete && coversNewest ? unavailable : [])
                     } else {
                         revokeOfflineMessages()
                         threads = []
@@ -397,8 +438,7 @@ extension ProductPhoneModel {
                     guard !Task.isCancelled, context == contextGeneration, generation == token, selected == id,
                         target == service.status?.deviceID
                     else { return }
-                    if !messagesAreStale { reconcileOutgoing(with: next, threadID: id) }
-                    if result.permissionGranted { markSelectedMessagesSeen(id) }
+                    if result.permissionGranted, coversUnread { markSelectedMessagesSeen(id) }
                     if !messagesAreStale { localMessageRevision = revision }
                 } catch {
                     if !Task.isCancelled, context == contextGeneration, generation == token {
@@ -414,15 +454,20 @@ extension ProductPhoneModel {
         selectionReadTask = task
         await waitForSelectionRead()
     }
+    private func newestIncomingIsMissing(_ id: String, in rows: [AndroidTextMessage]) -> Bool {
+        guard !threadsAreStale, !staleThreadIDs.contains(id),
+            let newest = messageThreadIndex[id]?.newestIncomingAtEpochMilliseconds, newest > 0
+        else { return false }
+        return !rows.contains { !$0.isOutgoing && $0.sentAtEpochMilliseconds >= newest }
+    }
     private func markSelectedMessagesSeen(_ id: String) {
         guard !messagesAreStale, messagesVisible, !staleThreadIDs.contains(id),
+            !newestIncomingIsMissing(id, in: messages),
             let device = seenDevice, let thread = messageThreadIndex[id]
         else { return }
-        let marker = seenState.threads[device]?[id]
-        guard marker?.timestamp != thread.updatedAtEpochMilliseconds || marker?.unread != thread.unreadCount else {
-            return
-        }
-        seenState.markSeen(thread, device: device)
+        var updated = seenState
+        guard updated.markSeen(thread, device: device) else { return }
+        seenState = updated
         saveSeenState()
     }
     private func waitForSelectionRead() async {
@@ -449,7 +494,9 @@ extension ProductPhoneModel {
         selectionReadID = nil
         selectionReadRevision = nil
         messageReadRequested = false
-        if messagesLoadState == .loading { messagesLoadState = messagesCapturedComplete ? .loaded : .notRequested }
+        if messagesLoadState == .loading {
+            messagesLoadState = messagesCapturedComplete || !messages.isEmpty ? .loaded : .notRequested
+        }
         finishSelectionReadWaiters()
     }
     private func finishSelectionReadWaiters() {
@@ -474,9 +521,9 @@ extension ProductPhoneModel {
             return
         }
         messagePagingAvailable = response.pagingAvailable == true
-        let hadLimits = mmsLimitsAvailable
+        let hadLimits = canReadMMSLimits
         mmsLimitsAvailable = response.mmsLimitsAvailable == true
-        if !hadLimits && mmsLimitsAvailable && draftKeys.contains(where: { drafts[$0].attachment?.fileURL != nil }) {
+        if !hadLimits && canReadMMSLimits && draftKeys.contains(where: { drafts[$0].attachment?.fileURL != nil }) {
             scheduleMessageLimitsRefresh()
         }
         threadsComplete = !threadsAreStale && response.permissionGranted && response.complete == true
@@ -494,11 +541,9 @@ extension ProductPhoneModel {
         if threadsAreStale { staleThreadIDs.formUnion(observedIDs) } else { staleThreadIDs.subtract(observedIDs) }
         if response.permissionGranted {
             if response.complete != true || threadsAreStale {
-                let ids = Set(next.map(\.id))
-                let retained = threads.filter { !$0.id.hasPrefix("local:") && !ids.contains($0.id) }
-                staleThreadIDs.formUnion(retained.map(\.id))
-                next.append(contentsOf: retained)
+                retainMissingThreads(from: threads, in: &next, excluding: observedIDs)
             }
+            if threadsComplete { recoverMissingMessageDrafts(keeping: observedIDs) }
             mergeLocalThreads(into: &next)
         }
         staleThreadIDs.formIntersection(next.filter { !$0.id.hasPrefix("local:") }.map(\.id))
@@ -508,19 +553,21 @@ extension ProductPhoneModel {
             messageHistoryLRU.removeAll { !observedIDs.contains($0) }
         }
         if threads != next { threads = next }
-        if !threadsAreStale, let device = seenDevice {
+        if !threadsAreStale, !messagePagingAvailable || response.complete != false, let device = seenDevice {
             var reconciled = seenState
-            reconciled.reconcile(
-                next.filter { !staleThreadIDs.contains($0.id) }, device: device, complete: threadsComplete)
+            let current = next.filter { !staleThreadIDs.contains($0.id) }
+            reconciled.reconcile(current, device: device, complete: threadsComplete)
+            if !phoneReads.isEmpty { phoneReads.reconcile(current) }
             if seenState != reconciled {
                 seenState = reconciled
                 saveSeenState()
             }
         }
-        if response.permissionGranted, (capturedComplete || response.complete == true),
+        if response.permissionGranted,
+            capturedComplete || response.complete == true || (explicitRead && hasPartialPagedThreads),
             let device = service.status?.deviceID
         {
-            persistOfflineThreads(threads.filter { !$0.id.hasPrefix("local:") }, device: device)
+            persistOfflineThreads(device: device)
         } else if !response.permissionGranted, !threadsAreStale {
             revokeOfflineMessages()
         }
@@ -569,6 +616,7 @@ extension ProductPhoneModel {
             if !service.isConnected {
                 messageContentVerified = false
                 threadSnapshotVersion += 1
+                threadsComplete = false
                 threadsAreStale = !threads.isEmpty
                 messagesAreStale = !messages.isEmpty
                 staleThreadIDs.formUnion(threads.filter { !$0.id.hasPrefix("local:") }.map(\.id))
@@ -604,9 +652,7 @@ extension ProductPhoneModel {
             if permitsContentRead { await refreshMessages(includeHistory: messagesVisible) }
             return
         }
-        lastMessagePagedPush = nil
-        lastMessagePagedPushContentRevision = nil
-        localMessageCapturedRevision = nil
+        forgetPagedSummary()
         threadSnapshotVersion += 1
         updateThreads(response, source: .pushedChanges, freshness: freshness)
         if !threadsAreStale {
@@ -660,17 +706,23 @@ extension ProductPhoneModel {
         }
     }
     func messageRecipientActionsAvailable(in threadID: String) -> Bool {
-        guard !staleThreadIDs.contains(threadID), !(selected == threadID && messagesAreStale),
-            !hasUnresolvedMessageParticipants(in: threadID),
-            let thread = messageThreadIndex[threadID]
-        else { return false }
+        !staleThreadIDs.contains(threadID) && canCopyMessageNumber(in: threadID)
+    }
+    func canCopyMessageNumber(in threadID: String) -> Bool {
+        guard !hasUnresolvedMessageParticipants(in: threadID), let thread = messageThreadIndex[threadID] else {
+            return false
+        }
         return PhoneRecipient.validated(thread.address, forMessage: false) != nil
     }
     private func verifiedGroupRecipients(in threadID: String) -> [String]? {
         guard service.status?.groupMMSRepliesSupported == true,
-            !staleThreadIDs.contains(threadID), !(selected == threadID && messagesAreStale),
-            !hasUnresolvedMessageParticipants(in: threadID),
-            let fields = messageThreadIndex[threadID]?.fieldsV2, fields.group
+            !staleThreadIDs.contains(threadID), !(selected == threadID && messagesAreStale)
+        else { return nil }
+        return groupRecipientNumbers(in: threadID)
+    }
+    private func groupRecipientNumbers(in threadID: String) -> [String]? {
+        guard let fields = messageThreadIndex[threadID]?.fieldsV2, fields.group,
+            !hasUnresolvedMessageParticipants(in: threadID)
         else { return nil }
         let people = fields.participants.filter { !$0.isSelf }
         let numbers = people.compactMap { PhoneRecipient.validated($0.address) }
@@ -691,7 +743,7 @@ extension ProductPhoneModel {
             {
                 return .latestConversationRequired
             }
-            return verifiedGroupRecipients(in: threadID) == nil ? .participantsUnknown : .allowed
+            return groupRecipientNumbers(in: threadID) == nil ? .participantsUnknown : .allowed
         }
         if thread.address.contains(",")
             || messages.contains(where: { $0.threadID == threadID && $0.fieldsV2?.group == true })
@@ -719,14 +771,50 @@ extension ProductPhoneModel {
     func sendNewMessage(to number: String) async -> Bool {
         await sendMessage(number: number, body: newMessageDraft, draftKey: newMessageDraftKey)
     }
+    func retryRecipientsMatch(_ message: LocalOutgoingMessage) -> Bool {
+        recipientsMatch(message, group: verifiedGroupRecipients(in: message.threadID))
+    }
+    private func recipientsMatch(_ message: LocalOutgoingMessage, group: [String]?) -> Bool {
+        guard let thread = messageThreadIndex[message.threadID] else { return !message.number.contains(",") }
+        let original = message.number.components(separatedBy: ",").map(recipientKey)
+        let current = (group ?? [thread.address]).map(recipientKey)
+        return original.count == current.count && Set(original) == Set(current)
+    }
+    func sizeEditProblem(_ message: LocalOutgoingMessage, fromNewMessage: Bool) -> String? {
+        if hasDraft(for: fromNewMessage ? newMessageDraftKey : message.threadID) {
+            return L10n.render("작성 중인 문자를 먼저 보내거나 지워 주세요.")
+        }
+        let matches =
+            fromNewMessage
+            ? newMessageRecipient == message.number
+            : recipientsMatch(message, group: groupRecipientNumbers(in: message.threadID))
+        if !matches {
+            return MessageSendFailureText.text(.participantsUnknown, hasAttachment: message.attachmentName != nil)
+        }
+        return nil
+    }
     func retryMessage(_ id: String, fromNewMessage: Bool = false) async {
         guard sendDetails[id]?.canRetry == true,
             let message = outgoingMessages.first(where: { $0.id == id })
         else { return }
         let key = fromNewMessage ? newMessageDraftKey : message.threadID
+        if sendDetails[id]?.failure?.needsEditing == true {
+            guard sizeEditProblem(message, fromNewMessage: fromNewMessage) == nil else { return }
+            let attachment = outgoingAttachments[id]
+            discardSendDetails(id)
+            outgoingMessages.removeAll { $0.id == id }
+            if drafts[key].subscriptionID == nil, !message.subscriptionID.isEmpty {
+                drafts[key].subscriptionID = message.subscriptionID
+            }
+            setDraftText(message.body, for: key)
+            if let file = attachment?.fileURL {
+                attachmentSession(for: key).restoreFile(file, source: attachment?.uploadedSource)
+            }
+            return
+        }
         _ = await sendMessage(
             number: message.number, body: message.body, draftKey: message.threadID, retry: message,
-            retrySubscription: sendDetails[id]?.failure == .sim ? drafts[key].subscriptionID : nil)
+            retrySubscription: sendDetails[id]?.failure == .sim ? draftSubscriptionID(for: key) : nil)
     }
     func resendPartialMessage(_ id: String, duplicatesConfirmed: Bool) async {
         guard duplicatesConfirmed, sendDetails[id]?.needsDuplicateConfirmation == true,
@@ -748,6 +836,32 @@ extension ProductPhoneModel {
         thread.phoneNumberIdentity = phoneNumberIdentities[PhoneRecipient.normalized(number)]
         return thread
     }
+    func draftRecipient(for key: String) -> String? {
+        guard key != newMessageDraftKey, key != unselectedDraftKey, !key.hasPrefix("local:") else { return nil }
+        guard let thread = messageThreadIndex[key] else { return drafts[key].recipient }
+        guard thread.fieldsV2?.group != true, !hasUnresolvedMessageParticipants(in: key) else { return nil }
+        return PhoneRecipient.validated(thread.address)
+    }
+    func recoverMissingMessageDrafts(keeping ids: Set<String>) {
+        let missing = draftKeys.filter { key in
+            key != newMessageDraftKey && key != unselectedDraftKey && !key.hasPrefix("local:") && !ids.contains(key)
+                && hasDraft(for: key)
+        }
+        for key in missing { drafts[key].recipient = draftRecipient(for: key) }
+        guard let key = selected.flatMap({ missing.contains($0) ? $0 : nil }) ?? missing.min(),
+            journalDevice != nil || messageJournal == nil, composeNumber == nil, newMessageRecipient.isEmpty,
+            !hasDraft(for: newMessageDraftKey), newMessageSubscriptionID.isEmpty
+        else { return }
+        let recipient = drafts[key].recipient ?? ""
+        moveDraft(from: key, to: newMessageDraftKey)
+        if recipient.isEmpty { persistMessages() } else { newMessageRecipient = recipient }
+    }
+    private func moveDraft(from source: String, to destination: String) {
+        drafts.move(from: source, to: destination)
+        draftKeys.remove(source)
+        draftKeys.insert(destination)
+        attachmentChanges[destination] = attachmentChanges.removeValue(forKey: source)
+    }
     func mergeLocalThreads(into next: inout [AndroidMessageThread]) {
         var locals = threads.filter { $0.id.hasPrefix("local:") }
         var ids = Set(locals.map(\.id))
@@ -756,7 +870,7 @@ extension ProductPhoneModel {
             locals.append(localThread(id: item.threadID, number: item.number, time: item.timestamp))
         }
         for key in draftKeys where key.hasPrefix("local:") && !ids.contains(key) {
-            guard hasDraft(for: key) || !drafts[key].subscriptionID.isEmpty,
+            guard hasDraft(for: key) || drafts[key].subscriptionID != nil,
                 let number = PhoneRecipient.validated(String(key.dropFirst("local:".count)))
             else { continue }
             let sent = outgoingMessages.last { $0.threadID == key }?.timestamp ?? 0
@@ -774,24 +888,21 @@ extension ProductPhoneModel {
                 next.append(local)
                 continue
             }
-            if hasDraft(for: local.id) || !drafts[local.id].subscriptionID.isEmpty,
-                hasDraft(for: actual.id) || !drafts[actual.id].subscriptionID.isEmpty
+            if hasDraft(for: local.id) || drafts[local.id].subscriptionID != nil,
+                hasDraft(for: actual.id) || drafts[actual.id].subscriptionID != nil
             {
                 next.append(local)
                 continue
             }
             moved = true
-            if !hasDraft(for: local.id), !drafts[local.id].subscriptionID.isEmpty {
+            if !hasDraft(for: local.id), drafts[local.id].subscriptionID != nil {
                 drafts[actual.id].subscriptionID = drafts[local.id].subscriptionID
-                drafts[local.id].subscriptionID = ""
+                drafts[local.id].subscriptionID = nil
                 draftKeys.remove(local.id)
                 draftKeys.insert(actual.id)
                 attachmentChanges.removeValue(forKey: local.id)
             } else if hasDraft(for: local.id) {
-                drafts.move(from: local.id, to: actual.id)
-                draftKeys.remove(local.id)
-                draftKeys.insert(actual.id)
-                attachmentChanges[actual.id] = attachmentChanges.removeValue(forKey: local.id)
+                moveDraft(from: local.id, to: actual.id)
             }
             for index in outgoingMessages.indices where outgoingMessages[index].threadID == local.id {
                 outgoingMessages[index].threadID = actual.id
@@ -810,7 +921,8 @@ extension ProductPhoneModel {
         var current: Bool { context == contextGeneration && service.status?.deviceID == device }
         let recipient = newMessageRecipient
         let file = drafts[draftKey].attachment?.fileURL
-        let subscription = retrySubscription ?? retry?.subscriptionID ?? drafts[draftKey].subscriptionID
+        let source = drafts[draftKey].attachment?.uploadedSource
+        let subscription = retrySubscription ?? retry?.subscriptionID ?? draftSubscriptionID(for: draftKey)
         await restoreMessagesIfNeeded()
         if current && messagePersistenceFailure != nil { await retryMessagePersistence() }
         guard current, messagePersistenceFailure == nil else { return false }
@@ -820,8 +932,8 @@ extension ProductPhoneModel {
         } else {
             session = attachmentSession(for: draftKey)
         }
-        let groupRecipients = verifiedGroupRecipients(in: retry?.threadID ?? draftKey)
-        let number = groupRecipients?.joined(separator: ",") ?? number
+        let groupRecipients = verifiedGroupRecipients(in: draftKey)
+        let number = retry?.number ?? groupRecipients?.joined(separator: ",") ?? number
         let groupMMS = groupRecipients != nil
         guard canSend(in: draftKey, to: number),
             !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -841,6 +953,10 @@ extension ProductPhoneModel {
                 messageSendFailure = availability == .groupUnsupported ? .groupUnsupported : .participantsUnknown
                 return false
             }
+        }
+        if let retry, !retryRecipientsMatch(retry) {
+            messageSendFailure = .participantsUnknown
+            return false
         }
         guard groupMMS || PhoneRecipient.validated(number) != nil else {
             messageSendFailure = .participantsUnknown
@@ -873,9 +989,9 @@ extension ProductPhoneModel {
             sendingDrafts[id] = target
         }
         let threadID = retry?.threadID ?? (groupMMS ? draftKey : ensureThread(number: number))
-        if retry == nil, session.fileURL != file {
+        if retry == nil, (session.fileURL, session.uploadedSource) != (file, source) {
             session = MessageAttachmentsController(service: service)
-            session.restoreFile(file)
+            session.restoreFile(file, source: source)
         }
         let item = LocalOutgoingMessage(
             id: id, threadID: threadID, number: number, body: body,
@@ -922,6 +1038,11 @@ extension ProductPhoneModel {
             await journalWriteTask?.value
             guard current else { throw ProductError.notConnected }
             guard messagePersistenceFailure == nil else { throw ProductError.remote("storage") }
+            if let retrySubscription, retrySubscription.isEmpty || retrySubscription != retry?.subscriptionID,
+                session.uploadedFileIsUnchanged
+            {
+                session.discardTransfer()
+            }
             let (resolvedSIM, limit) = try await preflightMMS(session: session, requestedSIM: subscription)
             let attachment = try await session.upload(target: device, limit: limit, body: body)
             guard current else { throw ProductError.changedDevice }
@@ -948,17 +1069,19 @@ extension ProductPhoneModel {
             if case ProductError.remote(let code) = error {
                 definite = [
                     "sim", "permission", "disabled", "paused", "size", "space", "unsupported", "identity", "expired",
-                    "storage", "group_reply_unsupported",
+                    "storage", "group_reply_unsupported", "invalid",
                 ].contains(code)
             } else {
                 definite = !submitted
             }
             if !submitted || definite {
-                if case ProductError.remote("expired") = error { session.restoreTransfer(nil, device: device) }
+                var failure = MessageSendDetail.Failure(error)
+                if case ProductError.remote("invalid") = error, number.contains("#") { failure = .unsupported }
+                if case ProductError.remote("expired") = error { session.forgetTransfer() }
                 let size =
                     error as? MessageSizeFailure
-                    ?? (MessageSendDetail.Failure(error) == .size ? MessageSizeFailure(source: .unknownRemote) : nil)
-                setMessagePhase(id, .failed, failure: .init(error), sizeFailure: size)
+                    ?? (failure == .size ? MessageSizeFailure(source: .unknownRemote) : nil)
+                setMessagePhase(id, .failed, failure: failure, sizeFailure: size)
                 return false
             }
             setMessagePhase(id, .unknown)
@@ -971,6 +1094,7 @@ extension ProductPhoneModel {
         sizeFailure: MessageSizeFailure? = nil
     ) {
         guard let index = outgoingMessages.firstIndex(where: { $0.id == id }) else { return }
+        if phase == .failed, failure?.needsEditing == true { outgoingAttachments[id]?.discardTransfer() }
         sendDetails[id]?.phase = phase
         sendDetails[id]?.failure = failure
         sendDetails[id]?.sizeFailure = sizeFailure
@@ -985,7 +1109,18 @@ extension ProductPhoneModel {
         persistMessages()
     }
     private func reconcileOutgoing(with messages: [AndroidTextMessage], threadID: String) {
-        let retained = MessageReceiptRetention.retained(outgoingMessages)
+        var retained = MessageReceiptRetention.retained(outgoingMessages)
+        if retained.contains(where: { $0.threadID == threadID && $0.providerID != nil }) {
+            let present = Set(messages.lazy.filter(\.isOutgoing).map(\.id))
+            for index in retained.indices where retained[index].threadID == threadID {
+                guard let provider = retained[index].providerID else { continue }
+                if present.contains(provider) {
+                    retained[index].providerPresent = true
+                } else if messagesComplete, retained[index].providerPresent == true {
+                    retained[index].providerPresent = false
+                }
+            }
+        }
         guard retained != outgoingMessages else { return }
         let ids = Set(retained.map(\.id))
         for item in outgoingMessages where !ids.contains(item.id) { discardSendDetails(item.id) }
@@ -1024,7 +1159,14 @@ extension ProductPhoneModel {
             detail != sendDetails[id] || provider != outgoingMessages[index].providerID
                 || (!keepPhase && (phase != detail.phase || receipt.sizeFailure != detail.sizeFailure))
         else { return }
-        if provider != outgoingMessages[index].providerID { outgoingMessages[index].providerID = provider }
+        if provider != outgoingMessages[index].providerID {
+            let threadID = outgoingMessages[index].threadID
+            outgoingMessages[index].providerID = provider
+            outgoingMessages[index].providerPresent =
+                messages.contains {
+                    $0.isOutgoing && $0.threadID == threadID && $0.id == provider
+                } ? true : nil
+        }
         if detail != sendDetails[id] { sendDetails[id] = detail }
         if keepPhase {
             persistMessages()
@@ -1050,6 +1192,9 @@ extension ProductPhoneModel {
         while receiptTasks.count < Self.receiptWatchLimit, !waitingReceiptIDs.isEmpty {
             watchReceipt(id: waitingReceiptIDs.removeFirst())
         }
+    }
+    func receiptInterval(for phase: MessageSendDetail.Phase) -> Double {
+        phase == .sent ? MessagePolicy.receiptSentMinimumSeconds : receiptPollSeconds
     }
     func watchReceipt(id: String) {
         guard service.isConnected, service.allows(.messages), !messageRecordCleanupInProgress,
@@ -1094,7 +1239,9 @@ extension ProductPhoneModel {
             }
             let deadline = ContinuousClock.now.advanced(by: .seconds(remaining))
             while ContinuousClock.now < deadline {
-                do { try await Task.sleep(for: .seconds(receiptPollSeconds)) } catch { return }
+                guard let phase = sendDetails[id]?.phase else { return }
+                let next = ContinuousClock.now.advanced(by: .seconds(receiptInterval(for: phase)))
+                do { try await Task.sleep(until: min(deadline, next), clock: .continuous) } catch { return }
                 guard !Task.isCancelled, context == contextGeneration else { return }
                 guard service.isConnected, service.allows(.messages) else { break }
                 await checkMessageAgain(id, resumeWatching: false)

@@ -2,6 +2,7 @@ package local.androidrelay.companion.sharing
 
 import android.content.Context
 import org.json.JSONObject
+import local.androidrelay.companion.bridge.ClipboardArrivalPolicy
 import local.androidrelay.companion.bridge.ClipboardBridgeStore
 import local.androidrelay.companion.product.ProductSignals
 import java.util.UUID
@@ -53,7 +54,8 @@ object SharedClipboardStore {
         receivedIDs[id]?.let { return it }
         val observedAt = when {
             payload.optBoolean("phoneClockCalibrated") -> payload.getLong("createdAtMilliseconds")
-            payload.has("observedAgeMilliseconds") -> System.currentTimeMillis() - payload.getLong("observedAgeMilliseconds").coerceIn(0, 120_000)
+            payload.has("observedAgeMilliseconds") -> System.currentTimeMillis() - payload.getLong("observedAgeMilliseconds")
+                .coerceIn(0, ClipboardArrivalPolicy.AUTOMATIC_COPY_LIFETIME_MILLISECONDS)
             else -> null
         }
         val clearImagesBefore = observedAt ?: System.currentTimeMillis()

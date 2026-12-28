@@ -132,12 +132,10 @@ enum ClipboardDeliveryResult: Equatable, Sendable {
                 }
                 if sensitive {
                     let png = try await Task.detached(priority: .utility) {
-                        try ImageClipboardController.validatedPNG(image.data)
+                        try ImageClipboardController.validatedPNG(
+                            image.data, transferLimit: ClipboardTuning.maximumTransferImageBytes)
                     }.value
                     if let reason = refusal() { return .locallyRefused(reason) }
-                    guard png.count <= ClipboardTuning.maximumTransferImageBytes else {
-                        return .locallyRefused(.oversizedImage)
-                    }
                     let sender = ClipboardImageSender(service: service)
                     let id = UUID().uuidString.lowercased()
                     do {

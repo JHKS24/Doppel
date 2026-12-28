@@ -5,10 +5,17 @@ extension ProductPhoneModel {
     func refreshSubscriptions(feature: ProductFeature, reuseCurrent: Bool = false) async throws {
         guard service.allows(feature) else { throw ProductError.remote("disabled") }
         guard let device = service.status?.deviceID else { throw ProductError.changedDevice }
-        if reuseCurrent, !subscriptionsRefreshRequested, subscriptionRosterState == .loaded,
+        let needsLimits = feature == .messages && canReadMMSLimits && mmsLimitsLoadState != .loaded
+        if reuseCurrent, !subscriptionsRefreshRequested, subscriptionRosterState == .permissionRequired,
+            refusedRoster == rosterTerms(service.status, policy: service.phonePolicy)
+        {
+            if needsLimits { _ = try? await refreshMessageMMSLimits() }
+            return
+        }
+        if reuseCurrent, !subscriptionsRefreshRequested, !needsLimits, subscriptionRosterState == .loaded,
             subscriptionsDevice == device, let epoch = service.status?.subscriptionsSourceEpoch,
             epoch == loadedSubscriptionsSourceEpoch, let revision = service.status?.subscriptionsRevision,
-            revision == subscriptionsRevision, !mmsLimitsAvailable || mmsLimitsLoadState == .loaded
+            revision == subscriptionsRevision
         {
             return
         }
@@ -90,8 +97,9 @@ extension ProductPhoneModel {
                     messageSubscriptionsLoadState = roster.permissionGranted ? .loaded : .failed(.permission)
                     if !roster.permissionGranted {
                         mmsLimits = nil
-                        mmsLimitsLoadState = .failed(.permission)
-                    } else if service.allows(.messages), mmsLimitsAvailable {
+                        mmsLimitsLoadState = .notRequested
+                    }
+                    if service.allows(.messages), canReadMMSLimits {
                         do { _ = try await refreshMessageMMSLimits() } catch {
                             if error is CancellationError || context != contextGeneration { throw error }
                         }

@@ -16,6 +16,18 @@ struct RecentAppHistory: Codable, Equatable, Sendable {
         packagesByDevice[deviceID] = Array(packages.prefix(AppPresentationPolicy.recentLimit))
     }
     func packages(for deviceID: String) -> [String] { packagesByDevice[deviceID, default: []] }
+
+    static func remove(device: String, defaults: UserDefaults) throws {
+        guard let data = defaults.data(forKey: storageKey),
+            var history = try? JSONDecoder().decode(Self.self, from: data),
+            history.packagesByDevice.removeValue(forKey: device) != nil
+        else { return }
+        if history.packagesByDevice.isEmpty {
+            defaults.removeObject(forKey: storageKey)
+        } else {
+            defaults.set(try JSONEncoder().encode(history), forKey: storageKey)
+        }
+    }
 }
 
 enum AppLaunchPhase: Equatable, Sendable { case idle, opening, ready, failed }

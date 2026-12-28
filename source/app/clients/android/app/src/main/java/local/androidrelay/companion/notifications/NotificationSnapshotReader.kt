@@ -102,9 +102,14 @@ object NotificationSnapshotReader {
                 n.sourceIsCurrentProfile?.let { put("sourceIsCurrentProfile", it) }
                 n.sourceProfileKind?.let { put("sourceProfileKind", it) }
                 n.category?.let { put("category", it) }
+                if (n.hasMessages) put("hasMessages", true)
                 n.appPart?.let { put("appPart", it) }
                 if (n.hasMediaSession) put("hasMediaSession", true)
                 if (n.hiddenByAndroid) put("hiddenByAndroid", true)
+                val contentHidden = forced || (!fieldsV2 || hide) && private
+                if (fieldsV2 && (private || forced)) put("contentHidden", contentHidden)
+                if (!contentHidden) n.ownReply?.let { put("ownReply", it) }
+                n.incomingRevision?.let { put("incomingRevision", it) }
                 if (fieldsV2) { put("fieldsV2", n.fieldsV2?.let { field -> JSONObject((if (forced || hide && private) field.copy(imageStatus = V2ImageStatus.RESTRICTED,
                     publicVersion = field.publicVersion.takeIf { field.visibility == V2Visibility.PRIVATE }) else field).toMap()) }); put("groupAlertBehavior", n.groupAlertBehavior) }
             }

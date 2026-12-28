@@ -36,13 +36,17 @@ final class PhoneFilePromise: NSObject, NSFilePromiseProviderDelegate {
 @MainActor final class PhoneFileDragSource: NSObject, NSDraggingSource {
     private var dragging = false
 
+    static func type(name: String, mime: String) -> UTType {
+        let ext = (name as NSString).pathExtension
+        if !ext.isEmpty, let type = UTType(filenameExtension: ext) { return type }
+        return UTType(mimeType: mime.baseMIMEType) ?? .data
+    }
+
     func begin(_ items: [ProductRecentItem], kind: ProductRecentKind, root: ProductRoot) {
-        guard !dragging, let device = root.service.status?.deviceID, root.service.isConnected else { return }
+        guard !dragging, let device = root.recentContent.receiveDevice(for: items, kind: kind) else { return }
         begin(
             items.map { item in
-                let type =
-                    UTType(filenameExtension: (item.name as NSString).pathExtension) ?? UTType(mimeType: item.mime)
-                    ?? .data
+                let type = Self.type(name: item.name, mime: item.mime)
                 let promise = PhoneFilePromise(name: item.name) { url in
                     try await root.receivePromise(item, kind: kind, device: device, at: url)
                 }

@@ -234,12 +234,12 @@ struct MirrorStartupView: View {
         if let path = host.path, path.offersRelay {
             if path.suggestion {
                 Button(L10n.render("중계 연결 사용")) { model.useRelay() }
-                    .help(L10n.render("중계 연결을 선택하면 이 네트워크에서 기억해요."))
+                    .help(path.relayChoiceNote)
             } else {
                 Button(L10n.render("중계 연결 사용")) { model.useRelay() }.buttonStyle(
                     RelayActionButtonStyle(prominent: true)
                 )
-                .help(L10n.render("중계 연결을 선택하면 이 네트워크에서 기억해요."))
+                .help(path.relayChoiceNote)
             }
         }
         if host.showsWake { Button(L10n.render("폰 깨우기")) { model.wake() }.disabled(host.waking) }

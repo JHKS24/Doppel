@@ -11,7 +11,9 @@ import local.androidrelay.companion.sharing.SendOrderFiles
 import local.androidrelay.companion.sharing.SharingDisabledException
 
 internal data class SendProgress(val kinds: Set<Boolean>, val total: Int, val received: Int, val prepared: Int, val failed: Int,
-    val preparing: Boolean, val share: Float)
+    val preparing: Boolean, val share: Float) {
+    fun message(linked: Boolean) = SendWords.going(kinds, total - failed, received, linked)
+}
 
 internal class SendLine(private val files: SendOrderFiles, private val phone: Phone, private val execute: (() -> Unit) -> Unit,
     private val limits: Limits = Limits(), private val listener: Listener, private val cleanup: (() -> Unit) -> Unit = execute) {
@@ -34,7 +36,7 @@ internal class SendLine(private val files: SendOrderFiles, private val phone: Ph
         fun changed()
     }
 
-    class Ready(val order: SendOrder, val sent: List<String>, val failed: List<String>, val error: Throwable?)
+    class Ready(val order: SendOrder, val sent: List<String>, val waiting: Int, val failed: List<String>, val error: Throwable?)
     data class Batch(val order: String, val photos: Boolean, val mac: String, val ids: List<String>, val received: Int, val preparing: Boolean)
     data class Stopped(val cancelled: Int, val taken: Int, val failed: Int, val photos: Boolean)
 
@@ -149,7 +151,7 @@ internal class SendLine(private val files: SendOrderFiles, private val phone: Ph
             val entry = entries[order] ?: return
             val state = entry.states.getOrNull(index)
             if (state != State.LEFT && state != State.READY || entry.ids[index] != id) return
-            runCatching { files.note(order, index, end) }
+            files.note(order, index, end)
             if (index in entry.copies) taken++
             entry.mark(index, end)
             if (entry.leaving) entry.drop()
@@ -357,7 +359,7 @@ internal class SendLine(private val files: SendOrderFiles, private val phone: Ph
         past.getOrPut(entry.mac, ::Past).run {
             received += entry.count(State.RECEIVED)
             this.failed += failed
-            if (entry.live > 0) kinds += entry.order.feature == PHOTOS
+            if (entry.live > failed) kinds += entry.order.feature == PHOTOS
         }
         remove(entry)
         listener.done(entry.order, entry.count(State.RECEIVED), failed - entry.toldFailed, entry.error)
@@ -366,8 +368,9 @@ internal class SendLine(private val files: SendOrderFiles, private val phone: Ph
     private fun tell(entry: Entry) {
         entry.told = true
         entry.toldFailed = entry.count(State.FAILED)
-        val sent = entry.states.indices.filter { entry.states[it] != State.FAILED && entry.states[it] != State.DROPPED }.map(entry.ids::get)
-        listener.ready(Ready(entry.order, sent, entry.all(State.FAILED).map(entry.order.items::get), entry.error))
+        val sent = entry.states.indices.filter { it in entry.copies || entry.states[it] == State.RECEIVED }.map(entry.ids::get)
+        val waiting = entry.live - entry.toldFailed - sent.size
+        listener.ready(Ready(entry.order, sent, waiting, entry.all(State.FAILED).map(entry.order.items::get), entry.error))
         entry.error = null
     }
 

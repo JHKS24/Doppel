@@ -6,6 +6,12 @@ enum MirrorUIAction: String, Codable, CaseIterable, Sendable {
     case lit, darkened, blacked
 }
 
+struct MirrorDrawerFit: Codable, Equatable, Sendable {
+    let windowNumber: Int
+    let width: Double
+    let left: Bool
+}
+
 struct MirrorWindowFrame: Codable, Equatable, Sendable {
     let x: Double
     let y: Double
@@ -168,6 +174,7 @@ struct MirrorUIPayload: Codable, Equatable, Sendable {
     let canUndo: Bool
     let detail: String
     let labels: [String: String]
+    var drawerFit: MirrorDrawerFit? = nil
     var holdLastFrame = false
     var waitForFrame = false
     var wakes = 0

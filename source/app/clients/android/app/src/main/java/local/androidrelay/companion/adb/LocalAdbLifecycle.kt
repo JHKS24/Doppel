@@ -40,7 +40,7 @@ internal data class LocalAdbSituation(
     val canSearch get() = wireless && wifi
     val screenWaits get() = screenAllowed && !brokerAlive && configured && canSearch && !trustRefused
     fun retries(success: Boolean) = screenWaits || (!success || clipboardMissing) &&
-        (clipboardMissing || !configured || wireless && !adbReady && !trustRefused)
+        (clipboardMissing || !configured || canSearch && !adbReady && !trustRefused)
 }
 
 internal class LocalAdbRecovery(

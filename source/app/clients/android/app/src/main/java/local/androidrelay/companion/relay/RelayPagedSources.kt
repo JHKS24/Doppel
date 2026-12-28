@@ -37,7 +37,7 @@ object RelayPagedSources {
         }
     }
     fun retire(pairingID: String) { pages.retire(pairingID) }
-    fun invalidate(action: String) { pages.invalidate(action) }
+    fun invalidate(action: String, domain: V2Domain? = null) { pages.invalidate(action, domain) }
     fun trimMemory() { pages.invalidate(null) }
 }
 
@@ -52,17 +52,17 @@ internal class RelayPageStore(
 ) {
     private data class Frozen(val pairing: String, val action: String, val query: ByteArray, var at: Long,
         val id: String, val observation: V2Observation, val items: List<Map<String, Any?>>, val bytes: Int,
-        val itemBytes: IntArray,
+        val itemBytes: IntArray, val catalogView: String?,
         var completed: Boolean = false,
         val cursors: MutableMap<Int, String> = linkedMapOf())
     private data class Cursor(val snapshot: Frozen, val position: Int)
     private val snapshots = mutableListOf<Frozen>()
     private val cursors = mutableMapOf<String, Cursor>()
     private var generation = 0L
-    private val actionGenerations = mutableMapOf<String, Long>()
+    private val actionGenerations = mutableMapOf<Pair<String, V2Domain>, Long>()
     private val pairingGenerations = mutableMapOf<String, Long>()
-    private fun epoch(pairing: String, action: String) = Triple(generation,
-        actionGenerations[action] ?: 0L, pairingGenerations[pairing] ?: 0L)
+    private fun epoch(pairing: String, action: String, domain: V2Domain) = Triple(generation,
+        actionGenerations.getOrPut(action to domain) { 0L }, pairingGenerations[pairing] ?: 0L)
     private val pending = mutableMapOf<String, Int>()
     private val expiry = java.util.concurrent.ScheduledThreadPoolExecutor(1) { task ->
         Thread(task, "relay-page-retention").apply { isDaemon = true }
@@ -87,10 +87,11 @@ internal class RelayPageStore(
         scheduleExpiry()
         return true
     }
-    @Synchronized fun invalidate(action: String?) {
+    @Synchronized fun invalidate(action: String?, domain: V2Domain? = null) {
+        fun matches(source: String, kind: V2Domain) = action == null || action == source && (domain == null || domain == kind)
         if (action == null) { generation++; actionGenerations.clear() }
-        else actionGenerations[action] = (actionGenerations[action] ?: 0L) + 1
-        snapshots.removeAll { action == null || it.action == action }
+        else actionGenerations.replaceAll { (source, kind), value -> if (matches(source, kind)) value + 1 else value }
+        snapshots.removeAll { matches(it.action, it.observation.domain) }
         cursors.entries.removeAll { it.value.snapshot !in snapshots }
         scheduleExpiry()
     }
@@ -102,7 +103,8 @@ internal class RelayPageStore(
     fun page(pairingID: String, action: String, request: V2PageRequest,
         freeze: () -> Pair<V2Observation, List<Map<String, Any?>>>): V2Page {
         val query = V2JSON.encodeObject(request.query)
-        val reservedGeneration = synchronized(this) {
+        val view = (request.query["catalogView"] as? String)?.takeIf { action == "recent" && it.isNotEmpty() }
+        val (reservedGeneration, replaced) = synchronized(this) {
             snapshots.removeAll { now() - it.at !in 0 until 120_000 }
             cursors.entries.removeAll { it.value.snapshot !in snapshots }
             if (request.cursor != null) {
@@ -114,11 +116,15 @@ internal class RelayPageStore(
                     snapshot.at = now(); scheduleExpiry()
                 }
             }
-            while (snapshots.count { it.pairing == pairingID } + (pending[pairingID] ?: 0) >= 8) {
+            val previous = if (view == null) emptySet() else snapshots.filter {
+                it.pairing == pairingID && it.action == action && it.observation.domain == request.domain &&
+                    it.catalogView == view && it.id != request.query["retainedSnapshot"]
+            }.mapTo(mutableSetOf()) { it.id }
+            while (snapshots.count { it.pairing == pairingID && it.id !in previous } + (pending[pairingID] ?: 0) >= 8) {
                 if (!evictCompleted(pairingID)) throw RelayRefusal(RelayRefusalReason.PAGE_COUNT)
             }
             pending[pairingID] = (pending[pairingID] ?: 0) + 1
-            epoch(pairingID, action)
+            epoch(pairingID, action, request.domain) to previous
         }
         try {
             val (observation, original) = freeze()
@@ -137,16 +143,24 @@ internal class RelayPageStore(
                     V2JSON.parse(encoded)
                 }
             return synchronized(this) {
-                check(reservedGeneration == epoch(pairingID, action)) { "source_changed" }
-                while (snapshots.filter { it.pairing == pairingID }.sumOf { it.bytes } + size > 32 * 1024 * 1024) {
+                check(reservedGeneration == epoch(pairingID, action, request.domain)) { "source_changed" }
+                fun retainedBytes(pairing: String? = null) = snapshots.sumOf {
+                    if (it.id !in replaced && (pairing == null || it.pairing == pairing)) it.bytes else 0
+                }
+                while (retainedBytes(pairingID) + size > 32 * 1024 * 1024) {
                     if (!evictCompleted(pairingID)) throw RelayRefusal(RelayRefusalReason.PAGE_MEMORY)
                 }
-                while (snapshots.sumOf { it.bytes } + size > 64 * 1024 * 1024) {
+                while (retainedBytes() + size > 64 * 1024 * 1024) {
                     if (!evictCompleted()) throw RelayRefusal(RelayRefusalReason.PAGE_MEMORY)
                 }
-                val snapshot = Frozen(pairingID, action, query, now(), V2Bytes.hex(V2KeySchedule.freshNonce().copyOf(16)), observation, items, size, itemBytes)
+                val snapshot = Frozen(pairingID, action, query, now(), V2Bytes.hex(V2KeySchedule.freshNonce().copyOf(16)), observation, items, size, itemBytes, view)
                 assemble(snapshot, 0, request).also {
-                    if (snapshot.cursors.isNotEmpty()) { snapshots.add(snapshot); scheduleExpiry() }
+                    if (replaced.isNotEmpty()) {
+                        snapshots.removeAll { it.id in replaced }
+                        cursors.entries.removeAll { it.value.snapshot.id in replaced }
+                    }
+                    if (snapshot.cursors.isNotEmpty()) snapshots.add(snapshot)
+                    if (replaced.isNotEmpty() || snapshot.cursors.isNotEmpty()) scheduleExpiry()
                 }
             }
         } finally {

@@ -124,13 +124,11 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
     private var installation = ""
 
     private val turns = ArrayList<HelperTurn>()
-    private val removedChips = mutableSetOf<String>()
+    private val questionContext = DoppQuestionContext()
     private var preview: HelperPreview? = null
     @Volatile private var previewRequest: Any? = null
     private var modelProblem: String? = null
     private var previewText = ""
-    private var origin: HelperOrigin? = null
-    private var lastScreen: HelperOrigin.Screen? = null
     private var opening: Job? = null
     private var restored = false
     private var restoring: Job? = null
@@ -276,13 +274,13 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
         val block = block(settings)
         val shownTurns = turns.toList()
         val limitTurn = planLimitTurn
-        val shownChips = origin?.let { doppChips(it, lastScreen, settings.logRange, mode == HelperBudgetMode.SHARED, removedChips) }.orEmpty()
+        val shownChips = questionContext.chips(settings.logRange, mode == HelperBudgetMode.SHARED)
         val shownPreview = preview
         val loading = previewRequest != null
         val attachments = shownAttachments().map(HelperEngineMapping::attachment)
         val adding = attachmentsAdding
         val problems = attachmentProblems
-        val judges = HelperEngineMapping.judgeChoices(catalog)
+        val judges = HelperEngineMapping.judgeChoices(catalog, routeRows[HelperRoute.CHATGPT_PLAN].orEmpty(), models)
         val failedChange = authorityProblem
         HelperScreenModel.update {
             it.copy(turns = shownTurns, planLimitTurnId = limitTurn, block = block, chips = shownChips, models = models, selectedModelId = selected, effort = effort,
@@ -567,17 +565,12 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
         return HelperEngineMapping.SentContext(value.optJSONObject("request")).also { sentCache = value to it }
     }
 
-    private fun requestWentOut(): Boolean {
-        val e = engine
-        return e.reservedNanoUSD.value != "0" || e.spendNanoUSD.value != "0" || e.partialAnswer.value.isNotEmpty() || e.checks.value.isNotEmpty()
-    }
-
     private fun progress(): HelperProgress {
         val e = engine
         val switched = HelperEngineMapping.route(e.retrying.value?.opt("route") as? String)
         if (switched != null) questionRoute = if (switched == HelperRoute.CHATGPT_PLAN) HelperNextRoute.CHATGPT_PLAN else HelperNextRoute.API_KEY
         val repairAsked = e.retrying.value?.optString("reason") == HelperModelRepair.REASON
-        val sent = requestWentOut()
+        val sent = e.phase.value is HelperPhase.Working
         val steps = mutableListOf(HelperStep("collect", HelperStepKind.Collecting, if (sent) HelperStep.State.DONE else HelperStep.State.RUNNING))
         if (sent) {
             val frozen = sentContext()
@@ -726,14 +719,12 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
     }
 
     override fun opened(origin: HelperOrigin) {
-        this.origin = origin
-        if (origin is HelperOrigin.Screen) lastScreen = origin
-        val (screen, trigger, error) = invocation(origin)
+        questionContext.open(origin)
+        val (screen, trigger, error) = questionContext.invocation()
         engine.excludedContext.value = emptySet()
         val ready = opening
         opening = launch { ready?.join(); engine.open(screen, trigger, error).join() }
         restoreConversation()
-        removedChips.clear()
         render()
     }
 
@@ -873,15 +864,15 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
         questionTexts.clear()
         sentCache = null
         planLimitTurn = null
-        removedChips.clear()
+        questionContext.newConversation()
         render()
     }
 
     override fun removeChip(id: String) {
-        removedChips += id
+        questionContext.removed += id
         when (id) {
             "error" -> {
-                val (screen, trigger, _) = invocation(origin ?: HelperOrigin.Screen("home", ""))
+                val (screen, trigger, _) = questionContext.invocation()
                 opening = engine.open(screen, trigger, null)
             }
             "screen" -> engine.excludedContext.value = engine.excludedContext.value + "invocation"
@@ -1017,7 +1008,6 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
         queueAttachmentWork(false) {
             ready?.join()
             if (previewRequest !== request) return@queueAttachmentWork
-            if (composing().isEmpty() && engine.attachments.value.isNotEmpty()) releaseAskedAttachments()
             val attachments = composing().map(HelperEngineMapping::attachment)
             val before = engine.preview.value
             engine.draft.value = text
@@ -1344,7 +1334,26 @@ internal class V4HelperAdapter private constructor(private val app: Context, pri
 
     private fun toast(words: String) = Toast.makeText(app, UiText.text(words), Toast.LENGTH_LONG).show()
 
-    private fun invocation(origin: HelperOrigin): Triple<String, String, String?> = when (origin) {
+}
+
+internal class DoppQuestionContext {
+    private var origin: HelperOrigin? = null
+    private var lastScreen: HelperOrigin.Screen? = null
+    val removed = mutableSetOf<String>()
+
+    fun open(value: HelperOrigin) {
+        origin = value
+        if (value is HelperOrigin.Screen) lastScreen = value
+        removed.clear()
+    }
+
+    fun newConversation() = open(HelperOrigin.Screen("helper", ""))
+
+    fun chips(range: HelperLogRange, peer: Boolean) =
+        origin?.let { doppChips(it, lastScreen, range, peer, removed) }.orEmpty()
+
+    fun invocation(): Triple<String, String, String?> = when (val origin = origin) {
+        null -> Triple("phone.home", "toolbar", null)
         is HelperOrigin.Screen -> Triple("phone.${origin.destination}", "toolbar", null)
         is HelperOrigin.Problem -> Triple("phone.${lastScreen?.destination ?: "app"}", "whyNot", origin.text.take(200))
     }

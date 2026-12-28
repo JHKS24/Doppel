@@ -5,6 +5,8 @@ import local.androidrelay.companion.sharing.RecentFileAccess
 
 enum class FileAccessSummary { ALL_FILES, SELECTED_FOLDER, FOLDER_LOST, ALL_FILES_LOST, NOT_CHOSEN }
 
+enum class FileRequestStep { FEATURE_PAGE, FOLDER, ALL_FILES }
+
 object FileAccessPresentation {
     fun summary(access: RecentFileAccess, chosenScope: String?, rememberedFolder: Boolean): FileAccessSummary = when (access) {
         RecentFileAccess.ALL_FILES -> FileAccessSummary.ALL_FILES
@@ -29,6 +31,12 @@ object FileAccessPresentation {
         if (summary == FileAccessSummary.SELECTED_FOLDER) UiText.text("허용한 폴더만 Mac에서 보여요.") else null
 
     fun reselectsFolder(summary: FileAccessSummary): Boolean = summary == FileAccessSummary.FOLDER_LOST
+
+    fun requestStep(summary: FileAccessSummary, sdk: Int): FileRequestStep = when {
+        sdk < 30 -> FileRequestStep.FEATURE_PAGE
+        reselectsFolder(summary) -> FileRequestStep.FOLDER
+        else -> FileRequestStep.ALL_FILES
+    }
 
     fun isProblem(summary: FileAccessSummary): Boolean =
         summary != FileAccessSummary.ALL_FILES && summary != FileAccessSummary.SELECTED_FOLDER

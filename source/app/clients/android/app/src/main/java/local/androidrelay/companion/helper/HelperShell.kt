@@ -136,15 +136,8 @@ internal class HelperShell(policy: JSONObject, known: List<HelperShellKnownLiter
         } else HelperShellPlan.phoneUnverified(text, mask)
     }
 
-    fun result(stdout: ByteArray, stderr: ByteArray, metadata: HelperShellResultMetadata): HelperShellResult {
-        val filtered = HelperShellContentPolicy.filter(stdout, stderr)
-        val facts = buildList {
-            addAll(metadata.facts)
-            if (filtered.protectedContentWithheld) add(HelperShellResultFact.PROTECTED_CONTENT_WITHHELD)
-            if (filtered.bulkDataWithheld) add(HelperShellResultFact.BULK_DATA_WITHHELD)
-        }
-        return HelperShellResult.make(filtered.stdout, filtered.stderr, metadata.copy(facts = facts.distinct()), mask)
-    }
+    fun result(stdout: ByteArray, stderr: ByteArray, metadata: HelperShellResultMetadata): HelperShellResult =
+        HelperShellResult.make(stdout, stderr, metadata, mask)
 
     private fun nul() = HelperShellRejection(HelperShellReason.NUL, "NUL is not allowed in shell commands.")
     private fun syntax() = HelperShellRejection(HelperShellReason.SYNTAX,

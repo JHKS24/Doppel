@@ -6,7 +6,7 @@ enum ClipboardDeliveryPresentation {
         switch result {
         case .applied: L10n.render("폰에 복사했어요")
         case .acceptedUnconfirmed: L10n.render("폰이 받았지만 복사됐는지는 확인하지 못했어요")
-        case .superseded: L10n.render("더 최근 복사 내용이 있어 적용하지 않았어요")
+        case .superseded: L10n.render("폰에 새로 복사한 내용이 있을 수 있어 덮어쓰지 않았어요.")
         case .expired: L10n.render("대기 시간이 지나 보내지 않았어요")
         case .rejected(let reason): rejection(reason)
         case .failed(.local(let reason)): refusal(reason)
@@ -36,6 +36,7 @@ enum ClipboardDeliveryPresentation {
         switch reason {
         case .permission?: L10n.render("폰에서 클립보드 접근을 허용해 주세요")
         case .size?: L10n.render("내용이 너무 커서 폰이 받지 않았어요")
+        case .busy?: L10n.render("폰에 최근 복사한 이미지가 많아요. 잠시 후 다시 시도해 주세요.")
         case .space?, .storage?, .clipboard_storage_failed?: L10n.render("폰에 저장하지 못했어요. 폰 저장 공간을 확인해 주세요.")
         default: L10n.render("폰 클립보드에 적용됐는지 확인하지 못했어요")
         }
@@ -100,7 +101,7 @@ enum ClipboardAutomaticDeliveryStatus {
             return canDeliver ? L10n.render("최신 복사 내용을 보내는 중") : L10n.render("최신 복사 내용 전송 대기")
         }
         switch lastDelivery {
-        case nil, .applied?, .failed?: return nil
+        case nil, .applied?, .failed(.transport)?, .failed(.local(.cancelled))?: return nil
         case let result?: return ClipboardDeliveryPresentation.message(result)
         }
     }
@@ -205,6 +206,40 @@ enum ClipboardEditorLimits {
             return L10n.render("64KB를 넘는 내용은 기록에 저장하지 않아요")
         }
         return nil
+    }
+}
+
+extension ClipboardDetection {
+    var phoneLabel: RelayFeatureState {
+        switch self {
+        case .pairingRequired, .approvalRequired: .needed
+        case .startFromMac, .preparing, .unchecked, .failed: .unchecked
+        }
+    }
+
+    var summary: RelayFeatureState { self == .unchecked ? .unchecked : .partial }
+
+    @MainActor var title: String {
+        switch self {
+        case .pairingRequired: L10n.render("폰 ADB 페어링 필요")
+        case .approvalRequired: L10n.render("폰에서 승인이 필요해요")
+        case .startFromMac, .preparing: L10n.render("폰 복사 감지 재연결 중")
+        case .unchecked: L10n.render("폰 복사 감지 확인 대기")
+        case .failed(let state): ClipboardCaptureStatePresentation.title(state)
+        }
+    }
+
+    @MainActor var captureNotice: String? {
+        if case .failed = self { return nil }
+        return title
+    }
+
+    var guidance: String? {
+        switch self {
+        case .pairingRequired: L10n.render("폰 앱의 ‘ADB 페어링’에서 ‘페어링 코드로 기기 페어링’을 눌러 페어링해 주세요.")
+        case .approvalRequired: L10n.render("폰이 이 Mac의 디버깅을 허용하지 않았어요")
+        default: nil
+        }
     }
 }
 

@@ -32,6 +32,8 @@ internal object HelperShellContentPolicy {
     private val message = Regex("""(?i)(?:(?:^|=)content://(?:[0-9]+@)?(?:sms|mms|mms-sms)(?:[/?#]|$)|(?:^|/)(?:chat|mmssms|sms|mms)\.db(?:$|-))""")
     private val secret = Regex("""(?i)(?:^|/)(?:\.ssh|keychains?|keystore|adbkey|id_(?:rsa|dsa|ed25519|ecdsa)|local-authority\.json|helper/(?:settings|ledger|conversations|correspondence)|data/misc/keystore)(?:/|$)|\.(?:key|pem|p12|pfx|jks|keystore|keychain(?:-db)?)$""")
     private val companion = Regex("""(?i)(?:^|[/=:])local\.androidrelay\.companion(?:\.[a-z0-9_]+)*(?:/|$)""")
+    private val companionName = Regex("""(?i)^local\.androidrelay\.companion(?:\.[a-z0-9_]+)*$""")
+    private val companionReads = Regex("""(?i)^(?:dumpsys|pidof|(?:pm|cmd package) (?:path|list|dump)|(?:cmd )?appops get) """)
     private val pictures = Regex("""(?i)(?:^|/)(?:Pictures|DCIM|Screenshots|NotificationCenter|usernoted|Photos Library\.photoslibrary)(?:/|$)|^content://media/(?:external|internal)/images""")
     private val image = Regex("""(?i)\.(?:jpe?g|png|webp|heic|avif|gif|bmp|tiff?|svgz?)$""")
 
@@ -52,9 +54,10 @@ internal object HelperShellContentPolicy {
             if (name in listOf("echo", "printf")) return null
             if (name in listOf("grep", "egrep", "fgrep", "rg")) args = args.dropWhile { it.startsWith("-") }.drop(1)
             if (args.any(message::containsMatchIn)) return "protectedContent"
-            if (name in listOf("security", "keychain", "keystore", "input", "sendevent") || (name == "cmd" && args.firstOrNull() == "input") ||
-                args.any { secret.containsMatchIn(it) || companion.containsMatchIn(it) }) return "protectedBoundary"
             val invocation = (listOf(name) + args).joinToString(" ")
+            val readsCompanion = companionReads.containsMatchIn(invocation)
+            if (name in listOf("security", "keychain", "keystore", "input", "sendevent") || (name == "cmd" && args.firstOrNull() == "input") ||
+                args.any { secret.containsMatchIn(it) || (companion.containsMatchIn(it) && !(readsCompanion && companionName.containsMatchIn(it))) }) return "protectedBoundary"
             if (name in ownerPrograms || (name == "launchctl" && args.firstOrNull() != "list") ||
                 (name == "adb" && args.firstOrNull() == "logcat") || (name == "find" && "-delete" in args) ||
                 args.any(pictures::containsMatchIn) ||
@@ -151,7 +154,7 @@ internal object HelperShellContentPolicy {
         }
         if(text.trimStart().firstOrNull()?.let { it in "{[" } == true && looksLikeProtectedStructuredDocument(text)) return withheldProtected(text,bytes.size,false)
         val joined=text.filterNot(Char::isWhitespace)
-        if(isEncodedBulk(joined)) return One(marker("bulkDataWithheld",bytes.size),false,true)
+        if(isEncodedBulk(joined)&&!readsAsNames(text,joined)) return One(marker("bulkDataWithheld",bytes.size),false,true)
         var protected = false
         var bulk = false
         val lines = text.splitToSequence('\n').map { line ->
@@ -198,6 +201,30 @@ internal object HelperShellContentPolicy {
         val hexImage=listOf("89504e47","ffd8ff","47494638","52494646").any(compact.lowercase()::startsWith)
         if (compact.length < 512 && !imagePrefix && !hexImage) return false
         return compact.all { it.isLetterOrDigit() || it in "+/=_-" }
+    }
+
+    private val encodedRun = Regex("""[A-Za-z0-9+/_=-]{32}""")
+
+    private fun readsAsNames(text: String, joined: String): Boolean {
+        val words = text.split(Regex("\\s+")).filter(String::isNotEmpty)
+        val parts = words.flatMap { it.split('+', '/', '=', '_', '-') }.filter(String::isNotEmpty)
+        if (words.size < 2 || parts.any { it.codePointCount(0, it.length) > 40 } || parts.all { p -> p.all { it.digitToIntOrNull(16) != null } }) return false
+        if (joined.none { it in 'A'..'Z' } || (joined.length >= 512 && !encodedRun.containsMatchIn(joined))) return true
+        var letters = 0
+        var runs = 0
+        for (part in parts) {
+            var previous = -1
+            var length = 0
+            for (char in part) {
+                if (char.code > 127) continue
+                val kind = when (char) { in 'A'..'Z' -> 0; in 'a'..'z' -> 1; else -> 2 }
+                if (kind != previous && !(previous == 0 && kind == 1 && length == 1)) { runs++; length = 0 }
+                previous = kind
+                length++
+                letters++
+            }
+        }
+        return letters * 2 >= runs * 7
     }
 
     private val protectedLines = listOf(

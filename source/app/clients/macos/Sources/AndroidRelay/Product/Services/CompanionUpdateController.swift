@@ -39,6 +39,8 @@ private struct CompanionTransferRetryBudget {
         var lastAutomaticContext: String? = nil
         var automaticRetrySuppressed: Bool? = nil
         var shellInstallCompleted: Bool? = nil
+        var lastAutomaticAttempt: Date? = nil
+        var lastFailure: String? = nil
         var unsubmittedResource: String? {
             guard outcome == .delivered, verificationStopped != true, let stagedPath, stagedPath.hasPrefix("c7:") else {
                 return nil
@@ -70,6 +72,8 @@ private struct CompanionTransferRetryBudget {
             if entry.outcome == .committed, entry.stagedPath == previous.stagedPath {
                 entry.shellInstallCompleted = entry.shellInstallCompleted ?? previous.shellInstallCompleted
             }
+            entry.lastAutomaticAttempt = entry.lastAutomaticAttempt ?? previous.lastAutomaticAttempt
+            entry.lastFailure = entry.lastFailure ?? previous.lastFailure
         }
         try validateRetry(entry)
         next[entry.deviceID] = entry
@@ -148,6 +152,10 @@ struct CompanionUpdatePhone: Equatable, Sendable {
     var connectionID: String? = nil
     var debuggingOn: Bool = false
     var hasADB: Bool { if case .local = route { true } else { false } }
+    var hasUSB: Bool {
+        guard case .local(let serial) = route else { return false }
+        return !PairedDevice.isPersistentNetworkADBRoute(serial)
+    }
     var canTakeOverInstall: Bool { hasADB && (installState == .pendingConsent || installState == .blockedPermission) }
     var waitForPhoneInstaller: Bool { !hasADB && installState != nil && installState != .unknown }
     var replacesPendingConsent: Bool { hasADB && installState == .pendingConsent }
@@ -169,7 +177,8 @@ struct CompanionUpdatePhone: Equatable, Sendable {
         return updateResultKeys.contains(prefix + "unavailable") ? .interrupted : nil
     }
     var needsMeteredConsent: Bool {
-        if case .local(let serial) = route, !PairedDevice.isPersistentNetworkADBRoute(serial) { return false }
+        if case .nativeLAN = route { return false }
+        if hasUSB { return false }
         return isMetered
     }
 }
@@ -200,7 +209,7 @@ struct CompanionUpdateLease {
 
 @MainActor final class CompanionUpdateController: ObservableObject {
     private enum ReconciliationError: Error, Equatable {
-        case rejected, adbAvailable, metered, failed(CompanionUpdateError)
+        case rejected, adbAvailable, metered, failed(CompanionUpdateError, context: String)
     }
     static var phoneRejectionMessage: String { L10n.render("안드로이드에서 업데이트를 취소했습니다. 다시 시도해 주세요.") }
     enum Phase: Equatable {
@@ -355,6 +364,7 @@ struct CompanionUpdateLease {
     private let sleep: @Sendable (Duration) async throws -> Void
     private let gatewayJournal: FileTransferJournal?
     private let retryNow: @Sendable () -> TimeInterval
+    private let wallNow: () -> Date
     private var transferRetryBudget: CompanionTransferRetryBudget?
     @Published private var task: Task<Void, Never>?
     private var attempt = UUID()
@@ -371,7 +381,8 @@ struct CompanionUpdateLease {
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         gatewayJournal: FileTransferJournal? = nil,
         reconciliationStore: CompanionUpdateReconciliationStore = CompanionUpdateReconciliationStore(),
-        retryNow: @escaping @Sendable () -> TimeInterval = { V2MonotonicClock.now() }
+        retryNow: @escaping @Sendable () -> TimeInterval = { V2MonotonicClock.now() },
+        wallNow: @escaping () -> Date = { Date() }
     ) {
         self.environment = environment
         self.runner = runner
@@ -384,6 +395,7 @@ struct CompanionUpdateLease {
         self.gatewayJournal = gatewayJournal
         self.reconciliationStore = reconciliationStore
         self.retryNow = retryNow
+        self.wallNow = wallNow
         reloadBundle()
     }
 
@@ -441,6 +453,11 @@ struct CompanionUpdateLease {
             if phone.waitForPhoneInstaller {
                 phase = pendingInstallPhase(phone, version: bundled?.versionName ?? "")
                 return
+            }
+            if phone.installState == nil || phone.installState == .unknown,
+                [.awaitingPhoneConsent, .blockedInstallPermission, .installing].contains(phase)
+            {
+                phase = .idle
             }
             decision = .skippedBundleUnavailable
             guard let manifest = bundled else { return }
@@ -501,15 +518,21 @@ struct CompanionUpdateLease {
     }
 
     private func reconcileInstall(_ phone: CompanionUpdatePhone, manualRetry: Bool = false) throws -> Bool {
-        guard var entry = try reconciliationStore.entry(for: phone.deviceID),
-            !phone.hasADB || (entry.outcome == .rejected && !phone.replacesPendingConsent)
+        guard var entry = try reconciliationStore.entry(for: phone.deviceID) else { return false }
+        let installed =
+            phone.appPackage == entry.manifest.packageName && (phone.appVersionCode ?? 0) >= entry.manifest.versionCode
+        let resourceID = entry.stagedPath.flatMap { InstallerCleanupJournal.gatewayResource($0)?.id }
+        let failure = phone.installFailure(resourceID: resourceID)
+        guard
+            !phone.hasADB || installed || failure != nil
+                || (entry.outcome == .rejected && !phone.replacesPendingConsent)
         else { return false }
         let deliveredBeforeFailure = entry.outcome == .failed && entry.stagedPath?.hasPrefix("c7:") == true
         guard [.delivered, .committed, .completed, .rejected].contains(entry.outcome) || deliveredBeforeFailure else {
             return false
         }
         if [.completed, .rejected].contains(entry.outcome), bundled != entry.manifest { return false }
-        if phone.appPackage == entry.manifest.packageName, (phone.appVersionCode ?? 0) >= entry.manifest.versionCode {
+        if installed {
             if entry.outcome == .rejected, entry.stagedPath == nil {
                 phase = .upToDate(entry.manifest.versionName)
                 return true
@@ -541,20 +564,22 @@ struct CompanionUpdateLease {
             }
         } else if entry.outcome == .completed || deliveredBeforeFailure {
             return false
-        } else if let failure = phone.installFailure(
-            resourceID: entry.stagedPath.flatMap({ InstallerCleanupJournal.gatewayResource($0)?.id }))
-        {
+        } else if let failure {
+            if phone.hasUSB, phone.automaticUpdates, !manualRetry, entry.outcome == .committed,
+                entry.lastAutomaticContext != automaticContext(phone),
+                !phone.rejected(entry.manifest, resourceID: resourceID)
+            {
+                phase = .failed(message(for: failure))
+                return false
+            }
             entry.outcome = .failed
             entry.stagedPath = nil
+            entry.lastAutomaticContext = automaticContext(phone)
+            entry.lastFailure = message(for: failure)
             try reconciliationStore.save(entry)
             phase = .failed(message(for: failure))
-            return false
-        } else if phone.rejected(
-            entry.manifest,
-            resourceID: entry.stagedPath.flatMap {
-                InstallerCleanupJournal.gatewayResource($0)?.id
-            }) || entry.outcome == .rejected
-        {
+            if manualRetry { return false }
+        } else if phone.rejected(entry.manifest, resourceID: resourceID) || entry.outcome == .rejected {
             entry.outcome = .rejected
             try reconciliationStore.save(entry)
             if manualRetry { return false }
@@ -671,9 +696,17 @@ struct CompanionUpdateLease {
         }
         if automatic || resumingManual {
             do {
-                guard let phone = environment.connectedPhone(), let manifest = bundled,
-                    try reserveAutomaticAttempt(phone, manifest: manifest)
-                else { return }
+                guard let phone = environment.connectedPhone(), let manifest = bundled else { return }
+                guard try reserveAutomaticAttempt(phone, manifest: manifest) else {
+                    if phase == .idle, let entry = try reconciliationStore.entry(for: phone.deviceID),
+                        entry.manifest == manifest,
+                        ![.committed, .completed].contains(entry.outcome), entry.automaticRetrySuppressed != true,
+                        let failure = entry.lastFailure
+                    {
+                        phase = .failed(failure)
+                    }
+                    return
+                }
             } catch {
                 phase = .failed(message(for: error))
                 return
@@ -702,7 +735,9 @@ struct CompanionUpdateLease {
             if self.interruptionCause as? ReconciliationError == .metered {
                 self.requiresMeteredConsent = !self.automaticAttempt
             }
-            if self.phase == .awaitingPhoneConsent || self.phase == .blockedInstallPermission {
+            if self.phase == .awaitingPhoneConsent || self.phase == .blockedInstallPermission
+                || self.interruptionCause as? ReconciliationError == .adbAvailable
+            {
                 self.reconcileConnectedPhone()
             }
         }
@@ -711,26 +746,25 @@ struct CompanionUpdateLease {
     private func reserveAutomaticAttempt(_ phone: CompanionUpdatePhone, manifest: CompanionUpdateManifest) throws
         -> Bool
     {
-        let fields = [
-            phone.connectionID ?? "", String(describing: phone.route),
-            String(phone.needsMeteredConsent), String(phone.automaticUpdates), String(phone.allowMeteredUpdates),
-            String(phone.supportsPackageInstaller), String(describing: phone.updateDeliveryAuthorized),
-        ]
-        let context = SHA256.hash(data: Data(fields.joined(separator: "\u{0}").utf8))
-            .map { String(format: "%02x", $0) }.joined()
+        let context = automaticContext(phone)
         let previous = try reconciliationStore.entry(for: phone.deviceID).flatMap { $0.manifest == manifest ? $0 : nil }
         let staged = previous?.unsubmittedResource != nil
         let manual = staged && previous?.automaticAttempts == 0
         if var previous {
+            let retryOnUSB =
+                phone.hasUSB && previous.outcome == .committed
+                && phone.installFailure(
+                    resourceID: previous.stagedPath.flatMap { InstallerCleanupJournal.gatewayResource($0)?.id }) != nil
+            if retryOnUSB { previous.outcome = .failed }
             if phone.hasADB, previous.stagedPath?.hasPrefix("c7:") == true,
                 previous.outcome == .committed || (previous.outcome == .rejected && phone.replacesPendingConsent)
             {
                 return true
             }
             guard staged || ![.delivered, .committed, .completed, .rejected].contains(previous.outcome),
-                previous.automaticRetrySuppressed != true, (previous.automaticAttempts ?? 1) < 3
+                previous.automaticRetrySuppressed != true
             else { return false }
-            if !staged, previous.lastAutomaticContext == nil {
+            if !staged, !retryOnUSB, previous.lastAutomaticContext == nil {
                 previous.lastAutomaticContext = context
                 previous.automaticAttempts = previous.automaticAttempts ?? 1
                 if previous.outcome == .interrupted { previous.automaticRetrySuppressed = true }
@@ -738,13 +772,29 @@ struct CompanionUpdateLease {
                 return false
             }
             guard manual || previous.lastAutomaticContext != context else { return false }
+            if (previous.automaticAttempts ?? 1) >= 3, let last = previous.lastAutomaticAttempt,
+                abs(wallNow().timeIntervalSince(last)) < 86_400
+            {
+                return false
+            }
         }
         try reconciliationStore.save(
             .init(
                 deviceID: phone.deviceID, manifest: manifest,
                 outcome: staged ? .delivered : .transferring, stagedPath: staged ? previous?.stagedPath : nil,
-                automaticAttempts: (previous?.automaticAttempts ?? 0) + 1, lastAutomaticContext: context))
+                automaticAttempts: min(3, (previous?.automaticAttempts ?? 0) + 1), lastAutomaticContext: context,
+                lastAutomaticAttempt: wallNow()))
         return true
+    }
+
+    private func automaticContext(_ phone: CompanionUpdatePhone) -> String {
+        let fields = [
+            phone.connectionID ?? "", String(describing: phone.route),
+            String(phone.needsMeteredConsent), String(phone.automaticUpdates), String(phone.allowMeteredUpdates),
+            String(phone.supportsPackageInstaller), String(describing: phone.updateDeliveryAuthorized),
+        ]
+        return SHA256.hash(data: Data(fields.joined(separator: "\u{0}").utf8))
+            .map { String(format: "%02x", $0) }.joined()
     }
 
     func cancel() {
@@ -941,6 +991,7 @@ struct CompanionUpdateLease {
                         timeout: Self.installTimeout(capabilities: gateway.connection.capabilities))
                 } catch let GatewayError.rejected(code) {
                     installStarted = false
+                    if code == .corrupt || code == .not_found { deliveredPath = nil }
                     throw GatewayError.rejected(code)
                 } catch {
                 }
@@ -1084,11 +1135,22 @@ struct CompanionUpdateLease {
             phase = .completed(manifest.versionName)
         } catch {
             let cause = interruptionCause ?? error
-            if case ReconciliationError.failed = cause {
+            let failureContext: String?
+            if case ReconciliationError.failed(_, let context) = cause {
                 installStarted = false
                 deliveredPath = nil
+                if automaticAttempt, let phone = environment.connectedPhone(), phone.hasUSB, phone.automaticUpdates,
+                    phone.deviceID == attemptDeviceID, phone.installFailure(resourceID: submissionResourceID) != nil
+                {
+                    failureContext = nil
+                    interruptionCause = ReconciliationError.adbAvailable
+                } else {
+                    failureContext = context
+                }
+            } else {
+                failureContext = nil
             }
-            let awaitingInstallResult = installStarted || deliveredPath != nil && submissionResourceID == nil
+            let unsubmitted = !installStarted && deliveredPath != nil && submissionResourceID == nil
             let error: Error =
                 if case PhoneHoldError.held = cause {
                     CompanionUpdateBlocker.phoneHeld
@@ -1131,7 +1193,7 @@ struct CompanionUpdateLease {
                                 ? .rejected
                                 : installStarted
                                     ? .committed
-                                    : awaitingInstallResult
+                                    : unsubmitted
                                         ? .delivered
                                         : preservedTransfer
                                             ? .paused
@@ -1141,9 +1203,13 @@ struct CompanionUpdateLease {
                             stagedPath: installStarted
                                 ? remotePath ?? deliveredPath ?? reconciliationStore.entry(for: device)?.stagedPath
                                 : deliveredPath,
-                            verificationStopped: awaitingInstallResult && error is CancellationError ? true : nil,
-                            automaticRetrySuppressed: !awaitingInstallResult && error is CancellationError
-                                && interruptionCause == nil ? true : nil))
+                            verificationStopped: installStarted && error is CancellationError ? true : nil,
+                            lastAutomaticContext: failureContext,
+                            automaticRetrySuppressed: !installStarted && error is CancellationError
+                                && interruptionCause == nil ? true : nil,
+                            lastFailure: error is CancellationError || error as? ReconciliationError == .metered
+                                ? nil
+                                : routeRefused ? Self.routeRefusalMessage : message(for: error)))
                 } catch {
                     await lease?.release()
                     phase = .failed(L10n.render("업데이트 정보를 저장하지 못했습니다. 다시 연결한 뒤 시도해 주세요."))
@@ -1170,13 +1236,16 @@ struct CompanionUpdateLease {
                 phase = automaticAttempt ? .waitingForUnmetered : .idle
                 return
             }
-            if awaitingInstallResult && error is CancellationError { cancellationOutcome = .verificationStopped }
+            if installStarted && error is CancellationError { cancellationOutcome = .verificationStopped }
             if terminalRejection {
                 gatewayFailure = nil
                 phase = .failed(Self.phoneRejectionMessage)
                 return
             }
-            if awaitingInstallResult {
+            let phoneIsAsking =
+                unsubmitted && !(error is CancellationError)
+                && [.pendingConsent, .blockedPermission, .installing].contains(live?.installState)
+            if installStarted || phoneIsAsking {
                 if error is CancellationError {
                     cancellationOutcome = .verificationStopped
                     phase = .unknownOutcome(targetManifest?.versionName ?? "")
@@ -1344,7 +1413,7 @@ struct CompanionUpdateLease {
                     throw ReconciliationError.adbAvailable
                 }
                 if let failure = phone.installFailure(resourceID: resourceID) {
-                    throw ReconciliationError.failed(failure)
+                    throw ReconciliationError.failed(failure, context: automaticContext(phone))
                 }
             }
             if let phone = environment.connectedPhone(), phone.deviceID == deviceID, phone.installState != nil {
@@ -1478,7 +1547,7 @@ struct CompanionUpdateLease {
         case let known as ProductError: return known.localizedDescription
         case let known as RelayADBTunnelError: return known.localizedDescription
         case let known as GatewayError: return CompanionUpdateStatusPresentation.failure(known)
-        case ReconciliationError.failed(let failure): return failure.localizedDescription
+        case ReconciliationError.failed(let failure, _): return failure.localizedDescription
         case BulkTransferError.remote(.space):
             return CompanionUpdateError.installRejected("INSTALL_FAILED_INSUFFICIENT_STORAGE").localizedDescription
         case BulkTransferError.remote(.corrupt): return CompanionUpdateError.remoteHashMismatch.localizedDescription

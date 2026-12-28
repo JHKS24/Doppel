@@ -88,7 +88,7 @@ internal class V4DoppAnswer(activity: Activity, ui: ProductComponents, private v
             is HelperProposalItem.State.AutoApplied -> applied(proposal, state.result)
             is HelperProposalItem.State.Undone -> {
                 add(words(proposal.title))
-                add(ui.caption(UiText.format("{0}, 되돌렸어요", HelperWords.time(state.atMillis))).numbers())
+                add(ui.caption(UiText.format("{0}, 되돌렸어요", HelperWords.time(state.atMillis, twentyFour))).numbers())
             }
             else -> ready(proposal, state)
         }
@@ -116,7 +116,7 @@ internal class V4DoppAnswer(activity: Activity, ui: ProductComponents, private v
 
     private fun LinearLayout.applied(proposal: HelperProposalItem, result: HelperAppliedResult) {
         add(words(result.title))
-        val time = HelperWords.time(result.atMillis)
+        val time = HelperWords.time(result.atMillis, twentyFour)
         add(ui.caption(result.detail?.let { "$time, $it" } ?: time).numbers())
         result.verification?.let { add(verification(it), top = 8) }
         if (result.undo == HelperOperationUndo.Working) {

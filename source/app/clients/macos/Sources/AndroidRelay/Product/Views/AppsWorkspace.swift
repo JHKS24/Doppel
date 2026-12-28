@@ -147,7 +147,7 @@ struct AppsWorkspace: View {
             isSelected: model.selected == app.id && inRecent == recent,
             isFocused: gridFocused, isOpening: model.launches.feedback[app.packageName]?.phase == .opening,
             showsError: model.launches.showsError(app.packageName), canLaunch: model.access.canLaunch,
-            developer: model.developer,
+            developer: model.developer, isConnected: model.access.isConnected,
             failureDetail: AppWindowIssue.detail(root.appWindows.packageStates[app.packageName]),
             progressDetail: AppWindowIssue.progress(root.appWindows.packageStates[app.packageName]),
             select: {

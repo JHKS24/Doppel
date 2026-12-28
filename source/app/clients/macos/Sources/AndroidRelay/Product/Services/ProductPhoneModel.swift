@@ -43,7 +43,7 @@ import Foundation
     @Published var calls: [CallHistoryPayload] = [] {
         didSet {
             recentGroups = nil
-            if oldValue != calls { callDirectory.invalidate() }
+            if oldValue != calls { callDirectory.invalidate(callsOnly: true) }
             for call in calls { rememberPhoneNumberIdentity(call.phoneNumberIdentity) }
         }
     }
@@ -78,6 +78,7 @@ import Foundation
     var draftWriteDelay: Duration = MessagePolicy.draftWriteDelay
     let unselectedDraftKey = "unselected"
     let newMessageDraftKey = "compose"
+    let newMessageComposition = MessageCompositionCommitter()
     @Published private(set) var helperHandoff: (id: UUID, link: URL, result: PhoneLauncher.HandoffResult?)?
     func handOffToParent(_ url: URL) {
         let id = UUID()
@@ -139,6 +140,11 @@ import Foundation
     }
     private let seenDefaults: UserDefaults?
     private let seenDefaultsKey = "phone.localSeen.v1"
+    @Published var openingThread: (device: String, thread: AndroidMessageThread)?
+    @Published var readUndo: MessageReadUndo? { didSet { if readUndo == nil { phoneReadWait.finish() } } }
+    let phoneReadWait = PhoneReadWait()
+    var mixedAdThreads: [String: AndroidMessageThread] = [:]
+    @Published var phoneReads = PhoneReadAttempt()
     var messagesVisible = false
     var recentGroups:
         (withMessages: Bool, country: String?, language: AppLanguage, calendar: Calendar, groups: [RecentGroup])?
@@ -148,7 +154,7 @@ import Foundation
         didSet { cancelSelectionRead() }
     }
     var latestID: String?
-    var receiptConnectionWasReady = false
+    var messagesWereAvailable = false
     var waitingReceiptIDs: [String] = []
     var receiptTasks: [String: Task<Void, Never>] = [:]
     var actionReceiptCheckTasks: [String: Task<ActionReceiptResult, Never>] = [:]
@@ -167,6 +173,7 @@ import Foundation
     @Published var messageJournalRecoveryNotice: MessageJournalRecoveryNotice?
     let messageJournal: MessageJournalStore?
     var removedMessageDevices = Set<String>()
+    var replacedMessageDevices: (String) -> [String] = { _ in [] }
     var messageStateDevice: String?
     var journalDevice: String?
     var journalWriteTask: Task<Void, Never>?
@@ -239,13 +246,17 @@ import Foundation
     var messageHistoryCache: [String: CachedHistory] = [:] {
         didSet { messageThreadIndex.invalidateUnread() }
     }
-    var messageHistoryWrites: [String: UUID] = [:]
+    var messageHistoryWrites: [String: (id: UUID, history: CachedHistory)] = [:]
     var measureMessageHistory: @Sendable ([AndroidTextMessage]) throws -> Int = { try JSONEncoder().encode($0).count }
     var messageHistoryLRU: [String] = []
     var selectedHistoryScope: ReadCacheScope?
     var selectedHistoryFreshness: SnapshotFreshness?
     var selectedHistoryGeneration: UUID?
     var callHistoryRetryCount = 0
+    var callHistoryFailedAt: TimeInterval = -.infinity
+    var callHistoryRecoveryAllowed: Bool {
+        callHistoryRetryCount < 3 || ProcessInfo.processInfo.systemUptime - callHistoryFailedAt >= 30
+    }
     var callHistoryAttemptedRevision: Int64?
     var callHistoryRetryTask: Task<Void, Never>?
     struct ContactReadScope: Equatable {
@@ -264,6 +275,17 @@ import Foundation
         let expectedIdentity: CallIdentity?
         var outcome: CallCommandOutcome
         var receiptResult: ActionReceiptResult = .unknown
+
+        func matchesDial(_ state: ProductCallState, device: String?) -> Bool {
+            guard deviceID == device else { return false }
+            guard let expectedIdentity else { return state.identity == nil }
+            if state.state == .idle { return state.identity == expectedIdentity }
+            guard state.state == .active, let current = state.identity,
+                current.sourceEpoch == expectedIdentity.sourceEpoch,
+                let previous = Int64(expectedIdentity.generation), previous < Int64.max
+            else { return false }
+            return Int64(current.generation) == previous + 1
+        }
     }
     @Published var callCommands: [String: CallCommandOperation] = [:]
     @Published var callCommandRequestID: String?
@@ -272,6 +294,7 @@ import Foundation
     enum DialPlace: Equatable { case home, messageList, conversation(String) }
     @Published var dialPlace: DialPlace?
     @Published var revealedCaller: String?
+    @Published var revealedContact: String?
     @Published var revealsMissedCalls = false
     var callCommandResultSeen: (attempt: Int, state: ProductCallState.State?)?
     @Published var callCommandOutcome: CallCommandOutcome = .idle {
@@ -310,10 +333,12 @@ import Foundation
     var callObservedAtUptime: TimeInterval?
     var callRingingStartedAt: Date?
     var callRingingObservedAt: Date?
+    var callQuietAt: Date?
+    var callRingingAfter: Date?
     var callHistoryAtRing = Set<String>()
     typealias MissedCallCandidate = (
         identity: CallIdentity?, previousIDs: Set<String>, number: String,
-        dates: [Date], expiresAt: TimeInterval?
+        dates: [Date], expiresAt: TimeInterval?, after: Date?
     )
     var missedCallCandidates: [MissedCallCandidate] = []
     var onConfirmedMissedCall: ((CallHistoryPayload) -> Void)?
@@ -409,8 +434,9 @@ import Foundation
         receiptTasks.removeAll()
         waitingReceiptIDs.removeAll()
         sendDetails = [:]
-        receiptConnectionWasReady = false
+        messagesWereAvailable = false
         cancelSelectionRead()
+        forgetReads()
         draftKeys = []
         threadsComplete = false
         messagesComplete = false
@@ -467,6 +493,8 @@ import Foundation
         callObservedAtUptime = nil
         callRingingStartedAt = nil
         callRingingObservedAt = nil
+        callQuietAt = nil
+        callRingingAfter = nil
         callHistoryAtRing = []
         missedCallCandidates = []
         refreshingMessages = false
@@ -530,16 +558,6 @@ import Foundation
                 || (contactRevision == nil && contactsLoadState != .permissionRequired)
         else { return }
         reconcileVisibility(status)
-        Task { [weak self] in
-            guard let self, messagesVisible, threadsLoadState == .failed, !refreshingMessages else { return }
-            await refreshMessages()
-        }
-        Task { [weak self] in
-            guard let self, callsLoadState == .failed, !readingCalls,
-                callHistoryRetryCount < 3, callHistoryRetryTask == nil
-            else { return }
-            await refreshCalls()
-        }
     }
     func rosterTerms(_ status: ProductStatus?, policy: ProductPolicy) -> [String] {
         [
@@ -557,10 +575,8 @@ import Foundation
         if let retainedReadDevice, let device = status?.deviceID, retainedReadDevice != device { reset() }
         if let device = status?.deviceID { retainedReadDevice = device }
         let connected = policy.connectionPermitted && status?.connected == true
-        if !connected || status?.eventDrivenUpdates != true {
-            messageContentVerified = false
-            callContentVerified = false
-        }
+        if !connected || status?.observesContentChanges(messages: true) != true { messageContentVerified = false }
+        if !connected || status?.observesContentChanges(messages: false) != true { callContentVerified = false }
         let messagesAllowed =
             connected && policy.permits(.messages) && status?.policy["messages"] == true
             && status?.messagesReady == true
@@ -603,6 +619,7 @@ import Foundation
             revokeOfflineMessages()
             generation = UUID()
             cancelSelectionRead()
+            forgetReads()
             lastMessagePagedPush = nil
             threadSnapshotVersion += 1
             threads = []
@@ -637,7 +654,8 @@ import Foundation
             threadsComplete = false
             messagesComplete = false
             threadsLoadState = threads.isEmpty ? .notRequested : .loaded
-            messagesLoadState = selected == nil || !messagesCapturedComplete ? .notRequested : .loaded
+            messagesLoadState =
+                selected == nil || (!messagesCapturedComplete && messages.isEmpty) ? .notRequested : .loaded
         }
         let contactsAllowed = (callsAllowed || messagesAllowed) && status?.contactsReady == true
         let contactsDenied =
@@ -692,6 +710,28 @@ import Foundation
         }
         if connected && !readConnectionWasAvailable { callHistoryRetryCount = 0 }
         readConnectionWasAvailable = connected
+        if messagesAllowed && !messagesWereAvailable {
+            if messagesVisible, service.activeTransport == .mobileData {
+                Task { [weak self, contextGeneration] in
+                    guard let self else { return }
+                    if refreshingMessages { await withCheckedContinuation { messageRefreshWaiters.append($0) } }
+                    guard self.contextGeneration == contextGeneration, messagesVisible,
+                        service.activeTransport == .mobileData,
+                        service.allows(.messages)
+                    else { return }
+                    if threadsAreStale || threadsLoadState == .notRequested {
+                        await refreshMessages()
+                    } else if messagesAreStale {
+                        await readSelectedMessages(changed: true, automatic: true)
+                    }
+                }
+            }
+            Task { [weak self] in
+                await self?.restoreMessagesIfNeeded()
+                self?.resumeMessageReceipts()
+            }
+        }
+        messagesWereAvailable = messagesAllowed
         if contactsAllowed,
             contactRevision == nil
                 || (status?.contactsRevisionV2.map { Int64($0.revision) ?? 0 } ?? contactRevision) != contactRevision
@@ -699,27 +739,23 @@ import Foundation
         {
             Task { [weak self] in await self?.refreshContacts() }
         }
-        if messagesAllowed && !receiptConnectionWasReady {
-            receiptConnectionWasReady = true
-            Task { [weak self] in
-                await self?.restoreMessagesIfNeeded()
-                self?.resumeMessageReceipts()
-            }
-        } else if !messagesAllowed {
-            receiptConnectionWasReady = false
-        }
         if messagesAllowed, service.activeTransport == .local, status?.messageRevision != nil,
             (readCacheScope(messages: true).map { $0 != messageInventoryScope }
                 ?? (localMessageCapturedRevision != status?.messageRevision
                     || localMessageCapturedEpoch != status?.subscriptionsSourceEpoch))
         {
             Task { [weak self] in await self?.refreshMessages(includeHistory: self?.messagesVisible == true) }
+        } else if threadsLoadState == .failed {
+            Task { [weak self] in
+                guard let self, messagesVisible, threadsLoadState == .failed, !refreshingMessages else { return }
+                await refreshMessages()
+            }
         }
         if messagesAllowed, messagesVisible, messagesLoadState == .failed {
             Task { [weak self] in await self?.readSelectedMessages(automatic: true) }
         }
-        guard service.activeTransport == .local else { return }
-        if callsAllowed, status?.callsReady == true, let next = status?.callRevision,
+        guard callsAllowed, status?.callsReady == true else { return }
+        if service.activeTransport == .local, let next = status?.callRevision,
             (readCacheScope(messages: false).map { $0 != callInventoryScope }
                 ?? (localCallRevision != status?.callRevision
                     || localCallCapturedEpoch != status?.subscriptionsSourceEpoch))
@@ -729,8 +765,15 @@ import Foundation
                 callHistoryRetryTask?.cancel()
                 callHistoryRetryTask = nil
             }
-            if callHistoryRetryCount < 3, callHistoryRetryTask == nil {
+            if callHistoryRecoveryAllowed, callHistoryRetryTask == nil {
                 Task { [weak self] in await self?.refreshCalls() }
+            }
+        } else if callsLoadState == .failed {
+            Task { [weak self] in
+                guard let self, callsLoadState == .failed, !readingCalls,
+                    callHistoryRecoveryAllowed, callHistoryRetryTask == nil
+                else { return }
+                await refreshCalls()
             }
         }
     }

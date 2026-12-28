@@ -10,7 +10,7 @@ internal class GoogleVideoAdaptation(private val maximumSize: Int, nowMillis: Lo
     private var previousDelay: Double? = null
     var intervalQueueMillis: Double? = null
         private set
-    val currentSize: Int get() = when (level) {
+    private fun size(at: Int) = when (at) {
         4 -> maxOf(minOf(maximumSize, 1280), maximumSize * 3 / 4)
         5 -> maxOf(minOf(maximumSize, 1280), maximumSize * 2 / 3)
         else -> maximumSize
@@ -22,7 +22,11 @@ internal class GoogleVideoAdaptation(private val maximumSize: Int, nowMillis: Lo
         5 -> 15
         else -> maximumFPS
     })
+    val currentSize: Int get() = size(level)
     val currentFPS: Int get() = fps(level)
+
+    private fun nextLevel(steps: IntProgression) =
+        steps.firstOrNull { fps(it) != currentFPS || size(it) != currentSize }
 
     private fun breakWindow() {
         healthySince = null; pressureSince = null
@@ -39,34 +43,40 @@ internal class GoogleVideoAdaptation(private val maximumSize: Int, nowMillis: Lo
         val oldPackets = previousPackets
         val oldDelay = previousDelay
         previousPackets = packets; previousDelay = totalDelaySeconds
-        if (oldPackets == null || oldDelay == null || packets <= oldPackets || totalDelaySeconds < oldDelay) {
+        if (oldPackets == null || oldDelay == null || packets < oldPackets || totalDelaySeconds < oldDelay) {
             intervalQueueMillis = null; breakWindow()
+            return false
+        }
+        if (packets == oldPackets) {
+            intervalQueueMillis = null
+            pressureSince = null
             return false
         }
         val count = packets - oldPackets
         val queue = (totalDelaySeconds - oldDelay) * 1_000 / count
         intervalQueueMillis = queue
         val congested = queue >= 40
-        val oldLevel = level
         if (congested) {
             healthySince = null
+            val next = nextLevel(level + 1..5) ?: return false
             if (pressureSince == null) pressureSince = nowMillis
-            val hold = if (level < 3) 4_000 else 8_000
-            if (nowMillis - pressureSince!! >= hold && nowMillis - changedAt >= hold &&
-                level < 5) {
-                level++; pressureSince = nowMillis
-            }
+            val hold = if (next <= 3) 4_000 else 8_000
+            if (nowMillis - pressureSince!! < hold || nowMillis - changedAt < hold) return false
+            level = next
+            pressureSince = nowMillis
         } else {
             pressureSince = null
-            val canRestore = level > 0 && queue <= 15
-            if (canRestore) {
-                if (healthySince == null) healthySince = nowMillis
-                if (nowMillis - healthySince!! >= 2_000 && nowMillis - changedAt >= 2_000) {
-                    level--; healthySince = nowMillis
-                }
-            } else healthySince = null
+            if (queue > 15) {
+                healthySince = null
+                return false
+            }
+            val next = nextLevel(level - 1 downTo 0) ?: return false
+            if (healthySince == null) healthySince = nowMillis
+            if (nowMillis - healthySince!! < 2_000 || nowMillis - changedAt < 2_000) return false
+            level = next
+            healthySince = nowMillis
         }
-        if (level != oldLevel) changedAt = nowMillis
-        return level != oldLevel
+        changedAt = nowMillis
+        return true
     }
 }

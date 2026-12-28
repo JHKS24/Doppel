@@ -238,11 +238,13 @@ extension AsyncThrowingStream where Element == Data, Failure == Error {
 struct HelperReplay: Sendable {
     private var providerOutput = [HelperJSON]()
     private var appFacts = [HelperJSON]()
+    let displayedAnswers: [HelperJSON]
+    init(displayedAnswers: [HelperJSON] = []) { self.displayedAnswers = displayedAnswers }
     mutating func appendProviderOutput(_ items: [HelperJSON]) { providerOutput += items }
     mutating func appendAppFacts(_ items: [HelperJSON]) { appFacts += items }
     func containsProviderOutput(_ item: HelperJSON) -> Bool { providerOutput.contains(item) }
-    func containsCallID(_ id: String) -> Bool {
-        providerOutput.contains { $0["type"].string == "function_call" && $0["call_id"].string == id }
+    func toolName(for id: String) -> String? {
+        providerOutput.last { $0["type"].string == "function_call" && $0["call_id"].string == id }?["name"].string
     }
     func carriedToolFacts(_ history: [HelperJSON]) -> [HelperJSON] {
         history.flatMap { item -> [HelperJSON] in
@@ -262,7 +264,7 @@ struct HelperReplay: Sendable {
         }
     }
     func input(_ history: [HelperJSON]) -> [HelperJSON] {
-        history.map { item in
+        HelperHistory.redacted(history, answers: displayedAnswers) { item in
             if providerOutput.contains(item) || appFacts.contains(item) { return item }
             let masked = HelperAttachmentReference.preservingIdentity(
                 item, in: HelperSecretRedaction.applyProviderInput(item))
@@ -507,7 +509,11 @@ struct HelperRequestBuilder {
         if status == 401 { return (.planSignInRequired, false) }
         if status == 403 { return (.forbidden, false) }
         if (500...599).contains(status) { return (.serverUnavailable, true) }
-        return failure(status: status, error: error)
+        let result = failure(status: status, error: error)
+        let namesCredit =
+            ["credit_balance_exhausted", "insufficient_quota"].contains(code)
+            || error["error"]["type"].string == "insufficient_quota"
+        return result.0 == .creditExhausted && !namesCredit ? (.rateLimited, false) : result
     }
     static func failure(status: Int, error: HelperJSON) -> (HelperError, Bool) {
         let code = error["error"]["code"].string ?? ""

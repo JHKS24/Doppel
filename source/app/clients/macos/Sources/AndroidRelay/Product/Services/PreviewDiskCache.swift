@@ -30,7 +30,6 @@ actor PreviewDiskCache {
     }
     private var directoryPaths: [String]?
     private var budget: Int
-    private let maximumFiles: Int
     private var idleLifetime: TimeInterval
     private let now: @Sendable () -> Date
     private var automaticCleanup = true
@@ -71,15 +70,13 @@ actor PreviewDiskCache {
         let data: Data
     }
     init(
-        directory: URL? = nil, budget: Int? = nil,
-        maximumFiles: Int = 4096, idleLifetime: TimeInterval? = nil,
+        directory: URL? = nil, budget: Int? = nil, idleLifetime: TimeInterval? = nil,
         resolveRoot: (@Sendable () -> URL?)? = nil, now: @escaping @Sendable () -> Date = { Date() }
     ) {
         var savedRoot = resolveRoot
         self.persistentPolicy = directory == nil && budget == nil && idleLifetime == nil
         self.directory = directory ?? Self.defaultDirectory
         self.budget = max(0, budget ?? 128 * 1_024 * 1_024)
-        self.maximumFiles = max(0, maximumFiles)
         self.idleLifetime = max(0, idleLifetime ?? 7 * 24 * 60 * 60)
         self.now = now
         warm.countLimit = 64
@@ -495,10 +492,9 @@ actor PreviewDiskCache {
         }
         lastClock = date
         while let key = oldest, let entry = entries[key] {
-            guard
-                (automaticCleanup && date.timeIntervalSince(entry.used) >= idleLifetime) || entries.count > maximumFiles
-                    || bytes > budget
-            else { break }
+            guard (automaticCleanup && date.timeIntervalSince(entry.used) >= idleLifetime) || bytes > budget else {
+                break
+            }
             try erase(key)
         }
     }

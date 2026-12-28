@@ -14,15 +14,18 @@ struct DoppUsagePanel: View {
         self.account = account
         self.accounts = accounts
         billing = accounts.billing
-        _limit = State(initialValue: accounts.billing.limit(account.id).map { String($0) } ?? "")
+        _limit = State(initialValue: accounts.billing.limit(account.id).map { String(describing: $0) } ?? "")
     }
 
     private func dollars(_ n: Double) -> String {
         n.formatted(.currency(code: "USD").precision(.fractionLength(2...4)).locale(L10n.language.locale))
     }
 
-    private var amount: Double? { Double(limit.trimmingCharacters(in: .whitespacesAndNewlines)) }
-    private var valid: Bool { limit.isEmpty || amount.map { $0.isFinite && $0 > 0 } == true }
+    private var amount: Decimal? {
+        let value = limit.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Double(value)?.isFinite == true ? Decimal(string: value) : nil
+    }
+    private var valid: Bool { limit.isEmpty || amount.map { $0 > 0 } == true }
 
     var body: some View {
         let month = billing.month(account.id)
@@ -44,11 +47,14 @@ struct DoppUsagePanel: View {
                         Spacer()
                         Text(
                             month.missing > 0 && month.missing == month.requests
-                                ? L10n.render("단가 미확인") : dollars(month.cost)
+                                ? L10n.render("단가 미확인") : dollars(NSDecimalNumber(decimal: month.cost).doubleValue)
                         )
                         .font(.title2.monospacedDigit())
                     }
-                    if let amount, valid { ProgressView(value: min(1, month.cost / amount)).tint(.accentColor) }
+                    if let amount, valid {
+                        ProgressView(value: NSDecimalNumber(decimal: min(1, month.cost / amount)).doubleValue).tint(
+                            .accentColor)
+                    }
                     LabeledContent(L10n.render("이 연결의 월 한도 (USD)")) {
                         TextField("", text: $limit, prompt: Text(L10n.render("한도 없음")))
                             .labelsHidden().accessibilityLabel(L10n.render("이 연결의 월 한도 (USD)"))

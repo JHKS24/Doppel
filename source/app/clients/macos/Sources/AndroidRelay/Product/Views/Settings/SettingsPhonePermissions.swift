@@ -3,6 +3,11 @@ import AndroidRelayCore
 extension ProductStatus {
     var dialAccessGranted: Bool? { callCapabilities?.dial }
     var nearbyAccessGranted: Bool? { callCapabilities?.headset ?? (bluetoothAudio?.available == true ? true : nil) }
+    var callHistoryAccessGranted: Bool { callsReady && callCapabilities?.history != false }
+}
+
+extension ProductService {
+    var needsCallHistoryPermission: Bool { isConnected && status?.callHistoryAccessGranted == false }
 }
 
 enum SettingsPhonePermissionState: Equatable {

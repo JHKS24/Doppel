@@ -3,6 +3,8 @@
     <string name="notification_access_label">Android Relay 알림 연결</string>
     <string name="find_phone_detail">Doppel의 폰 찾기 알림이에요.\n60초 뒤 자동으로 멈춰요.</string>
     <string name="relay_channel_name">Mac 연결 상태</string>
+    <string name="phone_off_inexact">정확한 알람을 허용하지 않아 정한 시각보다 늦게 켜질 수 있어요.</string>
+    <string name="phone_off_delayed">{0}보다 늦게 켜질 수 있어요.</string>
     <string name="resource_disk_read">디스크 읽기</string>
     <string name="resource_disk_write">디스크 쓰기</string>
     <string name="resource_io_measured_total">측정 합계</string>

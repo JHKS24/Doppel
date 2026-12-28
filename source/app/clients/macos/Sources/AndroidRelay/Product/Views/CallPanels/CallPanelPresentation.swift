@@ -15,7 +15,7 @@ enum CallPanelAudioRoute: Equatable, Sendable {
 
     var incomingLine: String {
         switch self {
-        case .phoneHeadset: L10n.render("폰에 무선 이어폰이 연결되어 있어 폰에서 받아요")
+        case .phoneHeadset: L10n.render("이어폰이 폰에 연결되어 있어 통화 소리는 폰에 둬요")
         case .mac: L10n.render("받으면 Mac 스피커와 마이크를 써요")
         case .phone: L10n.render("받으면 폰으로 통화해요")
         }
@@ -102,15 +102,12 @@ struct IncomingCallPresentation: Equatable, Sendable {
         self.sim = sim
         phoneOnlyReason = callsAllowed ? control?.reason : nil
         isAnswering = preparingAudio
-        answersNow =
-            callsAllowed && self.phoneOnlyReason == nil && route != .phoneHeadset && (preparingAudio || actionPending)
+        answersNow = callsAllowed && self.phoneOnlyReason == nil && (preparingAudio || actionPending)
         canReject = callsAllowed && controlReady && !preparingAudio && !actionPending && phoneOnlyReason == nil
         if !callsAllowed {
             disabledReason = L10n.render("폰을 연결하고 전화 기능을 켜 주세요.")
         } else if let phoneOnlyReason {
             disabledReason = phoneOnlyReason
-        } else if route == .phoneHeadset {
-            disabledReason = L10n.render("이어폰과 엉키지 않게 Mac에서 받기를 꺼 두었어요")
         } else if preparingAudio {
             disabledReason = L10n.render(route == .mac ? "Mac 통화 소리 준비 중" : "전화를 받는 중")
         } else if actionPending {

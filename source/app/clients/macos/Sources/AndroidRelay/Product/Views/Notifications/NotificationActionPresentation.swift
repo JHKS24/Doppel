@@ -3,6 +3,10 @@ import Foundation
 
 enum NotificationRowOperation: Equatable { case dismiss, read, action, reply }
 
+extension ProductCollections.NotificationActionOperation {
+    var rowKind: NotificationRowOperation { action == "notificationAction" ? .action : .dismiss }
+}
+
 enum NotificationOperationNotice: Equatable {
     case checking
     case unconfirmed(NotificationRowOperation)
@@ -11,6 +15,7 @@ enum NotificationOperationNotice: Equatable {
     case delivered
     case lookupUnavailable
     case failed(NotificationRowOperation)
+    case changed, notClearable
     case permission
     case locked
     case unavailable(NotificationRowOperation)
@@ -32,6 +37,10 @@ enum NotificationOperationNotice: Equatable {
             if kind == .action && acknowledged { return .actionRequested }
             return .unconfirmed(kind)
         case .failed?, .storage?:
+            if kind == .dismiss {
+                if operation.receiptResult == .failed(.remote(.stale_action)) { return .changed }
+                if operation.receiptResult == .failed(.remote(.unsupported_operation)) { return .notClearable }
+            }
             return operation.receiptResult == .failed(.remote(.permission)) ? .permission : .failed(kind)
         case .locked?: return .locked
         case .unavailable?, .paused?: return .unavailable(kind)
@@ -57,6 +66,8 @@ enum NotificationOperationNotice: Equatable {
         case .actionRequested: L10n.render("폰에 요청했어요")
         case .delivered: L10n.render("폰 앱에 전달했어요")
         case .lookupUnavailable: L10n.render("이 폰에서는 결과를 확인할 수 없어요")
+        case .changed: L10n.render("알림이 바뀌어 지우지 않았어요")
+        case .notClearable: L10n.render("폰에서 지울 수 없는 알림이에요")
         case .failed(.dismiss): L10n.render("알림을 지우지 못했어요")
         case .failed(.reply): NotificationReplyPresentation.status(.failed)
         case .failed(.read), .failed(.action): L10n.render("이 동작을 실행하지 못했어요")
@@ -77,7 +88,7 @@ enum NotificationOperationNotice: Equatable {
         case .expired: "arrow.clockwise.circle"
         case .locked: "lock"
         case .unconfirmed: "questionmark.circle"
-        case .failed, .permission, .unavailable: "exclamationmark.circle"
+        case .changed, .notClearable, .failed, .permission, .unavailable: "exclamationmark.circle"
         }
     }
 
@@ -92,8 +103,8 @@ enum NotificationOperationNotice: Equatable {
         latest?.state == .expired ? .expired : nil
     }
 
-    func offersDismissRetry(_ kind: NotificationRowOperation?, dismissible: Bool) -> Bool {
-        guard kind == .dismiss, dismissible else { return false }
+    func offersDismissRetry(_ kind: NotificationRowOperation?, dismissible: Bool, action: String? = nil) -> Bool {
+        guard kind == .dismiss, action != "notificationClearAll", dismissible else { return false }
         switch self {
         case .unconfirmed, .failed, .unavailable, .lookupUnavailable: return true
         default: return false
@@ -105,7 +116,8 @@ enum NotificationOperationNotice: Equatable {
         replies: [NotificationReplyOperation]
     ) -> ProductCollections.NotificationActionOperation? {
         operations.values.filter { operation in
-            operation.issue == .unknown && ["notification", "notificationAction"].contains(operation.action)
+            operation.issue == .unknown
+                && ["notification", "notificationAction", "notificationClearAll"].contains(operation.action)
                 && !replies.contains { $0.id == operation.key.requestID }
         }.min { $0.key.requestID < $1.key.requestID }
     }

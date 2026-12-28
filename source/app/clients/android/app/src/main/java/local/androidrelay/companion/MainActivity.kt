@@ -52,8 +52,9 @@ class MainActivity : local.androidrelay.companion.LocalizedActivity() {
         override fun sendClipboard(asked: Boolean) = startActivity(ClipboardActivity.intent(this@MainActivity, asked))
         override fun requestAccess(feature: String?, enabling: Boolean) = this@MainActivity.requestAccess(feature, enabling)
         override fun beginContacts() = permissions.beginContacts(announce = true)
+        override fun beginBluetooth() = permissions.beginBluetooth()
         override fun beginConnectionNotice() = permissions.beginConnectionNotice()
-        override fun askMorePhotos() = ProductPermissions.askMorePhotos(this@MainActivity, MORE_PHOTOS)
+        override fun askMorePhotos() = ProductPermissions.askMorePhotos(this@MainActivity)
         override fun chooseFileAccess() = this@MainActivity.chooseFileAccess(false)
         override fun chooseSystemShare() = this@MainActivity.chooseSystemShare()
         override fun chooseRecentFilesFolder() = this@MainActivity.chooseRecentFilesFolder()
@@ -97,6 +98,7 @@ class MainActivity : local.androidrelay.companion.LocalizedActivity() {
         else if (!refreshQueued) { refreshQueued = true; handler.post(queuedRefresh) }
     }
     private var permissionRequestsWaiting = -1
+    private val permissionFront = local.androidrelay.companion.product.PermissionRequestFront(this)
     private var permissionContinuation: local.androidrelay.companion.product.PermissionRequestContinuation? = null
     private val permissionRequestListener: (List<local.androidrelay.companion.permissions.PermissionRequestRecord>) -> Unit = { rows ->
         val continuationEnded = permissionContinuation?.let {
@@ -172,6 +174,7 @@ class MainActivity : local.androidrelay.companion.LocalizedActivity() {
             permissions.resume()
             local.androidrelay.companion.permissions.PhonePermissionRequests.resume()
             local.androidrelay.companion.permissions.PhonePermissionRequests.addListener(permissionRequestListener)
+            permissionFront.resume()
             shell.resume()
             ProductSignals.presentationOpened()
             handler.post(tick)
@@ -227,6 +230,7 @@ class MainActivity : local.androidrelay.companion.LocalizedActivity() {
 
     override fun onPause() {
         pendingClipboardCapture = null
+        permissionFront.pause()
         local.androidrelay.companion.permissions.PhonePermissionRequests.removeListener(permissionRequestListener)
         getSystemService(ClipboardManager::class.java).removePrimaryClipChangedListener(clipboardListener)
         ProductSignals.removeListener(oneTimeListener)
@@ -441,7 +445,6 @@ class MainActivity : local.androidrelay.companion.LocalizedActivity() {
         private const val PICK_FILE_TREE = 912
         private const val PICK_SYSTEM_SHARE = 913
         private const val ALL_FILES_ACCESS = 914
-        private const val MORE_PHOTOS = 915
         const val ACTION_FIND_MAC = "local.androidrelay.action.FIND_MAC"
         const val ACTION_CAPTURE_CLIPBOARD = "local.androidrelay.action.CAPTURE_CLIPBOARD"
         const val ACTION_PICK_OUTBOUND_FILE = "local.androidrelay.action.PICK_OUTBOUND_FILE"

@@ -1,5 +1,6 @@
 package local.androidrelay.companion.product.v4
 
+import android.os.Build
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -17,7 +18,7 @@ internal class V4SettingsSearch(private val host: V4PageHost, var query: String)
 
     private fun show() {
         val list = results ?: return
-        val found = V4SettingsIndex.find(query)
+        val found = V4SettingsIndex.find(query, Build.VERSION.SDK_INT)
         list.removeAllViews()
         when {
             query.isBlank() -> list.addView(ui.empty(UiText.text("알림, 캐시, 페어링처럼 찾아 보세요.")))

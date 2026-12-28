@@ -86,7 +86,6 @@ import SwiftUI
         root.startDesktopHooks()
         NSApp.setActivationPolicy(.regular)
         if !root.startup.backgroundLaunch && UserWindowActivation.allowed() { NSApp.activate(ignoringOtherApps: true) }
-        Task { await root.startup.startSupervisor() }
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !quitting else { return .terminateLater }

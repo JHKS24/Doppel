@@ -436,8 +436,7 @@ inverse_point(struct sc_point point, struct sc_size size,
 }
 
 static void
-sc_input_manager_process_key(struct sc_input_manager *im,
-                             const SDL_KeyboardEvent *event) {
+process_key_event(struct sc_input_manager *im, const SDL_KeyboardEvent *event) {
     // some key events do not interact with the device, so process the event
     // even if control is disabled
 
@@ -453,8 +452,8 @@ sc_input_manager_process_key(struct sc_input_manager *im,
     bool down = event->type == SDL_EVENT_KEY_DOWN;
     bool repeat = event->repeat;
     bool tracked = event->scancode > 0 && event->scancode < SDL_SCANCODE_COUNT;
-    if (tracked && im->shortcut_mods_down[event->scancode]) {
-        uint16_t original = im->shortcut_mods_down[event->scancode];
+    uint16_t original = tracked ? im->shortcut_mods_down[event->scancode] : 0;
+    if (original) {
         if (!down) {
             mod = original;
             im->shortcut_mods_down[event->scancode] = 0;
@@ -547,6 +546,8 @@ sc_input_manager_process_key(struct sc_input_manager *im,
     }
 
     if (is_shortcut) {
+        if (repeat && original && (sdl_keycode == SDLK_UP || sdl_keycode == SDLK_DOWN)
+                && ((mod ^ original) & SDL_KMOD_SHIFT)) return;
         enum sc_action action = down ? SC_ACTION_DOWN : SC_ACTION_UP;
         switch (sdl_keycode) {
             case SDLK_DOWN:
@@ -662,6 +663,9 @@ sc_input_manager_process_key(struct sc_input_manager *im,
                     }
                     return;
                 case SDLK_O:
+#ifdef __APPLE__
+                    if (getenv("ANDROID_RELAY_UI_STATE")) return;
+#endif
                     if (control && !repeat && down && !paused) {
                         bool on = shift;
                         set_display_power(im, on);
@@ -808,7 +812,29 @@ device_key:
 
     assert(im->kp->ops->process_key);
     if (tracked) im->device_keys_down[event->scancode] = down;
+    if (im->kp->hid && !repeat) {
+        static const uint16_t hid_mods[] = {
+            SDL_KMOD_LCTRL, SDL_KMOD_LSHIFT, SDL_KMOD_LALT, SDL_KMOD_LGUI,
+            SDL_KMOD_RCTRL, SDL_KMOD_RSHIFT, SDL_KMOD_RALT, SDL_KMOD_RGUI,
+        };
+        for (unsigned i = 0; i < SDL_arraysize(hid_mods); ++i) {
+            im->device_keys_down[SDL_SCANCODE_LCTRL + i] = device_mod & hid_mods[i];
+        }
+    }
     im->kp->ops->process_key(im->kp, &evt, ack_to_wait);
+}
+
+static void
+sc_input_manager_process_key(struct sc_input_manager *im,
+                             const SDL_KeyboardEvent *event) {
+    if (!im->controller) {
+        process_key_event(im, event);
+        return;
+    }
+    bool command = event->mod & SDL_KMOD_GUI;
+    atomic_store(&im->controller->unlock_shortcut, command);
+    process_key_event(im, event);
+    atomic_store(&im->controller->unlock_shortcut, false);
 }
 
 static struct sc_position

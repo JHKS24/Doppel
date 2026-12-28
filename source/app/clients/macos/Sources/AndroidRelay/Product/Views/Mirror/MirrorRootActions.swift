@@ -8,6 +8,7 @@ extension ProductRoot {
         mirror.refreshPresentation()
         mirror.onWakeRequested = { [weak self] in await self?.wakePhoneScreen() }
         mirror.onScreenReady = { [weak self] in
+            self?.keyboardLanguageSync.screenReady()
             guard let self, let id = pendingScreenApplication?.id else { return }
             Task {
                 guard pendingScreenApplication?.id == id, case .running = mirror.state else { return }

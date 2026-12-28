@@ -284,7 +284,7 @@ class ClipboardActivity : LocalizedActivity() {
         }
         val today = LocalDate.now()
         val groups = ClipboardWords.groups(visible(), filter, today, { SendWords.day(it, today, resources.configuration.locales[0]) })
-        if (groups.isEmpty() && !feed.failed) list.addView(ui.empty(UiText.text("복사한 것이 아직 없어요")))
+        if (groups.isEmpty() && !feed.failed) list.addView(ui.empty(ClipboardWords.empty(filter)))
         val shown = ArrayList<Pair<String, ImageView>>()
         val current = inHistory()?.id
         groups.forEach { group ->

@@ -247,7 +247,7 @@ import Network
     func observePhoneVersion(_ version: Int64?, deviceID: String) {
         guard self.deviceID == deviceID, let version else { return }
         defer { reportedVersion = version }
-        guard let reportedVersion, reportedVersion != version else { return }
+        guard reportedVersion != version else { return }
         candidates.peerVersionChanged()
         verifiedUSBRouteLost()
     }

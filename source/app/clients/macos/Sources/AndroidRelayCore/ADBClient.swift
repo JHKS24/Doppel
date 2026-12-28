@@ -95,7 +95,31 @@ public struct ADBClient: Sendable {
 
     public func sensitiveNotificationAccess(serial: String) async throws -> SensitiveNotificationAccess {
         guard try await androidSDKVersion(serial: serial) >= 35 else { return .notNeeded }
-        return try await sensitiveNotificationAppOp(serial: serial)
+        return try await appOp("RECEIVE_SENSITIVE_NOTIFICATIONS", serial: serial)
+    }
+
+    public func allowRestrictedMessages(serial: String) async throws -> SensitiveNotificationAccess {
+        guard try await androidSDKVersion(serial: serial) >= 37 else { return .notNeeded }
+        return try await allowAppOp("READ_RESTRICTED_MESSAGES", serial: serial)
+    }
+
+    public func allowMessageReads(serial: String) async throws -> SensitiveNotificationAccess {
+        try await allowAppOp("WRITE_SMS", serial: serial)
+    }
+
+    private func allowAppOp(_ name: String, serial: String) async throws -> SensitiveNotificationAccess {
+        var refused = false
+        for scope in [[], ["--uid"]] {
+            do {
+                let result = try await execute(
+                    ["-s", serial, "shell", "cmd", "appops", "set", "--user", "0"] + scope
+                        + [RelayIdentity.current.companionPackage, name, "allow"])
+                refused = refused || !result.combinedOutput.isEmpty
+            } catch CommandRunnerError.commandFailed { refused = true }
+            if try await appOp(name, serial: serial) == .allowed { return .allowed }
+        }
+        if refused { throw CompanionBridgeError.commandRejected(name) }
+        return .notAllowed
     }
 
     public func allowSensitiveNotifications(serial: String) async throws -> SensitiveNotificationAccess {
@@ -107,8 +131,12 @@ public struct ADBClient: Sendable {
         guard result.combinedOutput.isEmpty else {
             throw CompanionBridgeError.commandRejected("RECEIVE_SENSITIVE_NOTIFICATIONS")
         }
-        let access = try await sensitiveNotificationAppOp(serial: serial)
-        guard access == .allowed else { return access }
+        let access = try await appOp("RECEIVE_SENSITIVE_NOTIFICATIONS", serial: serial)
+        if access == .allowed { try await reconnectNotificationListener(serial: serial) }
+        return access
+    }
+
+    public func reconnectNotificationListener(serial: String) async throws {
         let listeners = try await execute([
             "-s", serial, "shell", "settings", "--user", "0", "get", "secure", "enabled_notification_listeners",
         ])
@@ -132,23 +160,20 @@ public struct ADBClient: Sendable {
                 throw CompanionBridgeError.commandRejected("allow_listener")
             }
         }
-        return access
     }
 
-    private func sensitiveNotificationAppOp(serial: String) async throws -> SensitiveNotificationAccess {
+    private func appOp(_ name: String, serial: String) async throws -> SensitiveNotificationAccess {
         let result = try await execute([
             "-s", serial, "shell", "cmd", "appops", "get", "--user", "0",
-            RelayIdentity.current.companionPackage, "RECEIVE_SENSITIVE_NOTIFICATIONS",
+            RelayIdentity.current.companionPackage, name,
         ])
-        let invalid = CompanionBridgeError.invalidPayload("RECEIVE_SENSITIVE_NOTIFICATIONS")
+        let invalid = CompanionBridgeError.invalidPayload(name)
         guard result.standardError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw invalid }
         var modes: [(uid: Bool, value: String)] = []
         for line in result.standardOutput.split(whereSeparator: \.isNewline) {
             let line = line.trimmingCharacters(in: .whitespaces)
             if line == "No operations." { continue }
-            let prefixes = [
-                "Uid mode: RECEIVE_SENSITIVE_NOTIFICATIONS: ", "RECEIVE_SENSITIVE_NOTIFICATIONS: ", "Default mode: ",
-            ]
+            let prefixes = ["Uid mode: \(name): ", "\(name): ", "Default mode: "]
             guard let prefix = prefixes.first(where: { line.hasPrefix($0) }) else { throw invalid }
             let mode = line.dropFirst(prefix.count).split(
                 separator: ";", maxSplits: 1, omittingEmptySubsequences: false)[0].trimmingCharacters(in: .whitespaces)

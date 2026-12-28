@@ -60,7 +60,7 @@ class OutgoingFileStore internal constructor(private val context: Context,
 
         fun openPicked(context: Context, uri: String): OutgoingOriginal = present {
             val source = Uri.parse(uri)
-            if (source.scheme == "file") OutgoingOriginal.open(RecentShareCatalog.phoneFile(source)) else OutgoingOriginal.open(context, source)
+            if (source.scheme == "file") OutgoingOriginal.open(RecentShareCatalog.phoneFile(context, source)) else OutgoingOriginal.open(context, source)
         } ?: throw TransferFailure("source_changed")
     }
 
@@ -68,7 +68,7 @@ class OutgoingFileStore internal constructor(private val context: Context,
         cancellation: CancellationSignal? = null): Long {
         requireFeature(order.feature)
         val uri = Uri.parse(order.items[index])
-        val file = if (uri.scheme == "file") present { RecentShareCatalog.phoneFile(uri) } else null
+        val file = if (uri.scheme == "file") present { RecentShareCatalog.phoneFile(context, uri) } else null
         val details = file?.let { shareName(it.name) to it.length() } ?: contentDetails(uri, proceed, cancellation)
         val mime = (file?.let(RecentShareCatalog::mimeOf) ?: ShareFileRoutes.resolveMime(context.contentResolver.getType(uri), order.type))
             .takeIf { '*' !in it && it.length in 1..255 } ?: "application/octet-stream"
@@ -88,7 +88,11 @@ class OutgoingFileStore internal constructor(private val context: Context,
         val prepared = prepareSource(name, mime ?: "application/octet-stream", order.feature, proceed, to, id,
             origin = OutgoingOrigin(order.id, index, photo, original?.let { RequestedSource(order.feature, order.items[index], "") }), original = original,
             progress = { done -> progress(if (size > 0) (done.toFloat() / size).coerceIn(0f, 1f) else 0f) }, cancellation = cancellation, open = open)
-        try { proceed(); publish(prepared) } finally { discard(prepared) }
+        try {
+            proceed()
+            if (prepared.manifest.byteCount < size) throw TransferFailure("source_changed")
+            publish(prepared)
+        } finally { discard(prepared) }
         copied(id)
     }
 

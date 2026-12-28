@@ -14,6 +14,7 @@ import Foundation
     var openedPhoneAccessibility: Bool {
         accessibilityPageGeneration == generation && Self.phonePageReasons.contains(verificationFailure ?? "")
     }
+    nonisolated static let accessibilityReturnReplies = 60
     nonisolated static let phonePageReasons: Set<String> = ["accessibility_required", "guard_disabled"]
     nonisolated static var guardPageOpenedLine: String {
         L10n.render("폰에서 화면 보호 설정을 열었어요. ‘미러링 중 화면 보호’를 켠 뒤 다시 가려 주세요.")
@@ -23,7 +24,7 @@ import Foundation
     }
     nonisolated static var accessibilityOpenedLine: String {
         L10n.render(
-            "폰에서 설정 화면을 열었어요. 접근성에서 ‘\(ProductName.app)’ 항목을 켠 뒤 다시 가려 주세요. ‘제한된 설정’ 창이 뜨면 폰 앱 정보의 ⋮ 메뉴에서 ‘제한된 설정 허용’을 먼저 눌러요."
+            "폰에서 설정 화면을 열었어요. 접근성에서 ‘\(ProductName.app) 화면 보호’를 켠 뒤 다시 가려 주세요. 갤럭시에서는 ‘설치된 앱’ 안에 있어요. ‘제한된 설정’ 창이 뜨면 폰 앱 정보의 ⋮ 메뉴에서 ‘제한된 설정 허용’을 먼저 눌러 주세요."
         )
     }
     static let openAccessibilityExtra = "local.androidrelay.companion.guard.extra.OPEN_ACCESSIBILITY"
@@ -254,16 +255,16 @@ import Foundation
     }
 
     func macPresenceChanged(_ event: MacAwayGuardPolicy.Event) {
+        let protecting =
+            macReturnTask != nil || phase == .protected || phase == .preparing || (phase == .restoring && !suppressed)
         let action = macAway.receive(
-            event, protecting: phase == .protected || phase == .preparing || (phase == .restoring && !suppressed),
+            event, protecting: protecting,
             enabled: shouldProtect, suppressed: suppressed, hasOwner: owners.values.contains { $0.alive() })
         if action == .release, phase == .preparing, setupRetryTask != nil { suppression = .none }
         pausedForMacAway = macAway.pausedForMacAway
         if macAway.isAway {
             idleTask?.cancel()
             idleTask = nil
-            macReturnTask?.cancel()
-            macReturnTask = nil
             setupRetryTask?.cancel()
             setupRetryTask = nil
             automaticRearmPending = false
@@ -271,7 +272,8 @@ import Foundation
             startIdleMonitor()
         }
         switch action {
-        case .release: stop(releaseOverride: .sleep)
+        case .release:
+            if macReturnTask == nil || !wakeAfterMacAway { stop(releaseOverride: .sleep) }
         case .rearm:
             if phase == .restoring, !remoteReleaseInFlight { pendingLocalRelease = .show }
             sleepAfterRestore = false
@@ -314,6 +316,8 @@ import Foundation
         var approval: RearmApproval
         let releaseLease: GatewayGuardLease?
         let localRelease: (client: ScreenGuardClient, session: String)?
+        var accessibilityOffReplies = 0
+        var prepareFailures = 0
     }
     private var connectionWait: ConnectionWait? {
         didSet {
@@ -370,6 +374,20 @@ import Foundation
     private enum Suppression { case none, untilIdle, untilRetry }
     private var suppression = Suppression.none
     private var suppressed: Bool { suppression != .none }
+    private func waitsForIdleAfterCall(_ reason: String?) -> Bool {
+        reason == "call" && idleMinutes > 0
+            && ((terminalPreviousPhase ?? phase) == .protected || connectionWait?.releaseLease != nil
+                || connectionWait?.localRelease != nil)
+    }
+    private func finishRevokedRelease(_ reason: String?) {
+        let idleAfterCall = waitsForIdleAfterCall(reason)
+        revokeRearmApproval()
+        suppression = idleAfterCall ? .untilIdle : .untilRetry
+        if idleAfterCall { verificationFailure = nil }
+        restartAfterRestore = false
+        setupRetryTask?.cancel()
+        setupRetryTask = nil
+    }
     private var preparing: Task<Void, Never>?
     private var pulseTask: Task<Void, Never>?
     private var setupTouchRetries = 0
@@ -389,6 +407,7 @@ import Foundation
     private var terminalPending = false
     private var terminalPreviousPhase: Phase?
     private var terminalFailureReason: String?
+    private var noticedRelease: (session: String, reason: String)?
     private var releaseDiagnosticPending = false
     private var terminalTimeout: Task<Void, Never>?
     private var localProcess: LocalGuardProcessSession?
@@ -418,6 +437,7 @@ import Foundation
     private var unlockWaitDeviceID: String?
     private var unlockRechecked = false
     var phoneLocked: (@MainActor () -> Bool?)?
+    var phoneCallActive: (@MainActor () -> Bool)?
     private var retryRemoteGuard = false
     private var dismissedStartFailure: ScreenOperationFailure?
     private var handoff: ScreenGuardHandoff?
@@ -463,6 +483,7 @@ import Foundation
         let continuing =
             (replacingRemote || handoff?.permits(serial: serial, now: ProcessInfo.processInfo.systemUptime) == true)
             && coverContinues(serial: serial, gateway: gateway)
+        if handoff != nil, !continuing { retainInterruptedCover() }
         if (handoff != nil || replacingRemote) && !continuing { stop() }
         if let first = primaryOwner, first.deviceID != (deviceID ?? serial) {
             stop(userInitiated: true)
@@ -498,20 +519,32 @@ import Foundation
                     && gateway?.router === remoteGuard?.connection.router)
     }
     private func moveConnectionWait() {
-        guard let wait = connectionWait, !matchesRequestedOwner(wait.approval) else { return }
-        connectionWait =
-            wait.approval.deviceID == primaryOwner?.deviceID
-            ? currentOwnerApproval().map {
-                ConnectionWait(
-                    approval: $0, releaseLease: wait.releaseLease,
-                    localRelease: wait.localRelease)
-            } : nil
+        guard var wait = connectionWait, !matchesCurrentOwner(wait.approval) else { return }
+        guard let next = currentOwnerApproval(), next.deviceID == wait.approval.deviceID else {
+            connectionWait = nil
+            return
+        }
+        wait.approval = next
+        connectionWait = wait
+    }
+    private func retainInterruptedCover() {
+        guard terminalPending, terminalPreviousPhase == .protected,
+            hasRearmApproval || handoff != nil, let session
+        else { return }
+        if let reason = noticed(session) {
+            finishRevokedRelease(reason)
+        } else if let reason = terminalFailureReason,
+            reason == "system_interruption" || reason == "verification_unavailable"
+        {
+            failed(generation, reason: reason, connectionFailure: true)
+        }
     }
     func detach(
         owner: UUID, failed: Bool = false, preservingForHandoff: Bool = false,
         reason: MirrorCloseReason = .transportFailure
     ) {
         let wasPrimary = primaryOwnerID == owner
+        if wasPrimary, !reason.appliesSelectedProtectionAction { retainInterruptedCover() }
         let waits = [\ScreenProtectionController.rearmApproval, \.screenWakeApproval, \.rendererWaitApproval]
             .filter { wasPrimary && self[keyPath: $0].map(matchesCurrentOwner) == true }
         if preservingForHandoff, wasPrimary { _ = beginHandoff(allowSameEndpoint: true) }
@@ -740,6 +773,7 @@ import Foundation
         rendererWaitApproval = nil
         screenWakeApproval = nil
         invalidateWakeUndo()
+        let returning = macReturnTask
         macReturnTask?.cancel()
         macReturnTask = nil
         restartAfterRestore = false
@@ -796,11 +830,7 @@ import Foundation
                     lastReleaseReceipt = ScreenGuardReply.fromGateway(response)
                     if openingRelease == .awaitingReceipt { openingRelease = .confirmed }
                     if Self.revokesRearmApproval(response.guardReason) {
-                        revokeRearmApproval()
-                        suppression = .untilRetry
-                        restartAfterRestore = false
-                        setupRetryTask?.cancel()
-                        setupRetryTask = nil
+                        finishRevokedRelease(response.guardReason)
                     }
                     if chosenRelease != .show {
                         releaseAction =
@@ -870,11 +900,7 @@ import Foundation
                     lastReleaseReceipt = response
                     if openingRelease == .awaitingReceipt { openingRelease = .confirmed }
                     if Self.revokesRearmApproval(response?.reason) {
-                        setupRetryTask?.cancel()
-                        setupRetryTask = nil
-                        revokeRearmApproval()
-                        suppression = .untilRetry
-                        restartAfterRestore = false
+                        finishRevokedRelease(response?.reason)
                         verificationFailure = nil
                     }
                     let confirmedAction = pendingLocalRelease ?? chosenRelease
@@ -935,6 +961,7 @@ import Foundation
             }
             releaseAction = .requested(.sleep)
             releasePowerTask = Task { [weak self] in
+                await returning?.value
                 guard let self, generation == restoreToken, !Task.isCancelled else { return }
                 do {
                     if let adbURL = owner.adbURL {
@@ -973,55 +1000,6 @@ import Foundation
             } catch {
                 guard let self, generation == token, !Task.isCancelled else { return }
                 releaseAction = .failed(behavior)
-                phase = .unavailable
-                explanation = L10n.render("가리기는 해제했지만 선택한 화면 동작이 적용됐는지 확인하지 못했어요.")
-                if restartAfterRestore {
-                    restartAfterRestore = false
-                    ensureStarted()
-                }
-            }
-        }
-    }
-    private func applyReleasePower(_ behavior: ScreenGuardReleaseBehavior, remote: GatewayGuardLease, token: UUID) {
-        guard behavior != .show, generation == token else { return }
-        releaseAction = .requested(behavior)
-        remoteReleaseInFlight = true
-        let releaseOwner = primaryOwner
-        releasePowerTask = Task { [weak self] in
-            do {
-                let response = try await remote.release(behavior)
-                guard let self, generation == token else { return }
-                lastReleaseReceipt = ScreenGuardReply.fromGateway(response)
-                let applied = response.guardPowerOutcome != .unavailable
-                if !applied {
-                    explanation = L10n.render("가리기는 해제했지만 선택한 화면 동작이 적용됐는지 확인하지 못했어요.")
-                }
-                if sleepAfterRestore {
-                    sleepAfterRestore = false
-                    releaseAction = .requested(.sleep)
-                    do {
-                        guard let sleepRemote = releaseOwner?.sleepRemote else { throw GatewayError.closed }
-                        try await sleepRemote()
-                        guard generation == token else { return }
-                        releaseAction = .none
-                    } catch {
-                        guard generation == token else { return }
-                        releaseAction = .failed(.sleep)
-                    }
-                } else {
-                    releaseAction = applied ? .acknowledged(behavior) : .unconfirmed(behavior)
-                }
-                remoteReleaseInFlight = false
-                phase = applied ? .visible : .unavailable
-                if restartAfterRestore {
-                    restartAfterRestore = false
-                    ensureStarted()
-                }
-            } catch {
-                guard let self, generation == token else { return }
-                remoteReleaseInFlight = false
-                releaseAction = .unconfirmed(sleepAfterRestore ? .sleep : behavior)
-                sleepAfterRestore = false
                 phase = .unavailable
                 explanation = L10n.render("가리기는 해제했지만 선택한 화면 동작이 적용됐는지 확인하지 못했어요.")
                 if restartAfterRestore {
@@ -1091,6 +1069,19 @@ import Foundation
             }
         }
     }
+    private func reportedRelease(_ approval: RearmApproval, owner: Owner) async -> ScreenGuardReleaseReason? {
+        let gateway: GatewayConnection?
+        if let gatewayConnection {
+            gateway = try? await gatewayConnection(approval.deviceID)
+        } else {
+            gateway = owner.gateway
+        }
+        guard let router = gateway?.router, !router.isClosed, let reason = router.guardReleaseReason,
+            reason != .unknown,
+            reason.permitsRestoration || router.guardReleaseReasonAt >= protectedAt
+        else { return nil }
+        return reason
+    }
     func checkIdleProtection(now: TimeInterval = ProcessInfo.processInfo.systemUptime) async {
         guard !macAway.isAway, !pausedForMacAway else { return }
         if wakeAfterMacAway, hasRearmApproval, shouldProtect, !suppressed {
@@ -1107,24 +1098,55 @@ import Foundation
             var releaseReason: String?
             if let lease = recovery.releaseLease {
                 if lease.sessionIsOpen, lease.resourceID != nil { _ = try? await lease.release(.show) }
-                guard let reason = lease.releaseReason else { return }
-                releaseReason = reason
-            } else if let local = recovery.localRelease {
-                let receipt: ScreenGuardReply?
-                if let saved = lastReleaseReceipt, saved.session == local.session {
-                    receipt = saved
+                if let reason = lease.releaseReason {
+                    releaseReason = reason
                 } else {
-                    receipt = try? await local.client.request("status", session: local.session)
+                    guard !lease.sessionIsOpen, let reason = await reportedRelease(approval, owner: owner) else {
+                        return
+                    }
+                    if !reason.permitsRestoration { releaseReason = reason.rawValue }
                 }
-                guard receipt?.session == local.session, receipt?.phase == "released", let reason = receipt?.reason
-                else { return }
-                releaseReason = reason
+            } else if let local = recovery.localRelease {
+                let saved = lastReleaseReceipt.flatMap { $0.session == local.session ? $0 : nil }
+                if saved == nil, owner.adbURL == nil {
+                    guard let reason = await reportedRelease(approval, owner: owner) else { return }
+                    if !reason.permitsRestoration { releaseReason = reason.rawValue }
+                } else {
+                    let client =
+                        owner.adbURL.map { ScreenGuardClient(executableURL: $0, serial: owner.serial) } ?? local.client
+                    let receipt: ScreenGuardReply?
+                    if let saved {
+                        receipt = saved
+                    } else {
+                        receipt = try? await client.request("status", session: local.session)
+                    }
+                    guard let reason = receipt?.release(of: local.session, noticed: noticed(local.session))?.reason
+                    else {
+                        guard token == generation, connectionWait != nil, receipt?.phase == "idle",
+                            receipt?.accessibilityReady == false
+                        else { return }
+                        connectionWait?.accessibilityOffReplies += 1
+                        if connectionWait?.accessibilityOffReplies == Self.accessibilityReturnReplies {
+                            failed(token, reason: "accessibility_required")
+                        }
+                        return
+                    }
+                    releaseReason = reason
+                }
             }
             guard token == generation, connectionWait != nil,
                 matchesRequestedOwner(approval)
             else { return }
+            if recovery.localRelease != nil, releaseReason == ScreenGuardReleaseReason.serviceReconnected.rawValue {
+                guard !Task.isCancelled, matchesCurrentOwner(approval), rearmApproval?.deviceID == approval.deviceID,
+                    shouldProtect, phase == .unavailable, owner.alive()
+                else { return }
+                suppression = .none
+                stampRearmAttempt()
+                ensureStarted(afterReplacement: recovery)
+                return
+            }
             if recovery.localRelease != nil, hasRearmApproval, let reason = releaseReason {
-                connectionWait = nil
                 if reason == "screen_off" { revokeRearmApproval() }
                 verificationFailure = nil
                 handleRelease(
@@ -1136,7 +1158,6 @@ import Foundation
                 !ScreenGuardRecoveryPolicy.automaticallyRearms(reason),
                 !["desktop_stop", "restored", "display_changed"].contains(reason)
             {
-                connectionWait = nil
                 if reason == "screen_off" { revokeRearmApproval() }
                 handleRelease(reason: reason)
                 return
@@ -1185,17 +1206,17 @@ import Foundation
             ensureStarted()
             return
         }
-        guard shouldProtect, suppression != .untilRetry, idleMinutes > 0, phase == .visible,
-            let owner = primaryOwner, owner.alive()
-        else {
+        guard canMeasureIdle, let owner = primaryOwner, owner.alive() else {
             idlePolicy.reset()
             return
         }
         let token = generation
         let activity = await readOwnerActivity(owner)
-        guard !Task.isCancelled, generation == token, shouldProtect, suppression != .untilRetry, phase == .visible,
-            owner.alive()
-        else { return }
+        guard !Task.isCancelled, generation == token, owner.alive() else { return }
+        guard canMeasureIdle else {
+            idlePolicy.reset()
+            return
+        }
         if idlePolicy.shouldProtect(
             activity: activity, now: now,
             timeout: TimeInterval(idleMinutes * 60))
@@ -1204,11 +1225,15 @@ import Foundation
             ensureStarted()
         }
     }
+    private var canMeasureIdle: Bool {
+        shouldProtect && suppression != .untilRetry && idleMinutes > 0 && phase == .visible
+            && phoneCallActive?() != true
+    }
     private func readOwnerActivity(_ owner: Owner) async -> ScreenGuardActivity? {
         if let adbURL = owner.adbURL { return await readActivity(adbURL, owner.serial) }
         return await owner.phoneActivity?()
     }
-    private func ensureStarted() {
+    private func ensureStarted(afterReplacement recovery: ConnectionWait? = nil) {
         guard userADBEnableTask == nil else { return }
         if macAway.isAway {
             if shouldProtect, !suppressed, owners.values.contains(where: { $0.alive() }) {
@@ -1226,7 +1251,6 @@ import Foundation
             remoteGuard == nil, var owner = primaryOwner, owner.alive()
         else { return }
         if wakeAfterMacAway {
-            wakeAfterMacAway = false
             let token = generation
             let power = releasePowerTask
             macReturnTask = Task { [weak self] in
@@ -1237,6 +1261,7 @@ import Foundation
                     ensureStarted()
                     return
                 }
+                wakeAfterMacAway = false
                 if let adbURL = owner.adbURL {
                     try? await wakePhone(adbURL, owner.serial)
                 } else if let wakeRemote = owner.wakeRemote {
@@ -1389,10 +1414,20 @@ import Foundation
                             if error is CancellationError { break }
                         }
                     }
-                    let retryConnection = Self.remoteStartRetries(error)
+                    if var wait = recovery, token == generation, !Task.isCancelled, session == nil,
+                        rearmApproval?.deviceID == wait.approval.deviceID, matchesCurrentOwner(wait.approval),
+                        shouldProtect, !suppressed,
+                        wait.prepareFailures + 1 < Self.accessibilityReturnReplies, Self.replacementNotReady(error)
+                    {
+                        wait.prepareFailures += 1
+                        failed(token, reason: "unavailable", connectionFailure: true)
+                        connectionWait = wait
+                        return
+                    }
+                    let retryConnection = (recovery == nil || session != nil) && Self.remoteStartRetries(error)
                     let waitingForSecurityWindow: Bool
                     if case ScreenGuardError.rejected("system_interruption") = error {
-                        waitingForSecurityWindow = true
+                        waitingForSecurityWindow = recovery == nil
                     } else {
                         waitingForSecurityWindow = false
                     }
@@ -1424,6 +1459,7 @@ import Foundation
                             if remoteGuard?.resourceID == nil { remoteGuard = nil }
                             if Self.revokesRearmApproval(reason) || reason == "phone_permission" {
                                 revokeRearmApproval()
+                                if recovery != nil { pendingApproval = nil }
                             }
                             retryAfterScreenWake = reason == "screen_not_on"
                             failed(token, reason: reason)
@@ -1462,7 +1498,10 @@ import Foundation
                 case .unavailable, .stopTimedOut: reason = "unavailable"
                 }
                 if let terminalFailureReason = self.terminalFailureReason {
-                    self.failed(token, reason: terminalFailureReason)
+                    self.failed(
+                        token, reason: terminalFailureReason,
+                        connectionFailure: self.terminalPreviousPhase == .protected
+                            && !Self.revokesRearmApproval(terminalFailureReason))
                 } else {
                     self.failed(
                         token, reason: reason, connectionFailure: reason == "unavailable" || reason == "heartbeat_lost")
@@ -1560,6 +1599,9 @@ import Foundation
             }
         case "restore_pending", "error":
             guard localProcess != nil else { return }
+            if let session, let reason = reply.reason, Self.revokesRearmApproval(reason) {
+                noticedRelease = (session, reason)
+            }
             if terminalPending {
                 if reply.phase == "restore_pending", let reason = reply.reason,
                     Self.revokesRearmApproval(reason) || ScreenGuardRecoveryPolicy.automaticallyRearms(reason)
@@ -1570,7 +1612,9 @@ import Foundation
             }
             terminalPending = true
             terminalPreviousPhase = phase
-            if reply.phase == "error" { terminalFailureReason = reply.reason ?? "helper_error" }
+            if reply.phase == "error" || (phase == .protected && reply.reason == "system_interruption") {
+                terminalFailureReason = reply.reason ?? "helper_error"
+            }
             phase = .restoring
             localProcess?.pausePulses()
             pulseTask?.cancel()
@@ -1603,17 +1647,16 @@ import Foundation
         let setupRetry =
             releasedPhase == .preparing && sameOpening
             && Self.confirmedReleaseFailure(reason) && Self.canRetrySetup(reason ?? "")
+        let idleAfterCall = waitsForIdleAfterCall(reason)
         if Self.revokesRearmApproval(reason) { revokeRearmApproval() }
         if Self.confirmedReleaseFailure(reason), !setupRetry {
             session = nil
             failed(generation, reason: reason ?? "unavailable", releaseInitiator: .phone)
             return
         }
+        if idleAfterCall { verificationFailure = nil }
         let localRelease = releasedPhase == .protected && (reason == "drag" || reason == "local_release")
-        let releasedClient = client
-        let releasedSession = session
-        let releasedPath = apkPath
-        let releasedRemote = remoteGuard
+        let hadLease = remoteGuard != nil || (client != nil && session != nil && apkPath != nil)
         let restartForDisplay =
             reason == "display_changed" && shouldProtect && !suppressed
             && ((releasedPhase == .protected && approved) || (releasedPhase == .preparing && sameOpening))
@@ -1621,27 +1664,21 @@ import Foundation
         session = nil
         stop(releaseReason: reason, releaseInitiator: .phone)
         if phase != .unavailable { phase = .visible }
-        suppression = localRelease ? .untilIdle : .untilRetry
+        suppression = localRelease || idleAfterCall ? .untilIdle : .untilRetry
         explanation = reason == "setup_touch" ? L10n.render("폰을 눌러 가리기를 멈췄어요.") : L10n.render("가리기가 해제되었어요.")
         pulseTask?.cancel()
         pulseTask = nil
         cancelSetupTimeout()
-        if localRelease, let releasedClient, let releasedSession, let releasedPath {
-            lastReleaseReceipt = receipt
-            applyReleasePower(
-                releaseBehavior, client: releasedClient, session: releasedSession, apkPath: releasedPath,
-                token: generation)
-        } else if localRelease, let releasedRemote {
-            lastReleaseReceipt = receipt
-            applyReleasePower(releaseBehavior, remote: releasedRemote, token: generation)
-        }
+        if localRelease, hadLease { lastReleaseReceipt = receipt }
         if reason == "unlock_required", releasedPhase == .preparing, sameOpening {
             waitForUnlock(retryApproval?.deviceID)
         }
-        if [
-            "locked", "unlock_required", "call", "phone_permission_revoked", "permission_revoked",
-            "accessibility_conflict", "input_incompatible", "screen_off",
-        ].contains(reason ?? "") {
+        if !idleAfterCall,
+            [
+                "locked", "unlock_required", "call", "phone_permission_revoked", "permission_revoked",
+                "accessibility_conflict", "input_incompatible", "screen_off",
+            ].contains(reason ?? "")
+        {
             phase = .unavailable
             retryAfterScreenWake = reason == "screen_off" && approved
             if let line = Self.releaseExplanation(reason ?? "", rearms: retryAfterScreenWake) { explanation = line }
@@ -1936,7 +1973,7 @@ import Foundation
                     guard generation == retryToken, shouldProtect, !Task.isCancelled,
                         matchesCurrentOwner(receiptApproval)
                     else { return }
-                    guard let receipt, receipt.session == receiptSession, receipt.phase == "released" else {
+                    guard let receipt = receipt?.release(of: receiptSession, noticed: noticed(receiptSession)) else {
                         setupRetryTask = nil
                         return
                     }
@@ -2006,6 +2043,17 @@ import Foundation
         default: false
         }
     }
+    private static func replacementNotReady(_ error: Error) -> Bool {
+        switch error {
+        case ScreenGuardError.rejected(let reason):
+            [
+                "unavailable", "accessibility_required", "call_state_unavailable", "overlay_unavailable",
+                "ui_timeout", "busy", "system_interruption",
+            ].contains(reason)
+        case ScreenGuardError.unavailable, CommandRunnerError.timeout, is DecodingError: true
+        default: false
+        }
+    }
     private static func remoteStartInitiator(_ error: Error) -> DiagnosticRingInitiator {
         switch error {
         case GatewayError.rejected: .phone
@@ -2053,6 +2101,9 @@ import Foundation
             "hidden_probe_unavailable", "panel_off_unavailable", "arm_unavailable", "panel_active_unavailable",
             "panel_interrupted", "panel_power_unavailable", "helper_error",
         ].contains(reason)
+    }
+    private func noticed(_ lease: String) -> String? {
+        noticedRelease.flatMap { $0.session == lease ? $0.reason : nil }
     }
     static func revokesRearmApproval(_ reason: String?) -> Bool {
         [

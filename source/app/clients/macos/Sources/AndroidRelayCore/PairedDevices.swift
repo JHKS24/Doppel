@@ -2,6 +2,14 @@ import Foundation
 
 public struct PairedDevice: Codable, Equatable, Identifiable, Sendable {
     public static let nameLimit = 80
+    public struct Identity: Codable, Equatable, Sendable {
+        public let deviceID: String
+        public let pairingID: String
+        public init(deviceID: String, pairingID: String) {
+            self.deviceID = deviceID
+            self.pairingID = pairingID
+        }
+    }
     public let id: String
     public var deviceID: String?
     public var name: String
@@ -15,6 +23,19 @@ public struct PairedDevice: Codable, Equatable, Identifiable, Sendable {
     public var macRelayURL: URL?
     public var relayProtocolVersion: Int?
     public var relayEnrollmentGeneration: Int64?
+    public private(set) var replacedIdentities: [Identity]?
+
+    fileprivate mutating func replace(_ previous: PairedDevice) {
+        var replaced = previous.replacedIdentities ?? []
+        if let old = previous.deviceID,
+            let pairing = try? RelayPairingCredentials(device: previous, commitFloor: { _ in }).pairingID
+        {
+            replaced.removeAll { $0.deviceID == old }
+            replaced.append(Identity(deviceID: old, pairingID: pairing))
+        }
+        replaced.removeAll { $0.deviceID == deviceID }
+        replacedIdentities = replaced.isEmpty ? nil : replaced
+    }
 
     public init(
         id: String = UUID().uuidString, deviceID: String?, name: String,
@@ -37,6 +58,10 @@ public struct PairedDevice: Codable, Equatable, Identifiable, Sendable {
         if RelayIdentity.current.permitsEmulator(serial: serial) { return true }
         return !serial.isEmpty && !serial.hasPrefix("127.0.0.1:") && !serial.hasPrefix("localhost:")
             && !serial.hasPrefix("[::1]:") && !serial.hasPrefix("emulator-")
+    }
+
+    public func matches(serial: String) -> Bool {
+        adbSerials.contains { $0 == serial || ADBDiscoveredService.hardwareSerial(from: $0) == serial }
     }
 
     public static func isPersistentNetworkADBRoute(_ serial: String) -> Bool {
@@ -107,12 +132,18 @@ public struct PairedDevices: Codable, Equatable, Sendable {
             devices[index].relayEnrollmentGeneration =
                 device.relayEnrollmentGeneration
                 ?? (previous.configuration == device.configuration ? previous.relayEnrollmentGeneration : nil)
+            devices[index].replace(previous)
             if makeMain { activateRegistered(previous.id) }
             return previous.id
         }
         devices.append(device)
         if makeMain { activateRegistered(device.id) }
         return device.id
+    }
+
+    public func replacedIdentities(of id: String) -> [PairedDevice.Identity] {
+        let active = Set(devices.compactMap(\.deviceID))
+        return devices.first { $0.id == id }?.replacedIdentities?.filter { !active.contains($0.deviceID) } ?? []
     }
 
     public mutating func select(_ id: String?) throws {

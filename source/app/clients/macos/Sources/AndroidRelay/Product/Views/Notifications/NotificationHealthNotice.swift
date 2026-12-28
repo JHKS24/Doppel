@@ -118,7 +118,7 @@ enum NotificationHealthIssue: Hashable {
         case .phoneReadFailed: "exclamationmark.circle"
         case .receivedUntil, .keepingLastKnown: "iphone.slash"
         case .buttonsBusy: "hourglass"
-        case .codesHidden, .codesHiddenWithoutCopy, .codesRemembered: "eye.slash"
+        case .codesHidden, .codesHiddenWithoutCopy, .codesRemembered: "lock"
         }
     }
 }
@@ -223,7 +223,11 @@ struct NotificationHealthNotice: View {
         case .showingLastKnown, .receivedUntil, .keepingLastKnown:
             if let connect { connect.buttonStyle(RelayActionButtonStyle()).fixedSize() }
         case .codesRemembered:
-            closeButton { codes.cancelRemembered() }.fixedSize()
+            if codes.isWorking {
+                ProgressView().controlSize(.small)
+            } else {
+                closeButton { codes.cancelRemembered() }.fixedSize()
+            }
         case .phoneAccessDenied, .phoneRecovering, .phoneDisconnected, .refreshingLastKnown, .buttonsBusy:
             EmptyView()
         }

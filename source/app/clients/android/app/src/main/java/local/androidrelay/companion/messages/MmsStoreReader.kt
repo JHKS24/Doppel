@@ -1,19 +1,48 @@
 package local.androidrelay.companion.messages
 
 import android.content.Context
+import android.database.Cursor
 import android.net.Uri
-import android.provider.Telephony
+import android.os.OperationCanceledException
+import local.androidrelay.companion.product.ProductSignals
+import local.androidrelay.companion.relay.RelayPageRead
+import local.androidrelay.companion.relay.RelayRefusal
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.Charset
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Future
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+internal fun messageMediaType(mime: String) = mime.substringBefore(';').trim().lowercase()
+
+internal fun messageAttachmentLabel(type: String): String = local.androidrelay.companion.UiText.text(when {
+    type.startsWith("image/") -> "사진"
+    type.startsWith("video/") -> "동영상"
+    type.startsWith("audio/") -> "오디오"
+    else -> "파일"
+})
 
 object MmsStoreReader {
-    data class Row(val id: String, val thread: String, val date: Long, val outgoing: Boolean, val read: Boolean, val subscription: Int?, val box: Int = if (outgoing) 2 else 1, val subject: String = "")
+    data class Row(val id: String, val thread: String, val date: Long, val outgoing: Boolean, val read: Boolean,
+                   val subscription: Int?, val box: Int = if (outgoing) 2 else 1, val subject: String = "") {
+        internal val addressUri get() = "content://mms/$id/addr"
+        internal val addressType get() = if (outgoing) "151" else "137"
+    }
     internal data class Latest(val id: String, val date: Long, val subject: String = "")
-    private val previews = MmsDecodeCache<Latest>(1024 * 1024)
-    private val messages = MmsDecodeCache<Row>(8 * 1024 * 1024)
+    private val previews = MmsDecodeCache<Latest, MessagePreview>(1024 * 1024) { it.text }
+    private val messages = MmsDecodeCache<Row, String>(8 * 1024 * 1024) { it }
+    private val partColumns = arrayOf("_id", "ct", "name", "cl", "text", "chset", "_data", "cd")
+    internal const val MESSAGE_BATCH_SIZE = 100
+    private const val ADDRESS_BATCH_SIZE = 20
+    private const val ADDRESS_READERS = 8
+    private val addressReaders = ThreadPoolExecutor(ADDRESS_READERS, ADDRESS_READERS, 30, TimeUnit.SECONDS,
+        ArrayBlockingQueue(32), { task -> Thread(task, "mms-address").apply { isDaemon = true } },
+        ThreadPoolExecutor.CallerRunsPolicy()).apply { allowCoreThreadTimeOut(true) }
 
     internal fun latest(thread: String, read: local.androidrelay.companion.relay.RelayPageRead,
                         provider: MessageProviderQuery, rowRead: () -> Unit): Latest? {
@@ -31,7 +60,7 @@ object MmsStoreReader {
     }
 
     internal fun preview(context: Context, latest: Latest, read: local.androidrelay.companion.relay.RelayPageRead,
-                         provider: MessageProviderQuery, rowRead: () -> Unit): String {
+                         provider: MessageProviderQuery, rowRead: () -> Unit): MessagePreview {
         val revision = local.androidrelay.companion.product.ProductSignals.messageRevision()
         previews.get(latest, revision)?.let { return it }
         val text = StringBuilder()
@@ -42,8 +71,8 @@ object MmsStoreReader {
             var count = 0
             while (count < 32 && c.moveToNext()) {
                 read.check(); rowRead(); count++
-                val mime = c.getString(1).orEmpty()
-                val bodyText = isBodyText(mime, c.getString(5))
+                val type = messageMediaType(c.getString(1).orEmpty())
+                val bodyText = isBodyText(type, c.getString(5))
                 if (bodyText && text.length < 2000) {
                     try {
                     val decoded = if (!c.isNull(2)) c.getString(2).orEmpty() else {
@@ -71,33 +100,30 @@ object MmsStoreReader {
                             error is local.androidrelay.companion.relay.RelayRefusal) throw error
                         partial = true
                     }
-                } else if (mime.isNotBlank() && mime != "application/smil" && !bodyText && attachment == null) {
-                    attachment = local.androidrelay.companion.UiText.text(when {
-                        mime.startsWith("image/") -> "사진"
-                        mime.startsWith("video/") -> "동영상"
-                        mime.startsWith("audio/") -> "오디오"
-                        else -> "파일"
-                    })
+                } else if (type.isNotEmpty() && type != "application/smil" && !bodyText && attachment == null) {
+                    attachment = messageAttachmentLabel(type)
                 }
             }
         } ?: error("unavailable")
         read.check()
-        val result = excerpt(withSubject(latest.subject, text.toString()), limit = 2000).takeIf { it.isNotBlank() } ?: attachment ?: local.androidrelay.companion.UiText.text("메시지")
+        val body = excerpt(withSubject(latest.subject, text.toString()), limit = 2000)
+        val result = if (body.isNotBlank()) MessagePreview(body)
+            else MessagePreview.generated(attachment ?: local.androidrelay.companion.UiText.text("메시지"))
         if (!partial) previews.put(latest, result, revision)
         return result
     }
 
     fun rows(context: Context, thread: String? = null, limit: Int? = 500, read: local.androidrelay.companion.relay.RelayPageRead? = null): List<Row> {
         val result = mutableListOf<Row>()
-        forEachRow(context, thread, limit, read) { result += it }
+        forEachRow(MessageProviderQuery.from(context), thread, limit, read) { result += it }
         return result
     }
 
-    internal fun forEachRow(context: Context, thread: String?, limit: Int?, read: local.androidrelay.companion.relay.RelayPageRead?, consume: (Row) -> Unit) {
+    private fun forEachRow(provider: MessageProviderQuery, thread: String?, limit: Int?, read: RelayPageRead?, consume: (Row) -> Unit) {
         if (thread != null) numeric(thread)
-        context.contentResolver.query(Telephony.Mms.CONTENT_URI,
+        provider.query("content://mms",
             arrayOf("_id", "thread_id", "date", "msg_box", "read", "sub_id", "sub", "sub_cs"),
-            if (thread == null) null else "thread_id = ?", thread?.let { arrayOf(it) }, "date DESC", read?.cancellation)?.use { c ->
+            if (thread == null) null else "thread_id = ?", thread?.let { arrayOf(it) }, "date DESC", read)?.use { c ->
             var count = 0
             while (c.moveToNext() && (limit == null || count++ < limit)) { read?.check(); consume(Row(c.getLong(0).toString(), c.getLong(1).toString(),
                 c.getLong(2) * 1000, c.getInt(3) != 1, c.getInt(4) != 0, if (c.isNull(5)) null else c.getInt(5), c.getInt(3),
@@ -105,25 +131,173 @@ object MmsStoreReader {
         } ?: error("unavailable")
     }
 
-    fun message(context: Context, row: Row, read: local.androidrelay.companion.relay.RelayPageRead? = null, search: String? = null): JSONObject {
-        val revision = local.androidrelay.companion.product.ProductSignals.messageRevision()
-        messages.get(row, revision)?.let { return JSONObject(it) }
-        val text = StringBuilder()
-        val attachments = JSONArray()
-        var partial = false
+    private data class Decoded(val row: Row, val value: JSONObject, val needsAddress: Boolean)
+    private data class Pending(val items: List<Decoded>, val revision: Long, val addresses: Future<Map<String, String>>?) {
+        fun confirmed(): Map<String, String> = try {
+            addresses?.get().orEmpty()
+        } catch (error: ExecutionException) {
+            throw error.cause ?: error
+        }
+    }
+
+    internal fun forEachMessage(context: Context, thread: String?, search: String?, read: RelayPageRead,
+                                provider: MessageProviderQuery, people: (String) -> List<String>?, consume: (Row, JSONObject) -> Unit) {
+        val window = ArrayList<Row>(MESSAGE_BATCH_SIZE)
+        val pending = ArrayDeque<Pending>()
+        fun emit() {
+            read.check()
+            val batch = pending.removeFirst()
+            val confirmed = batch.confirmed()
+            for ((row, value, needsAddress) in batch.items) {
+                read.check()
+                if (needsAddress) finish(row, value, confirmed[row.id] ?: address(provider, row, read), batch.revision)
+                consume(row, value)
+            }
+        }
+        fun flush() {
+            if (window.isEmpty()) return
+            read.check()
+            val revision = ProductSignals.messageRevision()
+            val decoded = decodeWindow(context, window, search, read, provider, revision)
+            for (group in decoded.chunked(ADDRESS_BATCH_SIZE)) {
+                read.check()
+                val job = confirmAddresses(group, people, provider, read)
+                pending += Pending(group, revision, job)
+                if (pending.size > ADDRESS_READERS || pending.first().addresses == null) emit()
+            }
+            window.clear()
+        }
         try {
-        context.contentResolver.query(Uri.parse("content://mms/part"),
-            arrayOf("_id", "ct", "name", "cl", "text", "chset", "_data", "cd"), "mid = ?", arrayOf(row.id), "seq ASC", read?.cancellation)?.use { c ->
-            var count = 0
-            while (c.moveToNext() && count++ < 32) {
-                read?.check()
-                val id = c.getLong(0).toString()
-                val mime = c.getString(1).orEmpty()
-                try {
-                if (isBodyText(mime, c.getString(7))) {
+            forEachRow(provider, thread, null, read) { row ->
+                window += row
+                if (window.size == MESSAGE_BATCH_SIZE) flush()
+            }
+            read.check()
+            flush()
+            while (pending.isNotEmpty()) emit()
+        } finally {
+            pending.forEach { it.addresses?.cancel(false) }
+        }
+    }
+
+    private fun decodeWindow(context: Context, rows: List<Row>, search: String?, read: RelayPageRead,
+                             provider: MessageProviderQuery, revision: Long): List<Decoded> {
+        val cached = rows.map { messages.get(it, revision) }
+        val missing = rows.filterIndexed { index, _ -> cached[index] == null }
+        val parts = if (missing.isEmpty()) emptyMap() else batchParts(context, missing, search, read, provider)
+        return rows.mapIndexedNotNull { index, row ->
+            read.check()
+            val stored = cached[index]
+            val value = if (stored != null) JSONObject(stored) else
+                (parts?.getValue(row.id) ?: singleParts(context, row, search, read, provider)).message(row, search)
+            if (search != null && !value.getString("body").contains(search, ignoreCase = true)) return@mapIndexedNotNull null
+            if (stored == null && parts == null) finish(row, value, address(provider, row, read), revision)
+            Decoded(row, value, stored == null && parts != null)
+        }
+    }
+
+    private fun confirmAddresses(group: List<Decoded>, people: (String) -> List<String>?,
+                                 provider: MessageProviderQuery, read: RelayPageRead): Future<Map<String, String>>? {
+        val expected = group.mapNotNull { item ->
+            if (!item.needsAddress) return@mapNotNull null
+            val peer = people(item.row.thread)?.singleOrNull() ?: return@mapNotNull null
+            if (peer == "insert-address-token") null else item.row to peer
+        }
+        if (expected.isEmpty()) return null
+        return addressReaders.submit<Map<String, String>> {
+            read.check()
+            try {
+                provider.confirmMmsAddresses(expected, read)
+            } catch (error: Exception) {
+                rethrowReadFailure(error)
+                emptyMap()
+            }
+        }
+    }
+
+    fun message(context: Context, row: Row, read: RelayPageRead? = null, search: String? = null): JSONObject {
+        val revision = ProductSignals.messageRevision()
+        messages.get(row, revision)?.let { return JSONObject(it) }
+        val provider = MessageProviderQuery.from(context)
+        val value = singleParts(context, row, search, read, provider).message(row, search)
+        finish(row, value, address(provider, row, read), revision)
+        return value
+    }
+
+    private fun finish(row: Row, value: JSONObject, address: String?, revision: Long) {
+        value.put("address", address.orEmpty())
+        if (address != null && !value.getBoolean("partial")) messages.put(row, value.toString(), revision)
+    }
+
+    private fun batchParts(context: Context, rows: List<Row>, search: String?, read: RelayPageRead,
+                           provider: MessageProviderQuery): Map<String, Parts>? {
+        val parts = rows.associate { it.id to Parts() }
+        return try {
+            provider.query("content://mms/part", partColumns + "mid", "mid IN (${parts.keys.joinToString(",") { "?" }})",
+                parts.keys.toTypedArray(), "seq ASC", read)?.use { c ->
+                while (c.moveToNext()) {
+                    read.check()
+                    val mid = c.getLong(partColumns.size).toString()
+                    parts.getValue(mid).add(context, provider, c, mid, search, read)
+                }
+                parts
+            }
+        } catch (error: Exception) {
+            rethrowReadFailure(error)
+            null
+        }
+    }
+
+    private fun singleParts(context: Context, row: Row, search: String?, read: RelayPageRead?,
+                            provider: MessageProviderQuery): Parts {
+        val parts = Parts()
+        try {
+            provider.query("content://mms/part", partColumns, "mid = ?", arrayOf(row.id), "seq ASC", read)?.use { c ->
+                while (c.moveToNext()) {
+                    read?.check()
+                    if (!parts.add(context, provider, c, row.id, search, read)) break
+                }
+            } ?: run { parts.partial = true }
+        } catch (error: Exception) {
+            rethrowReadFailure(error)
+            parts.partial = true
+        }
+        return parts
+    }
+
+    private fun rethrowReadFailure(error: Exception) {
+        if (error is SecurityException || error is OperationCanceledException || error is RelayRefusal) throw error
+    }
+
+    private class Parts {
+        private val text = StringBuilder()
+        private val attachments = JSONArray()
+        private var remainingParts = 32
+        var partial = false
+
+        fun add(context: Context, provider: MessageProviderQuery, c: Cursor, mid: String, search: String?, read: RelayPageRead?): Boolean {
+            if (remainingParts == 0) {
+                partial = true
+                return false
+            }
+            remainingParts--
+            val id: String
+            val mime: String
+            try {
+                id = c.getLong(0).toString()
+                mime = c.getString(1).orEmpty()
+            } catch (error: Exception) {
+                rethrowReadFailure(error)
+                remainingParts = 0
+                partial = true
+                return false
+            }
+            try {
+                val type = messageMediaType(mime)
+                if (isBodyText(type, c.getString(7))) {
                     val decoded = if (!c.isNull(4)) c.getString(4).orEmpty() else {
-                        context.contentResolver.openInputStream(partURI(id))?.use {
-                            decodedBytes(readBounded(it, 32_768) { read?.check() }, c.getInt(5))
+                        provider.openPart(context, id)?.use {
+                            decodedBytes(readBounded(it, MmsTransferStore.MAX_BYTES) { read?.check() }, c.getInt(5))
                         } ?: error("unavailable")
                     }
                     val body = repairUtf8Latin1(decoded, c.getInt(5))
@@ -134,31 +308,31 @@ object MmsStoreReader {
                         val hit = body.indexOf(search, ignoreCase = true)
                         if (hit >= 0 && hit + search.length > remaining) {
                             text.clear().append(body, hit, minOf(body.length, hit + 10_000))
-                            continue
+                            return true
                         }
                     }
                     text.append(body.take(remaining))
-                } else if (mime.isNotBlank() && mime != "application/smil") {
-                    attachments.put(JSONObject().put("id", "mms-${row.id}-$id")
-                        .put("name", safeName(c.getString(2) ?: c.getString(3), id, mime)).put("mime", mime.take(128)))
+                } else if (type.isNotEmpty() && type != "application/smil") {
+                    attachments.put(JSONObject().put("id", "mms-$mid-$id")
+                        .put("name", safeName(c.getString(2) ?: c.getString(3), id, mime)).put("mime", type.take(128)))
                 }
-                } catch (error: Exception) {
-                    if (error is SecurityException || error is android.os.OperationCanceledException) throw error
-                    partial = true
-                    attachments.put(JSONObject().put("id", "mms-${row.id}-$id").put("name", "MMS-$id").put("mime", mime.take(128)).put("unavailable", true))
-                }
+            } catch (error: Exception) {
+                rethrowReadFailure(error)
+                partial = true
+                attachments.put(JSONObject().put("id", "mms-$mid-$id").put("name", "MMS-$id").put("mime", messageMediaType(mime).take(128)).put("unavailable", true))
             }
-            if (count > 32) partial = true
-        } ?: run { partial = true }
-        } catch (error: Exception) { if (error is SecurityException || error is android.os.OperationCanceledException) throw error; partial = true }
-        val body = withSubject(row.subject, text.toString())
-        if (body.length > 10_000) partial = true
-        val result = JSONObject().put("partial", partial).put("id", "mms-${row.id}").put("threadID", row.thread)
-            .put("address", runCatching { address(context, row, read) }.getOrElse { if (it is SecurityException || it is android.os.OperationCanceledException) throw it; "" }).put("body", excerpt(body, search))
-            .put("sentAtEpochMilliseconds", row.date).put("isOutgoing", row.outgoing)
-            .put("kind", "mms").put("subscriptionID", row.subscription).put("attachments", attachments)
-        if (!partial) messages.put(row, result.toString(), revision)
-        return result
+            return true
+        }
+
+        fun message(row: Row, search: String?): JSONObject {
+            val body = withSubject(row.subject, text.toString())
+            if (body.length > 10_000) partial = true
+            return JSONObject().put("partial", partial).put("id", "mms-${row.id}").put("threadID", row.thread)
+                .put("address", "").put("body", excerpt(body, search))
+                .put("sentAtEpochMilliseconds", row.date).put("isOutgoing", row.outgoing)
+                .put("isUnread", !row.outgoing && !row.read)
+                .put("kind", "mms").put("subscriptionID", row.subscription).put("attachments", attachments)
+        }
     }
 
     internal fun excerpt(text: String, search: String? = null, limit: Int = 10_000): String {
@@ -179,21 +353,23 @@ object MmsStoreReader {
         else -> "$subject\n$body"
     }
 
-    private fun address(context: Context, row: Row, read: local.androidrelay.companion.relay.RelayPageRead?): String {
-        val addresses = mutableListOf<String>()
-        context.contentResolver.query(Uri.parse("content://mms/${row.id}/addr"), arrayOf("address", "type"),
-            "type = ?", arrayOf(if (row.outgoing) "151" else "137"), null, read?.cancellation)?.use { c ->
+    private fun address(provider: MessageProviderQuery, row: Row, read: RelayPageRead?): String? = try {
+        provider.query(row.addressUri, arrayOf("address", "type"), "type = ?", arrayOf(row.addressType), null, read)?.use { c ->
+            val addresses = mutableListOf<String>()
             while (c.moveToNext() && addresses.size < 20) {
                 read?.check()
                 val address = c.getString(0).orEmpty()
                 if (address.isNotBlank() && address != "insert-address-token") addresses += address.take(120)
             }
+            addresses.joinToString(", ")
         }
-        return addresses.joinToString(", ")
+    } catch (error: Exception) {
+        rethrowReadFailure(error)
+        null
     }
 
-    private fun isBodyText(mime: String, disposition: String?) =
-        mime == "text/plain" && !disposition?.substringBefore(';')?.trim().equals("attachment", ignoreCase = true)
+    private fun isBodyText(type: String, disposition: String?) =
+        type == "text/plain" && !disposition?.substringBefore(';')?.trim().equals("attachment", ignoreCase = true)
 
     fun attachment(context: Context, id: String): Triple<ByteArray, String, String> {
         val parts = id.split('-'); require(parts.size == 3 && parts[0] == "mms")
@@ -201,13 +377,15 @@ object MmsStoreReader {
         return context.contentResolver.query(Uri.parse("content://mms/part"), arrayOf("ct", "name", "cl", "text", "chset", "_data"),
             "_id = ? AND mid = ?", arrayOf(parts[2], parts[1]), null)?.use { c ->
             check(c.moveToFirst()) { "unavailable" }
-            val mime = c.getString(0).orEmpty(); check(mime.isNotBlank() && mime != "application/smil")
-            val bytes = if (mime == "text/plain" && !c.isNull(3) && c.isNull(5)) {
+            val mime = c.getString(0).orEmpty()
+            val type = messageMediaType(mime)
+            check(type.isNotEmpty() && type != "application/smil")
+            val bytes = if (type == "text/plain" && !c.isNull(3) && c.isNull(5)) {
                 repairUtf8Latin1(c.getString(3), c.getInt(4)).toByteArray()
                     .also { check(it.size <= MmsTransferStore.MAX_BYTES) { "size" } }
             } else context.contentResolver.openInputStream(partURI(parts[2]))?.use { readBounded(it, MmsTransferStore.MAX_BYTES) }
                 ?: error("unavailable")
-            Triple(bytes, safeName(c.getString(1) ?: c.getString(2), parts[2], mime), mime)
+            Triple(bytes, safeName(c.getString(1) ?: c.getString(2), parts[2], mime), type)
         } ?: error("unavailable")
     }
 
@@ -285,6 +463,6 @@ object MmsStoreReader {
         val name = if (clean.length <= 60) clean else
             clean.take(39).dropLastWhile { it.isHighSurrogate() } + "_" + clean.takeLast(20).dropWhile { it.isLowSurrogate() }
         return name.takeIf { it.isNotBlank() && it !in listOf(".", "..") }
-            ?: "MMS-$id.${when(mime) { "image/jpeg" -> "jpg"; "image/png" -> "png"; "video/mp4" -> "mp4"; "text/plain" -> "txt"; else -> "bin" }}"
+            ?: "MMS-$id.${when (messageMediaType(mime)) { "image/jpeg" -> "jpg"; "image/png" -> "png"; "video/mp4" -> "mp4"; "text/plain" -> "txt"; else -> "bin" }}"
     }
 }

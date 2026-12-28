@@ -183,15 +183,14 @@ internal class TrackpadRecognizer(private val config: TrackpadConfig, private va
     }
 
     private fun pointerUp(f: TrackpadFrame) {
+        if (mode != Mode.TWO && mode != Mode.SCROLLING) return
+        move(f)
         when (mode) {
-            Mode.TWO -> { twoTap(f); mode = Mode.IGNORE }
-            Mode.SCROLLING -> {
-                move(f)
-                sink.scroll(0.0, 0.0, TrackpadScrollPhase.END)
-                mode = Mode.IGNORE
-            }
+            Mode.TWO -> twoTap(f)
+            Mode.SCROLLING -> sink.scroll(0.0, 0.0, TrackpadScrollPhase.END)
             else -> Unit
         }
+        mode = Mode.IGNORE
     }
 
     private fun up(f: TrackpadFrame) {

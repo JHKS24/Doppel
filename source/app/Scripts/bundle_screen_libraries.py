@@ -229,7 +229,8 @@ def bundle_now_playing(app):
         subprocess.run(["xcrun", "clang", "-Os", "-fobjc-arc", "-fvisibility=hidden", "-dynamiclib",
                         "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=14.0",
                         "-framework", "AppKit", "-framework", "Foundation", "-framework", "ImageIO",
-                        "-framework", "CoreGraphics", "-Wl,-no_adhoc_codesign", "-install_name", "@rpath/" + library.name,
+                        "-framework", "CoreGraphics", "-framework", "CoreMedia", "-framework", "CoreVideo",
+                        "-framework", "VideoToolbox", "-Wl,-no_adhoc_codesign", "-install_name", "@rpath/" + library.name,
                         str(source / "DoppelNowPlaying.m"), str(source / "DoppelArtwork.m"), "-o", str(output)], check=True)
         output.replace(library)
 

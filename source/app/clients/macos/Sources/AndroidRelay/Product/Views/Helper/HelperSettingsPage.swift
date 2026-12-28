@@ -105,7 +105,7 @@ private struct HelperSettingsMain: View {
             }
             Section {
                 HelperAuthorityResetRow(model: model)
-                LabeledContent(L10n.render("적용 방식")) {
+                LabeledContent {
                     Picker(
                         L10n.render("적용 방식"),
                         selection: Binding(
@@ -113,7 +113,9 @@ private struct HelperSettingsMain: View {
                     ) {
                         ForEach(HelperApplyChoice.allCases, id: \.self) { Text(HelperWords.applyMode($0)).tag($0) }
                     }
-                    .labelsHidden().pickerStyle(.segmented).fixedSize()
+                    .labelsHidden().settingsSegmentedPicker()
+                } label: {
+                    Text(L10n.render("적용 방식")).fixedSize()
                 }
                 .settingsSearchTarget("helper-apply-mode")
                 SettingsExplanation(title: "", detail: HelperAuthorityWords.modeDetail(settings.applyMode))
@@ -229,10 +231,8 @@ private struct HelperSettingsMain: View {
                 Button(L10n.render("그만두기")) { model.actions?.cancelSignIn() }
             case .signedIn:
                 if plan.paused { Button(L10n.render("다시 해 보기")) { model.actions?.retryPlan() } }
-                Button(L10n.render("로그아웃")) { model.actions?.signOutChatGPT() }
             case .scopeMissing:
                 Button(L10n.render("다시 허락하기"), action: signIn).buttonStyle(RelayActionButtonStyle(prominent: true))
-                Button(L10n.render("로그아웃")) { model.actions?.signOutChatGPT() }
             case .signedOut, .signInRequired:
                 if settings.keySaved {
                     Button(L10n.render("ChatGPT로 계속하기"), action: signIn)
@@ -241,6 +241,7 @@ private struct HelperSettingsMain: View {
                         RelayActionButtonStyle(prominent: true))
                 }
             }
+            if plan.canSignOut { Button(L10n.render("로그아웃")) { model.actions?.signOutChatGPT() } }
         }
     }
 
@@ -612,6 +613,45 @@ private struct HelperModelsPage: View {
     }
 }
 
+struct HelperUsageColumns: View {
+    let row: HelperUsageRow?
+
+    var body: some View {
+        let style: HierarchicalShapeStyle = row == nil ? .primary : .secondary
+        let question = Text(row?.question ?? L10n.render("질문")).lineLimit(1).truncationMode(.tail)
+        let model = Text(
+            row.map { [$0.modelName, $0.effort.map(HelperWords.effort)].compactMap { $0 }.joined(separator: ", ") }
+                ?? L10n.render("모델")
+        ).foregroundStyle(style).fixedSize(horizontal: false, vertical: true)
+        let cost = Text(
+            row.map {
+                $0.billing == .chatgptPlan && $0.cost == 0
+                    ? L10n.render("플랜")
+                    : $0.settled ? HelperWords.money($0.cost) : HelperWords.approxMoney($0.cost)
+            } ?? L10n.render("비용")
+        ).monospacedDigit().multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true).frame(width: 104, alignment: .trailing)
+        HStack(alignment: .firstTextBaseline, spacing: RelayMetrics.Spacing.l) {
+            Text(row.map { HelperWords.relativeWhen($0.at) } ?? L10n.render("시각")).foregroundStyle(style)
+                .fixedSize(horizontal: false, vertical: true).frame(width: 128, alignment: .leading)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: RelayMetrics.Spacing.l) {
+                    question.frame(minWidth: 96, idealWidth: 96, maxWidth: .infinity, alignment: .leading)
+                    model.frame(width: 104, alignment: .leading)
+                    cost
+                }
+                VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
+                    question
+                    HStack(alignment: .firstTextBaseline, spacing: RelayMetrics.Spacing.l) {
+                        model.frame(maxWidth: .infinity, alignment: .leading)
+                        cost
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct HelperUsagePage: View {
     @ObservedObject var model: HelperScreenModel
     @ObservedObject var prefs: ProductPreferences
@@ -667,14 +707,7 @@ private struct HelperUsagePage: View {
                         .accessibilityHint(L10n.render("입력, 캐시, 출력 토큰을 나눠 보여 줘요"))
                     }
                 } header: {
-                    Grid(horizontalSpacing: RelayMetrics.Spacing.l) {
-                        GridRow {
-                            Text(L10n.render("시각")).frame(width: 128, alignment: .leading)
-                            Text(L10n.render("질문")).frame(maxWidth: .infinity, alignment: .leading)
-                            Text(L10n.render("모델")).frame(width: 104, alignment: .leading)
-                            Text(L10n.render("비용")).frame(width: 56, alignment: .trailing)
-                        }
-                    }
+                    HelperUsageColumns(row: nil)
                 } footer: {
                     HStack(alignment: .firstTextBaseline) {
                         Text(L10n.render("줄을 누르면 토큰 사용량을 자세히 볼 수 있어요.")).font(.caption).foregroundStyle(.secondary)
@@ -698,23 +731,7 @@ private struct HelperUsagePage: View {
 
     private func usageRow(_ row: HelperUsageRow) -> some View {
         VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
-            Grid(horizontalSpacing: RelayMetrics.Spacing.l) {
-                GridRow {
-                    Text(HelperWords.relativeWhen(row.at)).foregroundStyle(.secondary).frame(
-                        width: 128, alignment: .leading)
-                    Text(row.question).lineLimit(1).truncationMode(.tail).frame(
-                        maxWidth: .infinity, alignment: .leading)
-                    Text([row.modelName, row.effort.map(HelperWords.effort)].compactMap { $0 }.joined(separator: ", "))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true).frame(width: 104, alignment: .leading)
-                    Text(
-                        row.billing == .chatgptPlan && row.cost == 0
-                            ? L10n.render("플랜")
-                            : row.settled ? HelperWords.money(row.cost) : HelperWords.approxMoney(row.cost)
-                    ).monospacedDigit()
-                        .fixedSize().frame(minWidth: 56, alignment: .trailing)
-                }
-            }
+            HelperUsageColumns(row: row)
             if open == row.id {
                 if row.parts.isEmpty {
                     Text(

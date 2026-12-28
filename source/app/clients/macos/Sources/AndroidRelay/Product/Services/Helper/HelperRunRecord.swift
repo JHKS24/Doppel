@@ -31,6 +31,19 @@ struct HelperRunOperation: Codable, Equatable, Sendable {
     var terminationReason: String?
     var receiptRevision: Int64?
     var terminal: Bool { state != .ready && state != .started }
+
+    static func shellExitState(exitCode: Int64?, observedSignal: Int64?) -> String {
+        if observedSignal != nil { return "failed" }
+        guard let exitCode else { return "unknown" }
+        return exitCode == 0 ? "applied" : "failed"
+    }
+
+    func receiptState(_ receipt: HelperJSON) -> String {
+        let state = receipt["state"].string ?? ""
+        guard kind == .shell, state == "applied" else { return state }
+        let result = receipt["result"]
+        return Self.shellExitState(exitCode: result["exitCode"].int, observedSignal: result["observedSignal"].int)
+    }
 }
 
 struct HelperRunPathSwitch: Codable, Equatable, Sendable {
@@ -115,17 +128,31 @@ struct HelperRunStep: Equatable, Sendable, Identifiable {
         }
         switch operation.state {
         case .ready: return .prepared
-        case .started: return .running
+        case .started:
+            if operation.kind == .mutation || operation.kind == .restore {
+                if receipt["state"].string == "unknown" { return .unknown }
+                if receipt["state"].string == "failed" { return .failed }
+            }
+            return .running
         case .cancelledBeforeStart: return .cancelledBeforeStart
         case .expired: return .expired
         case .denied: return .refused
-        case .unknown: return .unknown
-        case .finished:
-            switch receipt["state"].string {
+        case .unknown, .finished:
+            if operation.state == .unknown {
+                guard operation.kind == .mutation || operation.kind == .restore,
+                    receipt["completion"].string == "confirmed", receipt["verification"].string != "pending",
+                    receipt["restore"].array?.contains(where: {
+                        $0["state"].string == "unknown" || $0["completion"].string == "unknown"
+                    }) != true
+                else { return .unknown }
+            }
+            switch operation.receiptState(receipt) {
             case "unknown": return .unknown
-            case "denied", "refused": return .refused
+            case "cancelledBeforeStart": return .cancelledBeforeStart
+            case "denied", "refused", "refusedBeforeStart", "needsUser": return .refused
             case "expired": return .expired
             case "failed", "conflict": return .failed
+            case "noOp" where receipt["completion"].string == "partial": return .failed
             default: return .finished
             }
         }

@@ -184,6 +184,8 @@ struct PhoneControlScope: Equatable, Sendable {
         return cached.state.rotationGuard
     }
 
+    var deviceID: String? { scope()?.deviceID }
+
     func statusChanged() {
         let current = scope()
         if let operation = mediaVolumeOperation, operation.scope != current {

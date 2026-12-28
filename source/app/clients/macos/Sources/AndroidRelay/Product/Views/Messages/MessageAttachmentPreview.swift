@@ -24,7 +24,7 @@ struct MessageAttachmentPreview: View {
     private var key: MessageThumbnailPipeline.Key {
         .init(device: deviceID ?? "", attachment: attachment.id, name: attachment.name, mime: attachment.mime)
     }
-    private var unavailable: Bool { attachment.unavailable == true }
+    private var unavailable: Bool { attachment.unavailable == true && attachment.fileTransfer != true }
     private var problem: String? {
         if offline { return L10n.render("폰이 연결되면 미리보기를 볼 수 있어요") }
         guard failed else { return nil }
@@ -33,7 +33,7 @@ struct MessageAttachmentPreview: View {
     private var saveKey: String { MessageAttachmentSaves.key(attachment.id, device: deviceID ?? "") }
     var body: some View {
         Group {
-            if attachment.mime.hasPrefix("image/") {
+            if attachment.isImage {
                 Button {
                     presenting = true
                 } label: {
@@ -47,7 +47,7 @@ struct MessageAttachmentPreview: View {
                     } else {
                         VStack(spacing: RelayMetrics.Spacing.m) {
                             if failed || offline {
-                                Image(systemName: "photo.badge.exclamationmark").accessibilityHidden(true)
+                                Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
                             } else {
                                 ProgressView().controlSize(.small)
                             }
@@ -65,14 +65,16 @@ struct MessageAttachmentPreview: View {
                     }
                 }.buttonStyle(.plain).disabled(thumbnail == nil)
                     .overlay(alignment: .bottom) {
-                        MessageAttachmentSaveLine(saves: model.attachmentSaves, key: saveKey, overImage: true)
-                            .padding(RelayMetrics.Spacing.xs).allowsHitTesting(false)
+                        MessageAttachmentSaveLine(
+                            saves: model.attachmentSaves, key: saveKey, attachment: attachment, overImage: true
+                        )
+                        .padding(RelayMetrics.Spacing.xs).allowsHitTesting(false)
                     }
                     .help(L10n.render("첨부 이미지 열기")).accessibilityLabel(attachment.name).accessibilityValue(
                         thumbnail == nil ? problem ?? "" : ""
                     )
                     .contextMenu {
-                        Button(L10n.render("첨부 저장")) { Task { await model.attachments.save(attachment) } }
+                        Button(attachment.saveTitle) { Task { await model.attachments.save(attachment) } }
                     }
                     .task(id: LoadID(key: key, retry: retry, online: online)) { await load(key) }
                     .sheet(isPresented: $presenting) {
@@ -85,19 +87,23 @@ struct MessageAttachmentPreview: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xxs) {
-                    HStack(spacing: RelayMetrics.Spacing.m) {
+                    MessageStatusLine(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
                         Button {
                             Task { await model.attachments.save(attachment) }
                         } label: {
                             Label(attachment.name, systemImage: unavailable ? "exclamationmark.triangle" : "doc")
                                 .lineLimit(2)
-                        }.help(L10n.render("첨부 저장"))
-                        MessageAttachmentSaveLine(saves: model.attachmentSaves, key: saveKey, failures: false)
-                            .fixedSize()
+                        }.disabled(unavailable && attachment.unavailableReason == "size")
+                            .help(unavailable ? attachment.unavailableMessage : attachment.saveTitle)
+                    } action: {
+                        MessageAttachmentSaveLine(
+                            saves: model.attachmentSaves, key: saveKey, attachment: attachment, failures: false
+                        ).fixedSize()
                     }
-                    MessageAttachmentSaveLine(saves: model.attachmentSaves, key: saveKey, progress: false)
+                    MessageAttachmentSaveLine(
+                        saves: model.attachmentSaves, key: saveKey, attachment: attachment, progress: false)
                     if unavailable {
-                        Text(L10n.render("첨부를 불러오지 못했어요")).font(.caption2).foregroundStyle(.secondary)
+                        Text(attachment.unavailableMessage).font(.caption2).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -136,6 +142,7 @@ struct MessageAttachmentPreview: View {
 private struct MessageAttachmentSaveLine: View {
     @ObservedObject var saves: MessageAttachmentSaves
     let key: String
+    let attachment: AndroidMessageAttachment
     var progress = true
     var failures = true
     var overImage = false
@@ -145,7 +152,7 @@ private struct MessageAttachmentSaveLine: View {
         case .saving? where progress:
             line(L10n.render("저장 중")) { ProgressView().controlSize(.mini) }
         case .saved? where progress:
-            line(L10n.render("첨부 저장됨")) { Image(systemName: "checkmark").foregroundStyle(RelayStatusColor.success) }
+            line(attachment.savedTitle) { Image(systemName: "checkmark").foregroundStyle(RelayStatusColor.success) }
         case .failed(let reason)? where failures:
             line(reason) { Image(systemName: "exclamationmark.circle").foregroundStyle(RelayStatusColor.warning) }
         default: EmptyView()
@@ -184,18 +191,18 @@ private struct MessageAttachmentDetail: View {
     @ObservedObject var saves: MessageAttachmentSaves
     let saveKey: String
     @Environment(\.dismiss) private var dismiss
-    @State private var data: Data?
+    @State private var export: MessageAttachmentExport?
     @State private var preview: NSImage?
     @State private var failed = false
     @State private var panel: NSSavePanel?
     @State private var retry = 0
     private var loadState: MessageAttachmentLoad {
-        MessageAttachmentLoad(device: service.status?.deviceID, loaded: data != nil, retry: retry)
+        MessageAttachmentLoad(device: service.status?.deviceID, loaded: export != nil, retry: retry)
     }
-    private var canSave: Bool { data != nil && panel == nil && saves.states[saveKey] != .saving }
+    private var canSave: Bool { export != nil && panel == nil && saves.states[saveKey] != .saving }
     var body: some View {
         VStack(spacing: RelayMetrics.Spacing.l) {
-            Text(attachment.name).font(.headline).lineLimit(2).textSelection(.enabled)
+            Text(export?.name ?? attachment.name).font(.headline).lineLimit(2).textSelection(.enabled)
             if let preview {
                 Image(nsImage: preview).resizable().scaledToFit()
                     .frame(
@@ -203,11 +210,11 @@ private struct MessageAttachmentDetail: View {
                         maxHeight: RelayMetrics.Size.messagePreviewHeight)
             } else if loadState == .offline {
                 ContentUnavailableView {
-                    Label(L10n.render("폰이 연결되면 미리보기를 볼 수 있어요"), systemImage: "photo.badge.exclamationmark")
+                    Label(L10n.render("폰이 연결되면 미리보기를 볼 수 있어요"), systemImage: "exclamationmark.triangle")
                 }
             } else if failed {
                 ContentUnavailableView {
-                    Label(L10n.render("첨부 이미지를 불러오지 못했어요"), systemImage: "photo.badge.exclamationmark")
+                    Label(L10n.render("첨부 이미지를 불러오지 못했어요"), systemImage: "exclamationmark.triangle")
                 } actions: {
                     Button(L10n.render("다시 시도")) { retry += 1 }
                 }
@@ -218,11 +225,11 @@ private struct MessageAttachmentDetail: View {
                 Button(L10n.render("닫기")) { dismiss() }.relayCancelAction()
                 Spacer()
                 if saves.states[saveKey] == .saved {
-                    Text(L10n.render("첨부 저장됨")).font(.caption).foregroundStyle(.secondary)
+                    Text(attachment.savedTitle).font(.caption).foregroundStyle(.secondary)
                 } else if case .failed(let reason) = saves.states[saveKey] {
                     Text(reason).font(.caption).foregroundStyle(RelayStatusColor.warning)
                 }
-                Button(L10n.render("첨부 저장")) { save() }.disabled(!canSave)
+                Button(attachment.saveTitle) { save() }.disabled(!canSave)
             }
         }.padding(RelayMetrics.Spacing.xxl)
             .frame(
@@ -243,20 +250,19 @@ private struct MessageAttachmentDetail: View {
             }.value
             try Task.checkCancellation()
             guard service.status?.deviceID == device else { return }
-            data = bytes
+            export = MessageAttachmentExport(attachment, data: bytes)
             preview = NSImage(cgImage: decoded.image, size: .zero)
         } catch is CancellationError { return } catch { if !Task.isCancelled { failed = true } }
     }
     private func save() {
-        guard canSave, let data else { return }
-        let chooser = NSSavePanel()
+        guard canSave, let export else { return }
+        let chooser = export.savePanel()
         panel = chooser
-        chooser.nameFieldStringValue = attachment.name
         chooser.begin { response in
             panel = nil
             guard response == .OK, let url = chooser.url else { return }
             let turn = saves.begin(saveKey)
-            Task { await saves.write(data, to: url, key: saveKey, turn: turn) }
+            Task { await saves.write(export.data, to: url, key: saveKey, turn: turn) }
         }
     }
 }

@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 
 object MacPermissionRequests {
     private val main = Handler(Looper.getMainLooper())
@@ -11,7 +12,7 @@ object MacPermissionRequests {
     private var owner: PermissionRequestOwner? = null
     private var send: ((PermissionRequestInput, Long, (PermissionRequestSnapshot?) -> Unit) -> Unit)? = null
     private var live: () -> Boolean = { false }
-    private var generation = Any()
+    private var generation = CompletableFuture.completedFuture(Unit)
     private var deadline = 0L
     private var clock: PermissionRequestClock? = null
     private var record: PermissionRequestRecord? = null
@@ -24,8 +25,8 @@ object MacPermissionRequests {
         publish()
     }
     internal fun retire() {
-        generation = Any(); owner = null; send = null; live = { false }; supported = false; clock = null
-        record?.let { if (it.snapshot.status.pending || it.snapshot.permissionGranted)
+        generation = CompletableFuture.completedFuture(Unit); owner = null; send = null; live = { false }; supported = false; clock = null
+        record?.let { if (it.snapshot.status.pending)
             record = it.copy(snapshot = PermissionRequestSnapshot(it.request, PermissionRequestStatus.CANCELLED)) }
         publish()
     }
@@ -33,17 +34,25 @@ object MacPermissionRequests {
     fun removeListener(listener: (PermissionRequestRecord?) -> Unit) = onMain { listeners -= listener }
     fun request(category: PermissionCategory) = onMain {
         require(!category.phone)
+        val replacing = record?.request?.category == category
         cancel()
         clock = null
         val input = PermissionRequestInput(UUID.randomUUID().toString(), category, System.currentTimeMillis() + PermissionRequestContract.MAX_LIFETIME_MS)
         val peer = owner ?: PermissionRequestOwner("", "", "", "")
-        record = PermissionRequestRecord(owner = peer, request = input, snapshot = PermissionRequestSnapshot(input,
+        val draft = PermissionRequestRecord(owner = peer, request = input, snapshot = PermissionRequestSnapshot(input,
             if (supported && live()) PermissionRequestStatus.PENDING else PermissionRequestStatus.UNSUPPORTED))
-        val started = SystemClock.elapsedRealtime()
-        deadline = started + PermissionRequestContract.MAX_LIFETIME_MS
+        val epoch = generation
+        record = draft
         publish()
-        if (!record!!.snapshot.status.pending) return@onMain
-        val ticket = record!!.ticket; val epoch = generation; val probe = input.clockProbe()
+        if (!draft.snapshot.status.pending) return@onMain
+        if (replacing) epoch.thenRun { begin(draft, epoch) } else begin(draft, epoch)
+    }
+    private fun begin(draft: PermissionRequestRecord, epoch: CompletableFuture<Unit>) {
+        if (generation !== epoch || record != draft) return
+        val input = draft.request
+        val ticket = draft.ticket
+        val probe = input.clockProbe()
+        val started = SystemClock.elapsedRealtime()
         send?.invoke(probe, 0) { result -> onMain response@{
             val current = record
             if (epoch !== generation || current?.ticket != ticket || current.snapshot.status != PermissionRequestStatus.PENDING) return@response
@@ -65,12 +74,18 @@ object MacPermissionRequests {
         val old = record ?: return@onMain
         if (!old.snapshot.status.pending) return@onMain
         record = old.copy(snapshot = PermissionRequestSnapshot(old.request, PermissionRequestStatus.CANCELLED))
+        val basis = clock
+        clock = null
+        val transmit = send
+        if (live() && basis != null && transmit != null) {
+            val cancellation = CompletableFuture<Unit>()
+            generation = cancellation
+            transmit(old.request.copy(operation = PermissionOperation.CANCEL),
+                basis.commandDeadline(SystemClock.elapsedRealtime(), PermissionOperation.CANCEL)) { onMain { cancellation.complete(Unit) } }
+        }
         publish()
-        val basis = clock; val now = SystemClock.elapsedRealtime()
-        if (live() && basis != null)
-            send?.invoke(old.request.copy(operation = PermissionOperation.CANCEL), basis.commandDeadline(now, PermissionOperation.CANCEL)) { }
     }
-    private fun exchange(operation: PermissionOperation, ticket: String, epoch: Any) {
+    private fun exchange(operation: PermissionOperation, ticket: String, epoch: CompletableFuture<Unit>) {
         val old = record?.takeIf { it.ticket == ticket && (it.snapshot.status.pending || it.snapshot.permissionGranted) } ?: return
         if (epoch !== generation) return
         if (!live()) { finish(old, PermissionRequestStatus.CANCELLED); return }
@@ -95,12 +110,13 @@ object MacPermissionRequests {
             }
             val snapshot = record?.snapshot ?: return@onMain
             if (snapshot.status.pending || snapshot.permissionGranted) {
-                val delay = if (SystemClock.elapsedRealtime() - deadline >= PermissionRequestContract.MAX_LIFETIME_MS) 5_000L else 750L
+                val delay = permissionRefreshDelayMillis(SystemClock.elapsedRealtime() - deadline, 750L)
                 main.postDelayed({ exchange(PermissionOperation.STATUS, ticket, epoch) }, delay)
             }
         } }
     }
     private fun finish(old: PermissionRequestRecord, status: PermissionRequestStatus) {
+        if (!old.snapshot.status.pending) return
         record = old.copy(snapshot = PermissionRequestSnapshot(old.request, status)); publish()
     }
     private fun publish() { listeners.toList().forEach { it(record) } }

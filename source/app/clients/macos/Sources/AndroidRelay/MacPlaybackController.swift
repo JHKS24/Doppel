@@ -17,15 +17,18 @@ actor MacPlaybackController {
     private let platform: any MacPlaybackPlatform
     let system: MacSystemPlayback
     private let sleep: @Sendable () async throws -> Void
+    private let monotonicNow: @Sendable () -> ContinuousClock.Instant
     private var interaction = UUID()
     init(
         platform: any MacPlaybackPlatform = ScriptingBridgePlaybackPlatform(),
         system: MacSystemPlayback = MacSystemPlayback(),
-        sleep: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(100)) }
+        sleep: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(100)) },
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) {
         self.platform = platform
         self.system = system
         self.sleep = sleep
+        self.monotonicNow = monotonicNow
     }
     func requestPermission(player: String) async throws {
         guard MacMediaInput.players.contains(player) else { throw MacControlErrorCode.invalidRequest }
@@ -55,7 +58,9 @@ actor MacPlaybackController {
         if includeSystem, authorized(), let active = await system.read() {
             if let index = players.firstIndex(where: { $0.id == active.id }) {
                 let direct = players[index]
-                if direct.error != nil || direct == ScriptingBridgePlaybackPlatform.stopped(direct.id) {
+                if direct.error == .permissionDenied {
+                    players[index] = active.reporting(.permissionDenied)
+                } else if direct.error != nil || direct == ScriptingBridgePlaybackPlatform.stopped(direct.id) {
                     players[index] = active
                 }
             } else {
@@ -63,10 +68,11 @@ actor MacPlaybackController {
             }
             if let artwork, authorized(), let index = players.firstIndex(where: { $0.id == active.id }) {
                 let player = players[index]
-                if player.revision == active.revision
-                    || (player.title?.isEmpty == false
-                        && player.title == ScriptingBridgePlaybackPlatform.bounded(active.title)
-                        && player.artist == ScriptingBridgePlaybackPlatform.bounded(active.artist))
+                if player.error == nil,
+                    player.revision == active.revision
+                        || (player.title?.isEmpty == false
+                            && player.title == ScriptingBridgePlaybackPlatform.bounded(active.title)
+                            && player.artist == ScriptingBridgePlaybackPlatform.bounded(active.artist))
                 {
                     players[index] = player.withArtwork(await system.artwork(artwork, for: active))
                 }
@@ -108,7 +114,7 @@ actor MacPlaybackController {
         guard before.error == nil else { throw before.error! }
         if forCall {
             guard before.revision == input.revision, before.playing == (input.operation == .pause),
-                let position = before.position, expectedPosition.map({ abs(position - $0) < 0.2 }) ?? true
+                let position = before.position, expectedPosition.map({ abs(position - $0) < 2 }) ?? true
             else { throw MacControlErrorCode.stale }
         } else if input.operation != .play && input.operation != .pause {
             guard before.revision == input.revision else { throw MacControlErrorCode.stale }
@@ -119,6 +125,7 @@ actor MacPlaybackController {
             }
         }
         guard authorized() else { throw MacControlErrorCode.stale }
+        let sent = monotonicNow()
         try platform.perform(input, authorized: authorized)
         for attempt in 0..<10 {
             let confirmingPause = forCall && input.operation == .pause
@@ -129,20 +136,27 @@ actor MacPlaybackController {
             if (forCall || input.operation == .seek) && after.revision != before.revision {
                 throw MacControlErrorCode.stale
             }
-            let rewound = before.position.flatMap { old in after.position.map { $0 < old && $0 <= 1 } } == true
+            let elapsed = sent.duration(to: monotonicNow()) / .seconds(1)
+            let rewound = after.restarted(after: before, within: elapsed)
             let applied: Bool
             switch input.operation {
             case .play: applied = after.playing == true
             case .pause: applied = after.playing == false
             case .seek:
-                applied = after.revision == before.revision && abs((after.position ?? -100) - input.position!) <= 1
+                applied = after.revision == before.revision && after.reached(input.position!, within: elapsed)
             case .next:
                 applied =
                     after.revision != before.revision || rewound || (before.playing == true && after.playing == false)
             case .previous: applied = after.revision != before.revision || rewound
             }
             if applied { return after }
-            if attempt < 9 { try await sleep() }
+            if attempt < 9 {
+                if confirmingPause {
+                    await Task.detached { [sleep] in try? await sleep() }.value
+                } else {
+                    try await sleep()
+                }
+            }
         }
         throw MacControlErrorCode.executionFailed
     }
@@ -154,7 +168,6 @@ extension MacPlaybackController {
         let track: String
         let position: Double
         let system: Bool
-        let timeStamp: Double?
         let interaction: UUID
     }
 
@@ -186,13 +199,13 @@ extension MacPlaybackController {
             guard let track = paused.trackKey, let position = paused.player?.position else { return nil }
             return Paused(
                 playerID: selected.id, track: track, position: position, system: true,
-                timeStamp: paused.timeStamp, interaction: token)
+                interaction: token)
         }
         let paused = try await performDirect(input, forCall: true, authorized: { !Task.isCancelled })
         guard let position = paused.position else { return nil }
         return Paused(
             playerID: selected.id, track: revision, position: position, system: false,
-            timeStamp: nil, interaction: token)
+            interaction: token)
     }
 
     func resumeAfterCall(_ saved: Paused) async -> Bool {
@@ -208,13 +221,12 @@ extension MacPlaybackController {
         guard !direct.contains(where: { $0.playing == true }) else { return false }
         if saved.system {
             guard let current = event?.player, current.id == saved.playerID, current.playing == false,
-                let revision = current.revision, event?.trackKey == saved.track, saved.timeStamp == event?.timeStamp,
-                let position = current.position, abs(position - saved.position) < 0.2
+                let revision = current.revision, event?.trackKey == saved.track,
+                let position = current.position, abs(position - saved.position) < 2
             else { return false }
             let input = MacMediaInput(playerID: current.id, revision: revision, operation: .play)
             return (try? await system.callCommand(input)) != nil
         }
-        guard event?.player == nil || event?.player?.id == saved.playerID else { return false }
         let input = MacMediaInput(playerID: saved.playerID, revision: saved.track, operation: .play)
         return
             (try? await performDirect(

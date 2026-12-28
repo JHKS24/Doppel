@@ -1,12 +1,18 @@
 import AndroidRelayCore
 import Foundation
 
+extension ProductStatus {
+    func observesContentChanges(messages: Bool) -> Bool {
+        (messages ? messagesAnnounced ?? eventDrivenUpdates : eventDrivenUpdates) == true
+    }
+}
+
 extension ProductPhoneModel {
     struct ReadCacheScope: Equatable {
         let device: String
         let epoch: String
         let revision: Int64
-        let contentRevision: String
+        let contentRevision: String?
         let numberCountryISO: String?
     }
     struct CachedHistory {
@@ -17,20 +23,50 @@ extension ProductPhoneModel {
         let freshness: SnapshotFreshness
         let complete: Bool
         let bytes: Int
+        var awaitingRCS: [String] = []
+    }
+
+    func currentHistory(_ id: String, device: String) -> CachedHistory? {
+        guard let entry = messageHistoryWrites[id]?.history ?? messageHistoryCache[id],
+            entry.device == device, entry.context == contextGeneration
+        else { return nil }
+        return entry
+    }
+
+    static func retainingRCS(
+        _ unavailable: [String], in live: [AndroidTextMessage],
+        from previous: [AndroidTextMessage], thread: String
+    ) -> [AndroidTextMessage] {
+        guard !unavailable.isEmpty, !previous.isEmpty else { return live }
+        let text = unavailable.contains("text")
+        let file = unavailable.contains("file")
+        let retained = previous.filter {
+            $0.threadID == thread && ((text && $0.id.hasPrefix("rcs-")) || (file && $0.id.hasPrefix("rcsfile-")))
+        }
+        guard !retained.isEmpty else { return live }
+        return (live + retained).uniqueIdentities().sorted {
+            if $0.sentAtEpochMilliseconds != $1.sentAtEpochMilliseconds {
+                return $0.sentAtEpochMilliseconds < $1.sentAtEpochMilliseconds
+            }
+            let mms = $0.id.hasPrefix("mms-")
+            if mms != $1.id.hasPrefix("mms-") { return mms }
+            if $0.id.utf8.count != $1.id.utf8.count { return $0.id.utf8.count < $1.id.utf8.count }
+            return $0.id < $1.id
+        }
     }
     func readCacheScope(messages: Bool) -> ReadCacheScope? {
         guard service.isConnected, let status = service.status, !removedMessageDevices.contains(status.deviceID),
-            status.eventDrivenUpdates == true,
+            status.observesContentChanges(messages: messages),
             let epoch = status.subscriptionsSourceEpoch, epoch.count == 32,
             let revision = messages ? status.messageRevision : status.callRevision,
             (messages ? status.messagesReady : status.callsReady),
-            (messages ? messageContentVerified : callContentVerified),
+            (messages ? messageContentVerified : callContentVerified && callContentRevision != nil),
             (messages ? messageContentStatusRevision : callContentStatusRevision) == revision,
-            (messages ? messageContentEpoch : callContentEpoch) == epoch,
-            let content = messages ? messageContentRevision : callContentRevision
+            (messages ? messageContentEpoch : callContentEpoch) == epoch
         else { return nil }
         return ReadCacheScope(
-            device: status.deviceID, epoch: epoch, revision: revision, contentRevision: content,
+            device: status.deviceID, epoch: epoch, revision: revision,
+            contentRevision: messages ? messageContentRevision : callContentRevision,
             numberCountryISO: status.phoneNumberIdentityCountryISO)
     }
     func capturedScope(_ freshness: SnapshotFreshness, messages: Bool) -> ReadCacheScope? {
@@ -41,7 +77,8 @@ extension ProductPhoneModel {
         return scope
     }
     func holdsCurrentInventory(messages: Bool) -> Bool {
-        guard service.activeTransport == .local, let status = service.status, status.eventDrivenUpdates == true,
+        guard service.activeTransport == .local, let status = service.status,
+            status.observesContentChanges(messages: messages),
             let epoch = status.subscriptionsSourceEpoch,
             let revision = messages ? status.messageRevision : status.callRevision
         else { return false }
@@ -76,32 +113,57 @@ extension ProductPhoneModel {
     }
     func storeHistory(
         _ id: String, rows: [AndroidTextMessage], freshness: SnapshotFreshness, complete: Bool,
-        scope: ReadCacheScope? = nil
+        scope: ReadCacheScope? = nil, unavailableRCS: [String] = []
     ) async {
         guard let device = service.status?.deviceID, retainedReadDevice == device,
             !removedMessageDevices.contains(device)
         else { return }
         messageHistoryVersion += 1
-        messageHistoryWrites[id] = nil
-        guard complete else { return }
+        guard complete || !unavailableRCS.isEmpty else {
+            invalidateHistoryScope(id)
+            return
+        }
         let context = contextGeneration
-        await cacheCompletedHistory(id, rows: rows, freshness: freshness, device: device, scope: scope)
+        let previous = currentHistory(id, device: device)
+        let awaiting = unavailableRCS.filter { previous?.awaitingRCS.contains($0) ?? true }
+        await cacheCompletedHistory(
+            id, rows: rows, freshness: freshness, device: device, scope: scope,
+            partial: !complete, awaitingRCS: awaiting)
         guard context == contextGeneration, retainedReadDevice == device else { return }
-        emitOfflineContent(OfflinePhoneContent(histories: completedOfflineHistories()), device: device)
+        emitOfflineContent(offlineMessageContent(), device: device)
     }
     func cacheCompletedHistory(
         _ id: String, rows: [AndroidTextMessage], freshness: SnapshotFreshness,
-        device: String, scope: ReadCacheScope?, restoring: Bool = false
+        device: String, scope: ReadCacheScope?, restoring: Bool = false, partial: Bool = false,
+        awaitingRCS: [String] = []
     ) async {
         let context = contextGeneration
         let write = UUID()
         let version = threadSnapshotVersion
         let measure = measureMessageHistory
-        messageHistoryWrites[id] = write
-        defer { if messageHistoryWrites[id] == write { messageHistoryWrites[id] = nil } }
-        let bytes = (try? await BackgroundWork.run { try measure(rows) }) ?? Int.max
+        let limit = 4 * 1024 * 1024
+        messageHistoryWrites[id] = (
+            write,
+            CachedHistory(
+                device: device, context: context, scope: scope, rows: rows,
+                freshness: freshness, complete: !partial, bytes: 0, awaitingRCS: awaitingRCS)
+        )
+        defer { if messageHistoryWrites[id]?.id == write { messageHistoryWrites[id] = nil } }
+        let saved = try? await BackgroundWork.run { () -> (rows: [AndroidTextMessage], bytes: Int) in
+            let bytes = try measure(rows)
+            if bytes <= limit { return (rows, bytes) }
+            var start = rows.endIndex
+            var size = 1
+            for index in rows.indices.reversed() {
+                let rowAndSeparator = try measure([rows[index]]) - 1
+                guard size + rowAndSeparator <= limit / 4 else { break }
+                size += rowAndSeparator
+                start = index
+            }
+            return (Array(rows[start...]), size)
+        }
         guard !Task.isCancelled, context == contextGeneration, retainedReadDevice == device,
-            messageHistoryWrites[id] == write, restoring || version == threadSnapshotVersion,
+            messageHistoryWrites[id]?.id == write, restoring || version == threadSnapshotVersion,
             !restoring
                 || (!offlineDeniedFeatures.contains(.messages)
                     && (!threadsCapturedComplete || threads.contains(where: { $0.id == id }))),
@@ -109,13 +171,15 @@ extension ProductPhoneModel {
         else { return }
         messageHistoryCache.removeValue(forKey: id)
         messageHistoryLRU.removeAll { $0 == id }
-        guard bytes <= 4 * 1024 * 1024 else { return }
+        guard let saved, !saved.rows.isEmpty || rows.isEmpty else { return }
+        let complete = !partial && saved.rows.count == rows.count
         messageHistoryCache[id] = CachedHistory(
             device: device, context: contextGeneration,
-            scope: scope, rows: rows, freshness: freshness, complete: true, bytes: bytes)
+            scope: complete ? scope : nil, rows: saved.rows, freshness: freshness, complete: complete,
+            bytes: saved.bytes,
+            awaitingRCS: awaitingRCS)
         messageHistoryLRU.append(id)
-        while messageHistoryLRU.count > 32 || messageHistoryCache.values.reduce(0, { $0 + $1.bytes }) > 4 * 1024 * 1024
-        {
+        while messageHistoryCache.values.reduce(0, { $0 + $1.bytes }) > limit {
             messageHistoryCache.removeValue(forKey: messageHistoryLRU.removeFirst())
         }
     }
@@ -124,7 +188,8 @@ extension ProductPhoneModel {
         if let entry = messageHistoryCache[id] {
             messageHistoryCache[id] = CachedHistory(
                 device: entry.device, context: entry.context, scope: nil,
-                rows: entry.rows, freshness: entry.freshness, complete: entry.complete, bytes: entry.bytes)
+                rows: entry.rows, freshness: entry.freshness, complete: entry.complete, bytes: entry.bytes,
+                awaitingRCS: entry.awaitingRCS)
         }
         if selected == id {
             selectedHistoryScope = nil
@@ -136,6 +201,7 @@ extension ProductPhoneModel {
         guard let entry = messageHistoryCache[id], entry.device == (service.status?.deviceID ?? retainedReadDevice),
             entry.context == contextGeneration
         else { return false }
+        if !entry.complete, messagesCapturedComplete, messages.first?.threadID == id { return false }
         messageHistoryLRU.removeAll { $0 == id }
         messageHistoryLRU.append(id)
         messages = entry.rows

@@ -46,6 +46,7 @@ enum MirrorDarkness: Equatable, Sendable { case lit, partly, wholly }
         let draw: (SecureButtonReading) throws -> Void
     }
     private static let failureLimit = 3
+    private static let darkerScreenStart = 5
     private let window: @MainActor () -> Window?
     private let supports: @MainActor (String) async throws -> Bool
     private let read: @MainActor (String) async throws -> SecureButtonReading
@@ -53,6 +54,8 @@ enum MirrorDarkness: Equatable, Sendable { case lit, partly, wholly }
     private var supported: (id: UUID, device: String, answer: Bool)?
     private var shown: Window?
     private var drawn = SecureButtonReading.empty
+    private var darkness = MirrorDarkness.lit
+    private var empty = 0
     private var generation = UUID()
     private var task: Task<Void, Never>?
 
@@ -82,6 +85,8 @@ enum MirrorDarkness: Equatable, Sendable { case lit, partly, wholly }
         generation = UUID()
         task?.cancel()
         task = nil
+        empty = darkness == self.darkness ? min(empty, Self.darkerScreenStart) : 0
+        self.darkness = darkness
         guard darkness != .lit, let owner = window() else {
             draw(.empty)
             return
@@ -101,7 +106,6 @@ enum MirrorDarkness: Equatable, Sendable { case lit, partly, wholly }
         return true
     }
     private func follow(_ owner: Window, darkness: MirrorDarkness, token: UUID) async {
-        var empty = 0
         var failures = 0
         while owns(owner, token) {
             do {

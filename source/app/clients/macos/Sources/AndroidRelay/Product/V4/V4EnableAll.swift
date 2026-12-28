@@ -198,7 +198,8 @@ struct V4SettingsStatusItem: View {
 
     var body: some View {
         let count = EnableAllFlow.available(
-            prefs: prefs, service: service, macNotificationsReady: notifications.bannersReady)
+            prefs: prefs, service: service, macNotificationsReady: notifications.bannersReady,
+            unavailable: root.unavailableSetupFeatures)
         let shown = V4EnableAllShown.make(
             phase: flow.phase, owner: EnableAllResultOwner.for(root).owner,
             current: EnableAllFlow.selection(pairings.main))
@@ -251,14 +252,11 @@ struct V4EnableAllHomeRow: View {
     }
 
     var body: some View {
-        let states = EnableAllFlow.setupReadiness(
-            prefs: prefs, service: service,
-            macNotificationsReady: notifications.bannersReady, lastKnown: true)
-        let setup = EnableAllFlow.count(
-            states: states,
-            excluded: EnableAllFlow.excluded(turnedOff: prefs.turnedOff, states: states))
+        let setup = root.setupCount(lastKnown: true)
+        let unavailable = root.unavailableSetupFeatures
         let count = EnableAllFlow.available(
-            prefs: prefs, service: service, macNotificationsReady: notifications.bannersReady)
+            prefs: prefs, service: service, macNotificationsReady: notifications.bannersReady,
+            unavailable: unavailable)
         let shown = V4EnableAllShown.make(
             phase: flow.phase, owner: owner.owner, current: EnableAllFlow.selection(pairings.main))
         let failure = shown.statusUnavailable
@@ -286,10 +284,21 @@ struct V4EnableAllHomeRow: View {
             .padding(.horizontal, RelayMetrics.Spacing.xxl).padding(.vertical, RelayMetrics.Spacing.xl)
             .relayCard()
         }
+        if let reason = V4EnableAllWords.limitations(unavailable) {
+            Text(reason).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, RelayMetrics.Spacing.m)
+        }
     }
 }
 
 enum V4EnableAllWords {
+    static func limitations(_ features: Set<ProductFeature>) -> String? {
+        var reasons: [String] = []
+        if features.contains(.notifications) { reasons.append(L10n.render("Mac 알림이 꺼져 있어 새 알림 배너가 뜨지 않아요.")) }
+        if features.contains(.clipboard) { reasons.append(L10n.render("클립보드는 기본 Mac에서만 쓸 수 있어요.")) }
+        return reasons.isEmpty ? nil : reasons.joined(separator: " ")
+    }
+
     static func availability(_ count: (on: Int, total: Int), connected: Bool) -> String {
         guard connected else { return L10n.render("폰 연결 후 사용 가능") }
         return count.on == count.total

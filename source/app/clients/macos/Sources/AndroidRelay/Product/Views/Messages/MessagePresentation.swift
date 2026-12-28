@@ -59,7 +59,7 @@ struct ContactAvatar: View {
 
 enum MessagePrivacy {
     static let key = "ui.messages.hidePreviews"
-    static var help: String { L10n.render("문자 미리보기와 대화 속 인증번호를 숨겨요.") }
+    static var help: String { L10n.render("끄면 문자 미리보기와 대화 속 인증번호를 가려요.") }
     static func preview(_ text: String, hidden: Bool) -> String {
         hidden ? L10n.render("내용 숨김") : text
     }
@@ -91,6 +91,26 @@ struct VerificationCodeChip: View {
     }
 }
 
+struct MessageStatusLine<Details: View, Action: View>: View {
+    let alignment: HorizontalAlignment
+    var spacing = RelayMetrics.Spacing.xs
+    @ViewBuilder let details: Details
+    @ViewBuilder let action: Action
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: spacing) {
+                details
+                action
+            }
+            VStack(alignment: alignment, spacing: RelayMetrics.Spacing.xs) {
+                HStack(spacing: spacing) { details }
+                action
+            }
+        }
+    }
+}
+
 struct OutgoingMessageStatus: View {
     let message: LocalOutgoingMessage
     @ObservedObject var model: ProductPhoneModel
@@ -108,22 +128,30 @@ struct OutgoingMessageStatus: View {
                 actual: detail?.actualSubscriptionID, subscriptions: model.subscriptions),
             hasAttachment: message.attachmentName != nil || detail?.receiptAction == "mmsReceipt",
             checking: checking, check: model.messageReceiptCheckResults[message.id], subscriptions: model.subscriptions)
-        HStack(spacing: RelayMetrics.Spacing.xs) {
+        let editProblem = status.action == .edit ? model.sizeEditProblem(message, fromNewMessage: isNewMessage) : nil
+        MessageStatusLine(alignment: .trailing) {
             if let timestamp {
                 Text(RelayFormat.time(Date(timeIntervalSince1970: Double(timestamp) / 1_000))).monospacedDigit()
                     .foregroundStyle(RelayStatusColor.metadata)
             }
             if status.inProgress { ProgressView().controlSize(.mini) }
-            Text(status.text).foregroundStyle(color(status.tone)).fixedSize(horizontal: false, vertical: true)
+            Text(editProblem ?? status.displayedText(for: message, in: model)).foregroundStyle(color(status.tone))
+                .fixedSize(horizontal: false, vertical: true)
             if !linkedToHistory, let phase = detail?.phase, [.sent, .delivered, .partial].contains(phase) {
                 Image(systemName: "info.circle").foregroundStyle(.secondary)
                     .help(L10n.render("전송은 확인했지만 메시지 기록과 연결하지 못했어요"))
                     .accessibilityLabel(L10n.render("전송은 확인했지만 메시지 기록과 연결하지 못했어요"))
             }
+        } action: {
             switch status.action {
             case .checkAgain:
                 Button(L10n.render("다시 확인")) { Task { await model.checkMessageAgain(message.id) } }
                     .buttonStyle(RelayActionButtonStyle()).disabled(checking || model.messageRecordCleanupInProgress)
+            case .edit:
+                Button(L10n.render("고쳐 쓰기")) {
+                    Task { await model.retryMessage(message.id, fromNewMessage: isNewMessage) }
+                }
+                .buttonStyle(RelayActionButtonStyle()).disabled(editProblem != nil)
             case .retry:
                 Button(L10n.render("다시 보내기")) {
                     Task { await model.retryMessage(message.id, fromNewMessage: isNewMessage) }

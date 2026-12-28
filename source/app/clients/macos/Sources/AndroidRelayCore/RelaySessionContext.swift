@@ -937,11 +937,7 @@ public final class RelaySessionRegistry: @unchecked Sendable {
         -> RelaySessionContext
     {
         try lock.withLock {
-            guard
-                let value = credentials.values.first(where: {
-                    $0.device.adbSerials.contains(serial) || (!target.isEmpty && $0.device.deviceID == target)
-                })
-            else {
+            guard let value = localValue(serial: serial, target: target) else {
                 throw target.isEmpty ? ConnectionEngineError.authentication : .phoneUpdateRequired
             }
             return try acquire(
@@ -954,11 +950,12 @@ public final class RelaySessionRegistry: @unchecked Sendable {
         lock.withLock { credentials.values.first { $0.device.deviceID == deviceID } }
     }
     func localCredentials(serial: String, target: String) -> RelayPairingCredentials? {
-        lock.withLock {
-            credentials.values.first {
-                $0.device.adbSerials.contains(serial) || (!target.isEmpty && $0.device.deviceID == target)
-            }
-        }
+        lock.withLock { localValue(serial: serial, target: target) }
+    }
+    private func localValue(serial: String, target: String) -> RelayPairingCredentials? {
+        let selected = target.isEmpty ? nil : credentials.values.first { $0.device.deviceID == target }
+        if let selected, selected.device.matches(serial: serial) { return selected }
+        return credentials.values.first { $0.device.adbSerials.contains(serial) } ?? selected
     }
     public func hasPairing(deviceID: String) -> Bool {
         lock.withLock { credentials.values.contains { $0.device.deviceID == deviceID } }

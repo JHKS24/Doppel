@@ -43,7 +43,7 @@ enum CloseRules {
     }
 
     static func clickPassesThrough(_ surface: CloseSurface, _ trigger: CloseTrigger) -> Bool {
-        trigger == .clickInOtherApp || surface == .codePopup
+        trigger == .clickInOtherApp || surface == .codePopup || surface == .quickDial || surface == .doppWindow
     }
 
     static func escapeTarget(composing: Bool, popover: Bool, searchHasText: Bool, sheet: Bool, window: Bool)
@@ -157,14 +157,12 @@ enum CloseRules {
         for entry in visible(.quickDial) {
             guard let owner = entry.window, !related(target, to: owner), target?.level != .statusBar else { continue }
             entry.close()
-            swallow = true
         }
         for entry in visible(.doppWindow) {
             guard let owner = entry.window, owner.attachedSheet == nil, let target, !related(target, to: owner),
                 target.styleMask.contains(.titled), !(target is NSPanel)
             else { continue }
             entry.close()
-            swallow = true
         }
         return swallow
     }

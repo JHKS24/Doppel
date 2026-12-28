@@ -146,16 +146,22 @@ struct V4ParentView: View {
             VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
                 V4DeviceCardView(root: root, placement: .sidebar).padding([.horizontal, .top], RelayMetrics.Spacing.m)
                 V4OtherDevicesView(root: root)
-                List(selection: $navigation.selection) {
-                    ForEach(V4Sidebar.groups) { group in
-                        if let title = group.title {
-                            Section(title) { ForEach(group.sections) { sectionRow($0) } }
-                        } else {
-                            Section { ForEach(group.sections) { sectionRow($0) } }
+                ScrollViewReader { proxy in
+                    List(selection: $navigation.selection) {
+                        ForEach(V4Sidebar.groups) { group in
+                            if let title = group.title {
+                                Section(title) { ForEach(group.sections) { sectionRow($0) } }
+                            } else {
+                                Section { ForEach(group.sections) { sectionRow($0) } }
+                            }
                         }
                     }
+                    .listStyle(.sidebar)
+                    .task(id: navigation.selection) {
+                        await Task.yield()
+                        if !Task.isCancelled { proxy.scrollTo(navigation.selection.id) }
+                    }
                 }
-                .listStyle(.sidebar)
                 Divider()
                 Button {
                     DoppActivityWindow.shared.open(root)
@@ -221,6 +227,9 @@ struct V4ParentView: View {
                     ToolbarItem(placement: .primaryAction) { phonePanelToggle }.productToolbarBackground()
                 }
         }
+        .modifier(
+            WhatsNewPresenter(news: root.whatsNew, waits: navigation.setupPresented || navigation.shortcutsPresented)
+        )
         .modifier(RelayToolbarTitle())
         .background(WindowChromeConfigurator(mainRoot: root))
         .environmentObject(preferences)
@@ -394,7 +403,7 @@ struct V4TodayView: View {
 
     private func page(wide: Bool, compactPhotos: Bool) -> some View {
         let notifications = recent.visibleNotifications(root.collections.notificationRowsAccess)
-        let hasPhotos = observation.visible.photosEnabled && root.recentContent.pages[.photos]?.items.isEmpty == false
+        let hasPhotos = observation.visible.photosEnabled && !root.recentContent.homePhotos.items.isEmpty
         let hasItems =
             !recent.calls.isEmpty || !notifications.isEmpty || hasPhotos
             || (observation.visible.clipboardEnabled && recent.clipboard?.source == .phone)
@@ -412,7 +421,7 @@ struct V4TodayView: View {
                         repeating: GridItem(.flexible(), spacing: RelayMetrics.Spacing.xl, alignment: .top),
                         count: wide ? 2 : 1), spacing: RelayMetrics.Spacing.xl
                 ) {
-                    card(wide, L10n.render("새 알림"), link: L10n.render("모두 보기"), section: .notifications) {
+                    Self.card(root, wide, L10n.render("새 알림"), link: L10n.render("모두 보기"), section: .notifications) {
                         if notifications.isEmpty {
                             if !service.isConnected && recent.notificationsLoad == .notRequested {
                                 empty(L10n.render("저장된 알림이 없어요"))
@@ -440,9 +449,11 @@ struct V4TodayView: View {
                                     VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xxs) {
                                         Text(item.title.isEmpty ? item.appName : item.title).font(.body.weight(.medium))
                                             .lineLimit(1)
-                                        if !item.body.isEmpty || (!item.title.isEmpty && item.title != item.appName) {
-                                            Text(item.body.isEmpty ? item.appName : item.body).font(.callout)
-                                                .foregroundStyle(.secondary).lineLimit(1)
+                                        if item.ownReply != nil || !item.body.isEmpty
+                                            || (!item.title.isEmpty && item.title != item.appName)
+                                        {
+                                            Text(item.ownReplyLine ?? (item.body.isEmpty ? item.appName : item.body))
+                                                .font(.callout).foregroundStyle(.secondary).lineLimit(1)
                                         }
                                     }.frame(maxWidth: .infinity, alignment: .leading)
                                     Text(
@@ -453,8 +464,15 @@ struct V4TodayView: View {
                                 }.frame(minHeight: 38).contentShape(Rectangle())
                             }.buttonStyle(.plain).help(item.appName)
                         }
+                        if !notifications.isEmpty, recent.notificationsLoad == .failed,
+                            service.allows(.notifications), !observation.visible.notificationUpdatesPaused
+                        {
+                            stateLine(.failed, card: .notifications, phoneRefresh: false) {
+                                await root.collections.refreshNotifications()
+                            }
+                        }
                     }
-                    card(wide, L10n.render("최근 통화"), link: L10n.render("전화 열기"), section: .calls) {
+                    Self.card(root, wide, L10n.render("최근 통화"), link: L10n.render("전화 열기"), section: .calls) {
                         switch V4TodayCalls.state(
                             connected: service.isConnected, allowed: service.allows(.calls),
                             rowCount: recent.calls.count,
@@ -478,16 +496,14 @@ struct V4TodayView: View {
                         }
                         DialResultLine(model: root.phone, place: .home)
                     }
-                    card(wide, L10n.render("최근 사진"), link: L10n.render("사진 열기"), section: .photos) {
-                        V4TodayPhotosCard(
-                            root: root, connected: service.isConnected,
-                            isOff: !observation.visible.photosEnabled || service.featureOffReason(.photos) != nil,
-                            compact: compactPhotos
-                        ) {
-                            featureOff(.photos, fallback: FeatureOffReason.macOff.detail)
-                        }
+                    V4TodayPhotosCard(
+                        root: root, connected: service.isConnected,
+                        isOff: !observation.visible.photosEnabled || service.featureOffReason(.photos) != nil,
+                        wide: wide, compact: compactPhotos
+                    ) {
+                        featureOff(.photos, fallback: FeatureOffReason.macOff.detail)
                     }
-                    card(wide, L10n.render("클립보드"), link: L10n.render("기록 보기"), section: .clipboard) {
+                    Self.card(root, wide, L10n.render("클립보드"), link: L10n.render("기록 보기"), section: .clipboard) {
                         if !observation.visible.clipboardEnabled {
                             featureOff(.clipboard, fallback: FeatureOffReason.macOff.detail)
                         } else if let item = recent.clipboard {
@@ -549,8 +565,8 @@ struct V4TodayView: View {
         }
     }
 
-    private func card<Content: View>(
-        _ wide: Bool, _ title: String, link: String, section: ShellSection,
+    fileprivate static func card<Content: View>(
+        _ root: ProductRoot, _ wide: Bool, _ title: String, link: String, section: ShellSection,
         @ViewBuilder content: () -> Content
     ) -> some View {
         let top = section == .notifications || section == .calls
@@ -616,7 +632,7 @@ struct V4TodayView: View {
     }
 
     private func dialFromHome(_ call: CallHistoryPayload) {
-        Task { await root.phone.dial(number: call.number, name: call.displayName, from: .home) }
+        root.phone.onSamePhone { await root.phone.dial(number: call.number, name: call.displayName, from: .home) }
     }
 
     private func clipboardAction(_ item: ClipboardHistoryItem, send: Bool) {
@@ -653,6 +669,7 @@ struct V4PhonePanel: View {
     @State private var dndFeedback = ""
     @State private var coverFailureSignal = 0
     @State private var wakeFailure: String?
+    @State private var audioFailure: String?
     @State private var directEnableFailed = false
     @State private var directEnableReason: PhoneADBUserEnable.Reason?
     private enum Control { case wake, cover, dnd, find, mute, audio }
@@ -840,11 +857,23 @@ struct V4PhonePanel: View {
         case .wake: return said.isEmpty ? [wakeFailure].compactMap { $0 } : said
         case .dnd: return said + [dndLine].compactMap { $0 }
         case .find: return said + utilityLines.map(\.text).filter { $0 != dndLine }
+        case .audio: return said + [audioFailure].compactMap { $0 }
         default: return said
         }
     }
     private var pressedResults: [String] { compact ? pressed.map(results) ?? [] : [] }
     private var tipIsOver: Bool { tip.map { need(of: $0) == nil && results(of: $0).isEmpty } ?? false }
+
+    private func followAudio(_ state: AudioSharingController.State) {
+        switch state {
+        case .connecting: break
+        case .failed(let message): audioFailure = message
+        case .off: audioFailure = nil
+        case .sharing:
+            audioFailure = nil
+            if pressed == .audio { pressed = nil }
+        }
+    }
 
     private func tipContent(_ control: Control) -> some View {
         VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
@@ -900,7 +929,7 @@ struct V4PhonePanel: View {
                     }
                 }
                 tile(
-                    .cover, coverControl.releases ? L10n.render("가림 해제") : L10n.render("화면 가리기"), symbol: "eye.slash",
+                    .cover, coverControl.releases ? L10n.render("가림 해제") : L10n.render("화면 가리기"), symbol: "lock.shield",
                     on: coverControl.releases, enabled: coverControl.enabled, why: coverNeed?.reason,
                     failure: coverFailure
                 ) {
@@ -912,7 +941,12 @@ struct V4PhonePanel: View {
                     enabled: service.isConnected && !utilities.findBusy, failure: findFailure
                 ) {
                     let stop = findPresentation.stoppable
-                    Task { if stop { await utilities.stopFinding() } else { await utilities.find(.both) } }
+                    let identity = service.identityEpoch
+                    Task {
+                        await PhoneUtilities.perform(for: identity, current: { service.identityEpoch }) {
+                            if stop { await utilities.stopFinding() } else { await utilities.find(.both) }
+                        }
+                    }
                 }
                 tile(
                     .mute, L10n.render("음소거"), symbol: "speaker.slash",
@@ -920,7 +954,7 @@ struct V4PhonePanel: View {
                     enabled: controls.volumeEnabled(.volumeMute, phone: phoneControl),
                     why: PhoneControlNeed.control(controls.reported(.volumeMute))?.reason,
                     failure: PhoneControlNeed.failure(controls.reported(.volumeMute))
-                ) { Task { await controls.perform(.volumeMute) } }
+                ) { mute() }
                 tile(
                     .audio, L10n.render("Mac 출력"), symbol: "speaker.wave.2", on: audio.isRequested,
                     enabled: controls.state(of: .phoneAudioForwarding).isEnabled,
@@ -928,14 +962,14 @@ struct V4PhonePanel: View {
                     progress: audio.state == .connecting ? audio.label : nil,
                     failure: audio.failure ?? PhoneControlNeed.failure(controls.reported(.phoneAudioForwarding))
                 ) {
-                    if audio.isRequested {
-                        audio.stop()
-                    } else {
-                        Task { await controls.perform(.phoneAudioForwarding) }
-                    }
+                    audioFailure = nil
+                    if audio.isRequested { audio.stop() } else { shareAudio() }
                 }
             }
             if !compact {
+                step(
+                    L10n.render("소리"), down: .volumeDown, up: .volumeUp, downSymbol: "speaker.minus",
+                    upSymbol: "speaker.plus")
                 ForEach(Array(needs.enumerated()), id: \.offset) { _, need in
                     PhoneControlNeedRow(need: need, perform: perform, failureSignal: coverFailureSignal)
                 }
@@ -947,10 +981,6 @@ struct V4PhonePanel: View {
                     Text(line.text).font(.callout).foregroundStyle(line.failure ? RelayStatusColor.danger : .secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                step(
-                    L10n.render("소리"), down: .volumeDown, up: .volumeUp, downSymbol: "speaker.minus",
-                    upSymbol: "speaker.plus")
-                root.nowPlayingCard()
             }
         }
         .padding(.horizontal, compact ? 8 : RelayMetrics.Spacing.xxl)
@@ -961,6 +991,10 @@ struct V4PhonePanel: View {
         VStack(spacing: 0) {
             TitlebarBand()
             ScrollView { panelContent }.scrollBounceBehavior(.basedOnSize)
+            if !compact {
+                root.nowPlayingCard().padding(.horizontal, RelayMetrics.Spacing.xxl).padding(
+                    .bottom, RelayMetrics.Spacing.xl)
+            }
         }
         .frame(width: compact ? V4PanelLook.stripWidth : RelayMetrics.Size.inspectorMinWidth)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -972,6 +1006,7 @@ struct V4PhonePanel: View {
                 pressed = nil
             }
         }
+        .onChange(of: audio.state) { _, state in followAudio(state) }
         .background(V4PanelLook.fill.ignoresSafeArea())
         .onChange(of: pressedResults) { _, lines in if !lines.isEmpty { tip = pressed } }
         .onChange(of: tipIsOver) { _, over in if over { tip = nil } }
@@ -990,6 +1025,7 @@ struct V4PhonePanel: View {
         .onChange(of: service.identityEpoch) { _, _ in
             clearDirectEnable()
             wakeFailure = nil
+            audioFailure = nil
             dndFeedback = ""
             pressed = nil
             tip = nil
@@ -1041,9 +1077,14 @@ struct V4PhonePanel: View {
     }
     private var dndChoices: [ChoicePopUpMenu.Choice] {
         if dnd.canChange {
+            let identity = service.identityEpoch
             return PhoneUtilities.DndMode.allCases.map { value in
                 ChoicePopUpMenu.Choice(title: DndPresentation.title(value), checked: dnd.isChecked(value)) {
-                    Task { await utilities.setDnd(value) }
+                    Task {
+                        await PhoneUtilities.perform(for: identity, current: { service.identityEpoch }) {
+                            await utilities.setDnd(value)
+                        }
+                    }
                 }
             }
         }
@@ -1059,6 +1100,25 @@ struct V4PhonePanel: View {
         ]
     }
 
+    private func mute() {
+        onSamePhone({ service.mainDeviceID }) {
+            await controls.perform(.volumeMute)
+            if compact, pressed == .mute, need(of: .mute) != nil { tip = .mute }
+        }
+    }
+
+    private func shareAudio() {
+        onSamePhone({ service.mainDeviceID }) {
+            await controls.perform(.phoneAudioForwarding)
+            audioFailure = audio.failure
+            if compact, pressed == .audio, audioFailure != nil || need(of: .audio) != nil { tip = .audio }
+        }
+    }
+
+    private func control(_ command: RelayControlCommand) {
+        onSamePhone({ service.mainDeviceID }) { await controls.perform(command) }
+    }
+
     private func step(
         _ title: String, down: RelayControlCommand, up: RelayControlCommand, downSymbol: String, upSymbol: String
     ) -> some View {
@@ -1066,14 +1126,14 @@ struct V4PhonePanel: View {
             Text(title).font(.body).fixedSize().frame(
                 minWidth: RelayMetrics.Size.control + RelayMetrics.Spacing.xs, alignment: .leading)
             Button {
-                Task { await controls.perform(down) }
+                control(down)
             } label: {
                 Image(systemName: downSymbol).frame(maxWidth: .infinity, minHeight: 28)
             }
             .disabled(!controls.volumeEnabled(down, phone: phoneControl)).accessibilityLabel(
                 title + ", " + L10n.render("낮추기"))
             Button {
-                Task { await controls.perform(up) }
+                control(up)
             } label: {
                 Image(systemName: upSymbol).frame(maxWidth: .infinity, minHeight: 28)
             }
@@ -1135,21 +1195,28 @@ private struct V4TodayPhotosCard<Off: View>: View {
     let root: ProductRoot
     let connected: Bool
     let isOff: Bool
+    let wide: Bool
     let compact: Bool
     let off: Off
     @ObservedObject private var content: RecentContentController
 
-    init(root: ProductRoot, connected: Bool, isOff: Bool, compact: Bool, @ViewBuilder off: () -> Off) {
+    init(root: ProductRoot, connected: Bool, isOff: Bool, wide: Bool, compact: Bool, @ViewBuilder off: () -> Off) {
         self.root = root
         self.connected = connected
         self.isOff = isOff
+        self.wide = wide
         self.compact = compact
         self.off = off()
         content = root.recentContent
     }
 
     var body: some View {
-        let previews = V4TodayPhotos.previews(content.pages[.photos]?.items ?? [], images: content.thumbnailImages)
+        let title = content.homePhotos.isRecent ? L10n.render("최근 사진") : L10n.render("사진")
+        V4TodayView.card(root, wide, title, link: L10n.render("사진 열기"), section: .photos) { photos }
+    }
+
+    @ViewBuilder private var photos: some View {
+        let previews = V4TodayPhotos.previews(content.homePhotos.items, images: content.thumbnailImages)
         if isOff || previews.isEmpty {
             switch V4TodayPhotos.empty(
                 connected: connected, off: isOff, failed: content.loadErrors[.photos] != nil,
@@ -1202,7 +1269,7 @@ private struct V4ClipboardWorkspace: View {
             wrappedValue: ClipboardRoute(
                 internet: root.mobileData, local: root.sharing,
                 receiveImage: { [weak root] request in
-                    await root?.imageClipboard?.receive(request: request, manual: true) ?? false
+                    try await root?.imageClipboard?.receiveForOwner(request: request) ?? false
                 }))
     }
 
@@ -1211,7 +1278,7 @@ private struct V4ClipboardWorkspace: View {
         ClipboardWorkspace(
             root: root,
             draft: Binding(get: { route.draft(overInternet: internet) }, set: { route.write($0) }),
-            isBusy: route.isBusy(overInternet: internet), isReceiving: route.isReceiving,
+            isReceiving: route.isReceiving,
             phoneStatus: service.status, connected: service.isConnected,
             copyFromMac: { route.write(V4MacClipboard.text()) },
             receiveFromPhone: { await route.receive(overInternet: internet) }, cancelReceive: route.cancelReceive)

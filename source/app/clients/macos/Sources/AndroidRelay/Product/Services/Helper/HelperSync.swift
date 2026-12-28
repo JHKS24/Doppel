@@ -18,15 +18,15 @@ actor HelperSync {
     private let plan: HelperMacChatGPTProvider?
     private var inferenceHandler:
         (@Sendable (String, HelperJSON, String, Int, @escaping @Sendable () -> Bool) async throws -> HelperJSON)?
-    private var inferenceRunning: @Sendable () async -> Bool = { false }
+    private var inferenceTask: @Sendable () async -> Task<Void, Never>? = { nil }
     func setInference(
-        running: @escaping @Sendable () async -> Bool = { false },
+        task: @escaping @Sendable () async -> Task<Void, Never>? = { nil },
         _ handler:
             @escaping @Sendable (String, HelperJSON, String, Int, @escaping @Sendable () -> Bool) async throws ->
             HelperJSON
     ) {
         inferenceHandler = handler
-        inferenceRunning = running
+        inferenceTask = task
     }
     func currentPeer() async -> HelperPeer? { await peer() }
     private var exchanging: Task<Bool, Never>?
@@ -86,17 +86,16 @@ actor HelperSync {
     }
     static func stateExpectation(_ payload: HelperJSON) throws -> HelperJSON {
         let state = HelperWire.selectedState(payload)
+        let fields = ["source", "peerLive", "connectionIntended", "pausedUntilUtcMs", "offUntilUtcMs", "permissions"]
+        let before = HelperJSON.object(Dictionary(uniqueKeysWithValues: fields.map { ($0, state[$0]) }))
         return .object([
-            "groupID": .string("state"),
-            "sha256": .string(
-                try HelperRules.digest(.object((state.object ?? [:]).filter { $0.key != "observedAtUtcMs" }))),
-            "subjectHash": .null,
+            "groupID": .string("state"), "sha256": .string(try HelperRules.digest(before)), "subjectHash": .null,
         ])
     }
     private func localStateExpectation(_ target: HelperTarget) async throws -> HelperJSON {
         let now = clock.utc()
         let invocation = HelperInvocation(
-            screenID: "peer", trigger: "helperContext", atUtcMs: String(now), target: target)
+            screenID: "peer", trigger: "helperSettings", atUtcMs: String(now), target: target)
         return try Self.stateExpectation(await collectLocal(invocation, now, now).payload)
     }
     private func wireReceipt(_ row: HelperJSON, v3: Bool = false) async throws -> HelperJSON {
@@ -183,13 +182,7 @@ actor HelperSync {
             guard authorized() else { throw HelperError.wrongPeer }
         } catch {
             let local = HelperFailureClassification.unexpected(error, eventType: "peerRequest").code
-            let code: HelperError
-            switch local {
-            case .responseTooLarge: code = .tooLarge
-            case .providerDataUnreadable: code = .serverUnavailable
-            case .unexpectedLocalFailure: code = .unavailable
-            default: code = local
-            }
+            let code: HelperError = local == .responseTooLarge ? .tooLarge : local
             let allowed: Set<HelperError> = [
                 .unsupported, .invalid, .tooLarge, .wrongPeer, .busy, .storeError, .notFound,
             ]
@@ -250,9 +243,7 @@ actor HelperSync {
         return cursor
     }
     private func receivePage(_ b: HelperJSON, sender: String, minor: Int) async throws -> HelperJSON {
-        if minor >= 1, let registration = b["registration"].object {
-            try await plan?.learnPeerRegistration(registration.compactMapValues(\.string))
-        }
+        if minor >= 1 { try await plan?.learnPeerRegistration(b["registration"].object?.compactMapValues(\.string)) }
         let month = b["wantMonth"].string!
         let rows = b["ledger"].array!
         try await store.mergeSettings(b["settings"])
@@ -288,16 +279,15 @@ actor HelperSync {
         return result
     }
     private func contextReply(_ b: HelperJSON, target: HelperTarget, minor: Int) async throws -> HelperJSON {
-        let invocation = HelperInvocation(
-            screenID: "peer", trigger: "helperContext", atUtcMs: String(clock.utc()), target: target)
-        let c = try await collectLocal(invocation, b["windowStartUtcMs"].uint!, b["windowEndUtcMs"].uint!)
-        var redactor = HelperRedactor()
         let start = b["windowStartUtcMs"].uint!
         let end = b["windowEndUtcMs"].uint!
         let maximum = Int(b["maxEvents"].int!)
-        let events = (c.payload["events"].array ?? []).filter {
-            $0["firstUtcMs"].uint.map { (start...end).contains($0) } ?? true
-        }
+        let invocation = HelperInvocation(
+            screenID: "peer", trigger: maximum == 0 ? "helperSettings" : "helperContext", atUtcMs: String(clock.utc()),
+            target: target)
+        let c = try await collectLocal(invocation, start, end)
+        var redactor = HelperRedactor()
+        let events = (c.payload["events"].array ?? []).filter { HelperDiagnosticSnapshot.overlaps($0, start...end) }
         let observations = try b["groups"].array!.flatMap { group -> [HelperJSON] in
             guard let bundle = c.bundles[group.string!] else { return [] }
             var values = [try Self.observation(bundle, target: target, known: c.knownLiterals)]
@@ -313,15 +303,18 @@ actor HelperSync {
         }
         let owner = c.payload["header"]["source"].string
         let supported = rules.actions.filter { $0["owner"].string == owner }.compactMap { $0["id"].string }.sorted()
-        let changes = await store.changes().filter {
-            $0["peerRunID"] == .null && ($0["acceptedAtUtcMs"].uint ?? 0) >= clock.utc() - 86_400_000
-        }.prefix(24).map { row in
-            HelperJSON.object([
-                "operationID": row["operationID"], "actionID": row["actionID"], "startedAtUtcMs": row["startedAtUtcMs"],
-                "state": row["state"], "verification": row["verification"],
-            ])
-        }
-        let projected = events.prefix(maximum).map { row in
+        let changes: [HelperJSON] =
+            maximum == 0
+            ? []
+            : await store.changes().filter {
+                $0["peerRunID"] == .null && ($0["acceptedAtUtcMs"].uint ?? 0) >= clock.utc() - 86_400_000
+            }.prefix(24).map { row in
+                HelperJSON.object([
+                    "operationID": row["operationID"], "actionID": row["actionID"],
+                    "startedAtUtcMs": row["startedAtUtcMs"], "state": row["state"], "verification": row["verification"],
+                ])
+            }
+        let projected = events.suffix(maximum).map { row in
             HelperJSON.object(
                 Dictionary(
                     uniqueKeysWithValues: [
@@ -429,14 +422,17 @@ actor HelperSync {
                     } else {
                         _ = try await actions.revert(b["undoOf"].string!, expectedCurrent: expected!, operationID: id)
                     }
-                    if let result = await store.change(id) {
-                        try await store.recordChange(result.setting("wireRequest", b))
-                    }
                 } catch {
-                    try? await store.recordChange(
-                        accepted.setting("state", .string(error as? HelperError == .conflict ? "conflict" : "failed"))
+                    if let current = await store.change(id),
+                        ["accepted", "prepared"].contains(current["state"].string ?? "")
+                    {
+                        try? await store.recordChange(
+                            accepted.setting(
+                                "state", .string(error as? HelperError == .conflict ? "conflict" : "failed")
+                            )
                             .setting("errorCode", .string((error as? HelperError)?.rawValue ?? "unavailable")).setting(
                                 "resultAtUtcMs", .string(String(clock.utc()))))
+                    }
                 }
                 queued.remove(id)
             }
@@ -564,7 +560,7 @@ actor HelperSync {
                         {
                             let failed = current.setting("state", .string("unknown")).setting(
                                 "completion", .string("unknown")
-                            ).setting("peerFinished", .bool(true))
+                            ).setting("verification", .string("unavailable")).setting("peerFinished", .bool(true))
                                 .setting("errorCode", .string(code.rawValue)).setting(
                                     "resultAtUtcMs", .string(String(clock.utc())))
                             try? await store.recordChange(failed)
@@ -614,20 +610,29 @@ actor HelperSync {
         if minor >= 1 || allowed.contains(code) { return code.rawValue }
         return code == .protocolMismatch ? HelperError.invalid.rawValue : HelperError.storeError.rawValue
     }
-    func exchange() async -> Bool {
-        if await inferenceRunning() { return true }
-        if let exchanging { return await exchanging.value }
-        let work = Task {
-            await store.noteExchangeResult(false)
-            let result = await self.performExchange()
-            await store.noteExchangeResult(result)
-            return result
+    func exchange(onDeferredCompletion: @escaping @Sendable () async -> Void = {}) async -> Bool {
+        let active = await inferenceTask()
+        let work: Task<Bool, Never>
+        if let exchanging {
+            work = exchanging
+        } else {
+            work = Task {
+                if let active {
+                    await active.value
+                    while let next = await inferenceTask() { await next.value }
+                }
+                let result = await self.performExchange()
+                await store.noteExchangeResult(result)
+                exchanging = nil
+                if active != nil { await onDeferredCompletion() }
+                return result
+            }
+            exchanging = work
         }
-        exchanging = work
-        let result = await work.value
-        exchanging = nil
-        return result
+        if active != nil { return await store.exchangeCompleted() }
+        return await work.value
     }
+    func settleExchange() async { _ = await exchanging?.value }
     private func performExchange() async -> Bool {
         guard let remote = await peer() else { return false }
         do {
@@ -677,8 +682,8 @@ actor HelperSync {
                         body = body.setting("registration", .object(registration.mapValues(HelperJSON.string)))
                     }
                     let result = try await request(kind: "sync", body: body)
-                    if remote.minor >= 1, let registration = result["registration"].object {
-                        try await plan?.learnPeerRegistration(registration.compactMapValues(\.string))
+                    if remote.minor >= 1 {
+                        try await plan?.learnPeerRegistration(result["registration"].object?.compactMapValues(\.string))
                     }
                     try await store.mergeSettings(result["settings"])
                     for receipt in result["operations"].array ?? [] {
@@ -731,6 +736,15 @@ actor HelperSync {
     }
     private func settledMonthKey(_ remote: HelperPeer, _ month: String) -> String {
         "\(remote.installation):\(remote.minor):\(month)"
+    }
+    private func changeContext(group: HelperJSON) async throws -> HelperJSON {
+        let now = HelperJSON.string(String(clock.utc()))
+        return try await request(
+            kind: "context",
+            body: .object([
+                "ruleVersion": .int(1), "windowStartUtcMs": now, "windowEndUtcMs": now,
+                "maxEvents": .int(0), "groups": .array([group]),
+            ]))
     }
     func peerContext(start: Int64? = nil, end: Int64? = nil, timeoutMs: Int64 = 2_000) async -> HelperJSON {
         let now = clock.utc()
@@ -852,8 +866,8 @@ actor HelperSync {
             throw HelperError.forbidden
         }
         if let reason = run.mutationBlock { return try await denied(reason) }
-        let context = await peerContext()
-        guard context["available"].bool == true, context["installation"].string == remote.installation,
+        guard let context = try? await changeContext(group: action["groups"].array!.first!),
+            context["available"].bool == true, context["installation"].string == remote.installation,
             context["supportedActions"].array?.contains(.string(id)) == true
         else { return try await denied("unavailable") }
         guard context["peerAuthority"]["fullAuthority"].bool == true else { return try await denied("needsUserOnPeer") }
@@ -918,10 +932,12 @@ actor HelperSync {
                 try Task.checkCancellation()
                 receipt = try await refreshOperation(operationID)
             }
+            let applied =
+                HelperActions.resultGroup(HelperActions.loopReceipt(receipt)) == "done"
+                && receipt["restore"].array?.isEmpty != false
             var result = HelperJSON.object([
-                "ok": .bool(
-                    !["refusedBeforeStart", "needsUser", "cancelledBeforeStart"].contains(receipt["state"].string ?? "")
-                ), "receipt": receipt, "restore": receipt["restore"], "observationIDs": receipt["observationIDs"],
+                "ok": .bool(applied), "receipt": receipt, "restore": receipt["restore"],
+                "observationIDs": receipt["observationIDs"],
             ])
             if receipt["state"].string == "needsUser" { result = result.setting("reason", .string("needsUserOnPeer")) }
             return result
@@ -1062,7 +1078,7 @@ actor HelperSync {
             return try await backend.snapshot(group: group, target: target)
         }
         guard target.installation == (await peer())?.installation else { throw HelperError.wrongPeer }
-        let context = await peerContext()
+        let context = try await changeContext(group: .string(group))
         let subject = row["wireRequest"]["expectedBefore"]["subjectHash"]
         guard context["available"].bool == true,
             let value = context["settings"].array?.first(where: {
@@ -1094,7 +1110,17 @@ actor HelperSync {
         ).setting("mode", .string("undo")).setting("autoSlot", .null).setting("state", .string("accepted")).setting(
             "wireRequest", body
         ).setting("acceptedAtUtcMs", .string(String(clock.utc())))
-        return try await submitChange(undo)
+        let receipt = try await submitChange(undo)
+        guard ["accepted", "prepared", "applying"].contains(receipt["state"].string ?? "") else { return receipt }
+        let end = clock.monotonic() + 30_000
+        repeat {
+            do {
+                let result = try await refreshOperation(operation)
+                if !["accepted", "prepared", "applying"].contains(result["state"].string ?? "") { return result }
+            } catch HelperError.storeError { break } catch {}
+            do { try await clock.sleep(1000) } catch { break }
+        } while clock.monotonic() < end
+        return try await store.unconfirmedUndo(operation)
     }
     func dirty() async throws -> String {
         let settings = await store.sharedSettings()

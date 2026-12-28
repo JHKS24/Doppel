@@ -60,7 +60,13 @@ struct ResourceHistoryWindow: Sendable {
     let start: Date, end: Date
     let points: [ResourceHistoryPoint]
     let metrics: [ResourceMetric: ResourceMetricSummary]
-    var summaryUnavailableReason: String? = nil
+    var sources: [ResourceMetric: Set<String>] = [:]
+    var summaryUnavailableReason: String? {
+        sources.values.contains { $0.count > 1 } ? "mixed_measurement_segments" : nil
+    }
+    func canCompare(_ metric: ResourceMetric, with other: Self?) -> Bool {
+        (sources[metric] ?? []).union(other?.sources[metric] ?? []).count <= 1
+    }
 }
 struct ResourceHistoryComparison: Sendable {
     let current: ResourceHistoryWindow, previous: ResourceHistoryWindow
@@ -68,15 +74,9 @@ struct ResourceHistoryComparison: Sendable {
 }
 
 actor ResourceHistoryStore {
-    private struct ClockState: Codable {
-        var epoch: String
-        var wall: Double
-        var monotonic: Double
-    }
     private struct Shard: Codable {
         var version = 1
         var points: [ResourceHistoryPoint]
-        var clockState: ClockState? = nil
     }
     private let root: URL
     private let build: String
@@ -85,10 +85,6 @@ actor ResourceHistoryStore {
     private var segment = UUID().uuidString
     private var measurementIdentity = UUID().uuidString
     private var measurementBasis: String?
-    private var clockEpoch = "initial"
-    private var clockReference: (wall: Double, mono: Double)?
-    private var clockAnchorHour: Int64?
-    private var persistedClockEpoch = "initial"
     private var runGeneration: UInt64 = 0
     private var finishedGeneration: UInt64?
     private var lastFlush = -Double.infinity
@@ -127,27 +123,7 @@ actor ResourceHistoryStore {
         try verifyAncestors()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try verifyAncestors()
-        if !initialized {
-            if let anchor = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-                .compactMap(hour).max()
-            {
-                clockAnchorHour = anchor
-                let latest = url(anchor)
-                if let size = try? regularSize(latest), size <= 1024 * 1024,
-                    let clock = try? decodeShard(at: latest).clockState,
-                    !clock.epoch.isEmpty, clock.epoch.count <= 64, clock.wall.isFinite, clock.wall >= 0,
-                    clock.wall <= 32_503_680_000, clock.monotonic.isFinite, clock.monotonic >= 0
-                {
-                    clockEpoch = clock.epoch
-                    persistedClockEpoch = clock.epoch
-                    clockReference = (clock.wall, clock.monotonic)
-                }
-            }
-            initialized = true
-        }
-    }
-    private var currentClockState: ClockState? {
-        clockReference.map { .init(epoch: clockEpoch, wall: $0.wall, monotonic: $0.mono) }
+        initialized = true
     }
     private var prefix: (points: [ResourceHistoryPoint], data: Data)?
     private static let header: [UInt8] = [0x52, 0x48, 0x4d, 0x02]
@@ -164,9 +140,7 @@ actor ResourceHistoryStore {
             if i > 0 { data.append(contentsOf: ",".utf8) }
             data.append(try encoder.encode(points[i]))
         }
-        data.append(contentsOf: #"],"clockState":"#.utf8)
-        data.append(try encoder.encode(currentClockState))
-        data.append(contentsOf: "}".utf8)
+        data.append(contentsOf: "]}".utf8)
         guard data.count <= 1024 * 1024 else { throw CocoaError(.fileWriteOutOfSpace) }
         guard data.count >= 2048 else { return data }
         var packed = Data(Self.header)
@@ -247,14 +221,14 @@ actor ResourceHistoryStore {
         return shard.points
     }
     private var damaged: URL { root.appendingPathComponent("damaged.relaymetric") }
-    private func readOrSetAside(_ hour: Int64) throws -> [ResourceHistoryPoint] {
+    private func readOrSetAside(_ hour: Int64) throws -> [ResourceHistoryPoint]? {
         do { return try read(hour) } catch
             where error is DecodingError || (error as? CocoaError)?.code == .fileReadCorruptFile
         {
             try verifyAncestors()
             if FileManager.default.fileExists(atPath: damaged.path) { try FileManager.default.removeItem(at: damaged) }
             try FileManager.default.moveItem(at: url(hour), to: damaged)
-            return []
+            return nil
         }
     }
     func append(
@@ -276,34 +250,24 @@ actor ResourceHistoryStore {
                 ? "relay-whole-app" : sample.scope
             let basis = "relay-app-metrics-v2:cpu-core100:memory-bytes:gpu-percent:cpu-power-watts:rusage-v6:" + scope
             let old = last
-            let sameProcess = old?.scope == sample.scope + ":" + sample.seriesIdentity
-            let clockChanged =
-                old.map {
-                    sameProcess && monotonic > $0.mono
-                        && (wall < $0.wall
-                            || (monotonic - $0.mono <= Double(options.intervalSeconds * 3)
-                                && abs((wall - $0.wall) - (monotonic - $0.mono)) > 5))
-                } ?? false
-            if clockChanged { clockEpoch = UUID().uuidString }
-            if measurementBasis != basis || clockChanged {
-                measurementIdentity = SHA256.hash(data: Data((basis + ":" + clockEpoch).utf8)).map {
+            if measurementBasis != basis {
+                measurementIdentity = SHA256.hash(data: Data((basis + ":initial").utf8)).map {
                     String(format: "%02x", $0)
                 }.joined()
                 measurementBasis = basis
             }
-            clockReference = (wall, monotonic)
             let contiguous =
                 old.map {
-                    monotonic > $0.mono && monotonic - $0.mono <= Double(options.intervalSeconds * 3)
+                    wall >= $0.wall && monotonic > $0.mono && monotonic - $0.mono <= Double(options.intervalSeconds * 3)
                         && abs((wall - $0.wall) - (monotonic - $0.mono)) <= 5
-                        && $0.scope == sample.scope + ":" + sample.seriesIdentity
+                        && $0.scope == scope + ":" + sample.seriesIdentity
                 } ?? false
-            if !contiguous { segment = sample.scope + ":" + build + ":" + UUID().uuidString }
+            if !contiguous { segment = scope + ":" + build + ":" + UUID().uuidString }
             let seconds = contiguous ? monotonic - old!.mono : 0
-            last = (wall, monotonic, sample.scope + ":" + sample.seriesIdentity)
+            last = (wall, monotonic, scope + ":" + sample.seriesIdentity)
             let hour = Int64(floor(wall / 3600))
             let minute = floor(wall / 60) * 60
-            var points = try dirty.removeValue(forKey: hour) ?? readOrSetAside(hour)
+            var points = try dirty.removeValue(forKey: hour) ?? readOrSetAside(hour) ?? []
             let index =
                 points.last.map { $0.start.timeIntervalSince1970 == minute && $0.segment == segment } == true
                 ? points.indices.last : nil
@@ -376,13 +340,6 @@ actor ResourceHistoryStore {
         do {
             try prepare()
             var index = try inventory()
-            if clockEpoch != persistedClockEpoch, let newestDirty = dirty.keys.max(),
-                let anchor = clockAnchorHour, anchor > newestDirty,
-                FileManager.default.fileExists(atPath: url(anchor).path)
-            {
-                dirty[anchor] = try read(anchor)
-            }
-            let highestWritten = dirty.keys.max()
             for hour in dirty.keys.sorted(by: >) {
                 let points = dirty[hour]!
                 let data = try encodeShard(points)
@@ -392,13 +349,6 @@ actor ResourceHistoryStore {
                 try data.write(to: url(hour), options: .atomic)
                 if let stamp = try ReceivedFileMetadata.read(url(hour)) { cached = (hour, stamp, points) }
                 index.replace(hour, with: data.count)
-            }
-            if let highestWritten {
-                let previous = clockAnchorHour.flatMap {
-                    FileManager.default.fileExists(atPath: url($0).path) ? $0 : nil
-                }
-                clockAnchorHour = max(previous ?? highestWritten, highestWritten)
-                persistedClockEpoch = clockEpoch
             }
             dirty.removeAll()
             unavailableReason = try prune(&index, now: now, options: options) ? nil : "history_unavailable"
@@ -425,9 +375,13 @@ actor ResourceHistoryStore {
                 continue
             }
             if Double(hour + 1) * 3600 < now.timeIntervalSince1970 - 2 * 86400, !rolledHours.contains(hour) {
-                let points: [ResourceHistoryPoint]
-                do { points = try read(hour) } catch {
+                let loaded: [ResourceHistoryPoint]?
+                do { loaded = try readOrSetAside(hour) } catch {
                     complete = false
+                    continue
+                }
+                guard let points = loaded else {
+                    index = try inventory()
                     continue
                 }
                 let groups = Dictionary(grouping: points, by: Self.series)
@@ -477,25 +431,21 @@ actor ResourceHistoryStore {
             }
             for (hour, points) in dirty where !FileManager.default.fileExists(atPath: url(hour).path) { all += points }
         } catch { unavailableReason = "history_unavailable" }
-        let comparisonStart = now.addingTimeInterval(-period.seconds * 2)
-        let retentionStart = now.addingTimeInterval(-Double(options.retentionDays) * 86400)
-        var metricSegments: [ResourceMetric: Set<String>] = [:]
-        for row in all where row.start >= comparisonStart && row.start >= retentionStart && row.start < now {
-            for metric in row.metrics.keys {
-                metricSegments[metric, default: []].insert(row.measurementIdentity ?? "legacy:" + row.segment)
-            }
-        }
-        let mixedMetrics = Set(metricSegments.filter { $0.value.count > 1 }.map(\.key))
         func window(_ start: Date, _ end: Date) -> ResourceHistoryWindow {
             let cutoff = now.addingTimeInterval(-Double(options.retentionDays) * 86400)
             let rows = all.filter { $0.start >= start && $0.start >= cutoff && $0.start < end }.sorted {
                 $0.start < $1.start
             }
+            var sources: [ResourceMetric: Set<String>] = [:]
+            for row in rows {
+                let source = row.measurementIdentity ?? "legacy:" + row.segment
+                for metric in row.metrics.keys { sources[metric, default: []].insert(source) }
+            }
             var summaries: [ResourceMetric: ResourceMetricSummary] = [:]
             var bins: [String: ResourceHistoryPoint] = [:]
             let width = max(60, ceil(end.timeIntervalSince(start) / 720 / 60) * 60)
             for row in rows {
-                for (m, v) in row.metrics where !mixedMetrics.contains(m) {
+                for (m, v) in row.metrics where sources[m]?.count == 1 {
                     var a = summaries[m] ?? .init()
                     a.merge(v)
                     summaries[m] = a
@@ -518,9 +468,7 @@ actor ResourceHistoryStore {
             }
             let ordered = bins.values.sorted { $0.start < $1.start }
             let points = ordered.count <= 720 ? ordered : (0..<720).map { ordered[$0 * (ordered.count - 1) / 719] }
-            return .init(
-                start: start, end: end, points: points, metrics: summaries,
-                summaryUnavailableReason: mixedMetrics.isEmpty ? nil : "mixed_measurement_segments")
+            return .init(start: start, end: end, points: points, metrics: summaries, sources: sources)
         }
         let start = now.addingTimeInterval(-period.seconds)
         return .init(
@@ -542,10 +490,6 @@ actor ResourceHistoryStore {
             prefix = nil
             last = nil
             initialized = false
-            clockReference = nil
-            clockAnchorHour = nil
-            clockEpoch = UUID().uuidString
-            persistedClockEpoch = clockEpoch
             measurementBasis = nil
             rolledHours = []
             unavailableReason = nil

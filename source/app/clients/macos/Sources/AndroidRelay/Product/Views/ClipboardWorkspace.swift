@@ -8,7 +8,6 @@ struct ClipboardWorkspace: View {
     @ObservedObject var history: ClipboardHistoryStore
     @ObservedObject var automation: ClipboardObservationCoordinator
     @Binding var draft: String
-    let isBusy: Bool
     let isReceiving: Bool
     let phoneStatus: ProductStatus?
     let connected: Bool
@@ -17,7 +16,7 @@ struct ClipboardWorkspace: View {
     let cancelReceive: () -> Void
 
     init(
-        root: ProductRoot, draft: Binding<String>, isBusy: Bool, isReceiving: Bool, phoneStatus: ProductStatus?,
+        root: ProductRoot, draft: Binding<String>, isReceiving: Bool, phoneStatus: ProductStatus?,
         connected: Bool, copyFromMac: @escaping () -> Void,
         receiveFromPhone: @escaping () async -> ClipboardReceiveCompletion,
         cancelReceive: @escaping () -> Void
@@ -27,7 +26,6 @@ struct ClipboardWorkspace: View {
         _history = ObservedObject(wrappedValue: root.clipboardHistory)
         _automation = ObservedObject(wrappedValue: root.clipboardHistory.automation)
         _draft = draft
-        self.isBusy = isBusy
         self.isReceiving = isReceiving
         self.phoneStatus = phoneStatus
         self.connected = connected
@@ -47,6 +45,7 @@ struct ClipboardWorkspace: View {
     @State private var lastSearch: String
     @Kept private var selectedID: String?
     @State private var showsPreview = false
+    @FocusState private var listFocused: Bool
     @State private var pictureScale = 1.0
     @State private var imageHovered = false
     @State private var feedback = ClipboardCopyFeedback()
@@ -72,7 +71,7 @@ struct ClipboardWorkspace: View {
             revision: history.itemsRevision, query: search, filter: filter,
             enabled: preferences.policy.permits(.clipboard))
     }
-    private var busy: Bool { isBusy || working }
+    private var busy: Bool { working || isReceiving || history.manualReceive.isActive }
     private var localBusy: Bool { working }
     private var receiving: Bool { isReceiving }
     private var images: ImageClipboardController? { root.imageClipboard }
@@ -294,13 +293,11 @@ struct ClipboardWorkspace: View {
                 startReceive()
             } label: {
                 Label(L10n.render("폰에서 가져오기"), systemImage: "iphone")
-            }.buttonStyle(RelayActionButtonStyle()).disabled(
-                !canReceive || busy || isReceiving || history.manualReceive.isActive
-            )
-            .help(
-                preferences.policy.clipboardPhoneToMac
-                    ? L10n.render("폰에서 복사한 내용을 지금 가져와요")
-                    : L10n.render("폰 → Mac 공유가 꺼져 있어요"))
+            }.buttonStyle(RelayActionButtonStyle()).disabled(!canReceive || busy)
+                .help(
+                    preferences.policy.clipboardPhoneToMac
+                        ? L10n.render("폰에서 복사한 내용을 지금 가져와요")
+                        : L10n.render("폰 → Mac 공유가 꺼져 있어요"))
             if isSearching || history.operationState == .saving {
                 ProgressView().controlSize(.small).accessibilityLabel(
                     isSearching ? L10n.render("기록 검색 중") : L10n.render("기록 저장 중"))
@@ -361,6 +358,7 @@ struct ClipboardWorkspace: View {
         if selectedID == nil { selectedID = visibleItems.first?.id }
         pictureScale = 1
         showsPreview.toggle()
+        listFocused = true
     }
 
     private func preview(_ item: ClipboardHistoryItem) -> some View {
@@ -419,43 +417,56 @@ struct ClipboardWorkspace: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List(selection: $selectedID) {
-                ForEach(visibleItems) { item in
-                    VStack(spacing: RelayMetrics.Spacing.xs) {
-                        ClipboardHistoryRow(
-                            item: item, history: history,
-                            copied: feedback.isVisible(for: item.id, at: Date()), selected: selectedID == item.id,
-                            canSend: canSend && !busy && (item.kind != .image || images != nil),
-                            previewOpen: showsPreview
-                        ) { handle($0, item: item) }
-                        if showsPreview, item.id == selectedID, item.kind == .image {
-                            preview(item).padding(.bottom, RelayMetrics.Spacing.m)
-                        }
-                    }.tag(item.id).relayPageListRow()
-                }
-            }.listStyle(.inset).startsAt(selectedID)
-                .help(
-                    showsPreview
-                        ? L10n.render("누르면 미리보기, 스페이스바로 닫기")
-                        : L10n.render("누르면 다시 복사, 더블클릭이나 Return으로 편집, Delete로 지우기")
-                )
-                .onDeleteCommand { selectedAction(.deleteKey) }
-                .onKeyPress(.escape) {
-                    guard showsPreview else { return .ignored }
-                    showsPreview = false
-                    return .handled
-                }
-                .onKeyPress(.space) {
-                    guard !visibleItems.isEmpty else { return .ignored }
-                    togglePreview()
-                    return .handled
-                }
-                .onKeyPress(.return) {
-                    guard selectedID != nil else { return .ignored }
-                    selectedAction(.returnKey)
-                    return .handled
-                }
+            ScrollViewReader { proxy in
+                historyRows
+                    .startsAt(self.selectedID, in: proxy)
+                    .task(id: showsPreview ? selectedID : nil) {
+                        guard showsPreview, let id = selectedID else { return }
+                        await Task.yield()
+                        if !Task.isCancelled { proxy.scrollTo(id) }
+                    }
+            }
         }
+    }
+
+    private var historyRows: some View {
+        List(selection: $selectedID) {
+            ForEach(visibleItems) { item in
+                VStack(spacing: RelayMetrics.Spacing.xs) {
+                    ClipboardHistoryRow(
+                        item: item, history: history,
+                        copied: feedback.isVisible(for: item.id, at: Date()), selected: selectedID == item.id,
+                        canSend: canSend && !busy && (item.kind != .image || images != nil),
+                        previewOpen: showsPreview
+                    ) { handle($0, item: item) }
+                    if showsPreview, item.id == selectedID, item.kind == .image {
+                        preview(item).padding(.bottom, RelayMetrics.Spacing.m)
+                    }
+                }.tag(item.id).relayPageListRow()
+            }
+        }.listStyle(.inset)
+            .focused($listFocused)
+            .help(
+                showsPreview
+                    ? L10n.render("누르면 미리보기, 스페이스바로 닫기")
+                    : L10n.render("누르면 다시 복사, 더블클릭이나 Return으로 편집, Delete로 지우기")
+            )
+            .onDeleteCommand { selectedAction(.deleteKey) }
+            .onKeyPress(.escape) {
+                guard showsPreview else { return .ignored }
+                showsPreview = false
+                return .handled
+            }
+            .onKeyPress(.space) {
+                guard !visibleItems.isEmpty else { return .ignored }
+                togglePreview()
+                return .handled
+            }
+            .onKeyPress(.return) {
+                guard selectedID != nil else { return .ignored }
+                selectedAction(.returnKey)
+                return .handled
+            }
     }
 
     private var syncMenu: some View {
@@ -471,7 +482,8 @@ struct ClipboardWorkspace: View {
                 directionToggle(.phoneToMac)
             }
             if connected, preferences.policy.permitsAutomaticClipboard(.phoneToMac),
-                let health = ClipboardCaptureStatePresentation.line(phoneStatus?.clipboardBackground, now: Date())
+                let health = root.service.clipboardDetection?.captureNotice
+                    ?? ClipboardCaptureStatePresentation.line(phoneStatus?.clipboardBackground, now: Date())
             {
                 Text(health)
             }
@@ -510,8 +522,12 @@ struct ClipboardWorkspace: View {
     private func handle(_ action: ClipboardRowAction, item: ClipboardHistoryItem) {
         selectedID = item.id
         switch action {
-        case .preview: showsPreview = true
-        case .copy: copy(item)
+        case .preview:
+            showsPreview = true
+            listFocused = true
+        case .copy:
+            listFocused = true
+            copy(item)
         case .edit:
             if item.kind == .image { showsPreview = true } else { edit(item) }
         case .send: send(item)
@@ -655,10 +671,16 @@ struct ClipboardWorkspace: View {
 
     private func sendCurrentMac() {
         guard canSend, !busy else { return }
+        let identity = root.service.identityEpoch
         working = true
         Task {
             defer { working = false }
-            showNotice((await root.sendCurrentClipboard()).message)
+            if let outcome = await PhoneUtilities.perform(
+                for: identity,
+                current: { root.service.identityEpoch }, root.sendCurrentClipboard)
+            {
+                showNotice(outcome.message)
+            }
         }
     }
 
@@ -675,6 +697,7 @@ struct ClipboardWorkspace: View {
         guard let request = owner.manualReceive.requestIfIdle(receiving: isReceiving) else { return }
         clearNotice()
         Task {
+            guard owner.manualReceive.tracks(request) else { return }
             let completion = await receiveFromPhone()
             if let line = owner.manualReceive.finished(completion, request: request),
                 let next = owner.workspaceNotice.showing(line)
@@ -801,7 +824,8 @@ private struct ClipboardPhoneCaptureRow: View {
             ? nil : ClipboardCaptureStatePresentation.line(background, now: Date())
         let active = ClipboardForegroundCapturePresentation.isActive(capture.state)
         let captureText = ClipboardForegroundCapturePresentation.text(capture.state)
-        if health != nil || active || captureText != nil || eligible {
+        if service.clipboardDetection?.captureNotice != nil || health != nil || active || captureText != nil || eligible
+        {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: RelayMetrics.Spacing.m) {
                     labels(health, captureText)
@@ -818,7 +842,11 @@ private struct ClipboardPhoneCaptureRow: View {
 
     @ViewBuilder private func labels(_ health: String?, _ captureText: String?) -> some View {
         VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xxs) {
-            if let health, let state = background?.captureState {
+            if let detection = service.clipboardDetection, let notice = detection.captureNotice {
+                Text(notice).foregroundStyle(
+                    detection.phoneLabel == .needed ? RelayStatusColor.warning : RelayStatusColor.supporting)
+                if let guidance = detection.guidance { Text(guidance).foregroundStyle(RelayStatusColor.supporting) }
+            } else if let health, let state = background?.captureState {
                 Label(health, systemImage: symbol(ClipboardCaptureStatePresentation.tone(state)))
                     .foregroundStyle(
                         ClipboardCaptureStatePresentation.tone(state) == .problem

@@ -1015,7 +1015,7 @@ final class GoogleScreenReceiver: NSObject {
             captureWatchdog?.cancel()
             captureWatchdog = nil
         } else {
-            if !progressV2 { firstFramePolicy.retry(at: ProcessInfo.processInfo.systemUptime) }
+            firstFramePolicy.resume(at: ProcessInfo.processInfo.systemUptime)
             checkCapture()
         }
     }

@@ -15,13 +15,13 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.SeekBar
+import local.androidrelay.companion.product.ProductEqualRow
 import local.androidrelay.companion.product.ProductGlyphs
 import local.androidrelay.companion.product.ProductMotion
 import local.androidrelay.companion.product.ProductPlayerLook
@@ -494,9 +494,12 @@ internal class V4JumpSign(context: Context, private val theme: ProductTheme, pri
     }
 }
 
-internal class V4PlayerKeys(context: Context, private val theme: ProductTheme) : ViewGroup(context) {
+internal class V4PlayerKeys(context: Context, private val theme: ProductTheme) : ProductEqualRow(context, 0, 0, grid = true) {
+    val rowWidth get() = seen() * theme.dp(ProductTheme.MIN_TARGET_DP)
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
+        if (width < rowWidth) return super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         val shown = seen()
         val play = theme.dp(PLAY)
         val key = if (shown < 2) 0 else min(theme.dp(KEY), (width - play) / (shown - 1)).coerceAtLeast(theme.dp(ProductTheme.MIN_TARGET_DP))
@@ -515,7 +518,8 @@ internal class V4PlayerKeys(context: Context, private val theme: ProductTheme) :
         return count
     }
 
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        if (width < rowWidth) return super.onLayout(changed, l, t, r, b)
         var used = 0
         for (index in 0 until childCount) if (getChildAt(index).visibility != GONE) used += getChildAt(index).measuredWidth
         val shown = seen()
@@ -534,7 +538,7 @@ internal class V4PlayerKeys(context: Context, private val theme: ProductTheme) :
     companion object {
         const val PLAY = 72
         const val KEY = 56
-        private const val TALL = 76
+        const val TALL = 76
         private const val APART = 36
 
         fun sink(view: View) {

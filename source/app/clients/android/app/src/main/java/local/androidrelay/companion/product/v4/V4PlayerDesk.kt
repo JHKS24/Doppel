@@ -12,6 +12,7 @@ import local.androidrelay.companion.maccontrol.MacControlUiState
 import local.androidrelay.companion.maccontrol.MacMediaInput
 import local.androidrelay.companion.maccontrol.MacMediaObservationLease
 import local.androidrelay.companion.maccontrol.MacMediaPlayer
+import local.androidrelay.companion.product.MacMediaOutputs
 import local.androidrelay.companion.product.MacMediaPresentation
 
 internal interface V4PlayerLink {
@@ -43,6 +44,7 @@ internal class V4PlayerDesk(
         val runs get() = operation == "play" || operation == "pause"
     }
 
+    val outputs = MacMediaOutputs()
     private val lease = MacMediaObservationLease()
     private val orders = ArrayDeque<Order>()
     private val poll = Runnable { refresh() }
@@ -60,6 +62,8 @@ internal class V4PlayerDesk(
         private set
     var player: MacMediaPlayer? = null
         private set
+    var working = false
+        private set
     var turning = false
         private set
 
@@ -76,25 +80,31 @@ internal class V4PlayerDesk(
     val trouble get() = lease.failure
     private val usable get() = mac.connected && mac.mediaSupported
 
-    fun seed(players: List<MacMediaPlayer>, chosen: String?) {
+    fun seed(players: List<MacMediaPlayer>, at: Long, chosen: String?) {
         this.chosen = chosen
-        if (players.isNotEmpty()) take(players)
+        if (players.isNotEmpty()) take(players, at)
     }
 
     fun start() {
-        lease.resume()
+        working = true
+        if (!lease.active) lease.resume()
         refresh()
     }
 
     fun stop() {
-        link.cancel(send)
+        working = false
         sendPlace()
-        lease.pause()
         link.cancel(poll)
+        stopIfDrained()
+    }
+
+    private fun stopIfDrained() {
+        if (orders.isNotEmpty() || lease.busy) return
+        lease.pause()
         forget()
     }
 
-    fun observe(next: MacControlUiState) {
+    fun observe(next: MacControlUiState): Boolean {
         val routed = lease.route(if (next.connected) next.connectionToken else "")
         val ready = usable
         if (routed) {
@@ -109,6 +119,7 @@ internal class V4PlayerDesk(
         mac = next
         changed()
         if (routed || !loaded || usable && !ready) refresh()
+        return outputs.observe(next)
     }
 
     fun choose(id: String) {
@@ -143,7 +154,6 @@ internal class V4PlayerDesk(
         val operation = if (direction > 0) "next" else if (restart) V4Songs.previous(player, place()) else "previous"
         if (operation == "seek") { move(0.0); return }
         dropPlace()
-        if (orders.count { it.turns } >= MOST) return
         want(0.0)
         turning = true
         order(Order(operation))
@@ -162,7 +172,12 @@ internal class V4PlayerDesk(
         order(Order("seek", wantsPlace, song))
     }
 
-    fun jump(seconds: Int) = aim(V4Jump.land(place(), seconds, length))
+    fun jump(seconds: Int): Double {
+        val from = place()
+        val target = V4Jump.land(from, seconds, length)
+        aim(target)
+        return target - from
+    }
 
     fun aim(to: Double) {
         if (!timed) return
@@ -175,7 +190,7 @@ internal class V4PlayerDesk(
 
     fun refresh() {
         link.cancel(poll)
-        if (!lease.active || lease.reading || lease.busy || !usable) return
+        if (!working || lease.reading || lease.busy || !usable) return
         lease.reading = true
         val asked = lease.epoch
         link.read { reply ->
@@ -233,14 +248,17 @@ internal class V4PlayerDesk(
             lease.busy = false
             if (reply?.ok == true) {
                 take(reply.state?.mediaPlayers?.value.orEmpty())
+                while (orders.firstOrNull()?.let { it.turns && player?.supports(it.operation) == false } == true) orders.removeFirst()
                 val still = order.turns && player?.revision == shown.revision
                 if (player?.id != shown.id || !still && orders.isEmpty() && unsent == null) forget()
                 else if (!still && orders.none { it.turns }) turning = false
                 next()
                 changed()
+                if (!working) return@send stopIfDrained()
                 if (!lease.busy) later(still)
             } else {
                 forget()
+                if (!working) return@send stopIfDrained()
                 refused(UiText.text(when {
                     reply == null -> "Mac이 응답하지 않아요"
                     reply.error == MacControlRemoteError.STALE -> "곡이 바뀌었어요. 다시 확인해 주세요"
@@ -252,9 +270,9 @@ internal class V4PlayerDesk(
         }
     }
 
-    private fun take(next: List<MacMediaPlayer>) {
+    private fun take(next: List<MacMediaPlayer>, at: Long = link.now) {
         players = next
-        takenAt = link.now
+        takenAt = at
         loaded = true
         select()
         dropMoved()
@@ -296,6 +314,5 @@ internal class V4PlayerDesk(
         const val POLL_MS = 2_000L
         const val SOONEST_MS = 500L
         const val AFTER_END_MS = 300L
-        const val MOST = 5
     }
 }

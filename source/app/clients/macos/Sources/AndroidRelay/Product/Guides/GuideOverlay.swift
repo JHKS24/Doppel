@@ -25,6 +25,11 @@ struct GuideStep: Identifiable, Equatable {
     var actions: [Action] = []
     var optional = false
 
+    func spokenTitle(number: Int?) -> String {
+        guard let number else { return title }
+        return L10n.render("\(number)단계: \(title)")
+    }
+
     static func resolve(_ steps: [GuideStep], completed: [Bool], problems: [String?]) -> [GuideStep] {
         let first = completed.firstIndex(of: false)
         return steps.enumerated().map { index, step in
@@ -55,8 +60,16 @@ struct GuideStep: Identifiable, Equatable {
         self.summary = summary
     }
     var currentStep: GuideStep? { steps.first { $0.state != .done && $0.state != .pending } }
-    var completedCount: Int { steps.filter { $0.state == .done }.count }
+    var completedCount: Int { steps.filter { !$0.optional && $0.state == .done }.count }
     var requiredCount: Int { steps.filter { !$0.optional }.count }
+    var numberedSteps: [(number: Int?, step: GuideStep)] {
+        var number = 0
+        return steps.map { step in
+            if step.optional { return (nil, step) }
+            number += 1
+            return (number, step)
+        }
+    }
 }
 
 enum GuideAttention: Equatable, Sendable {

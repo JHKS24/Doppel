@@ -8,14 +8,19 @@ import Combine
     @Published public private(set) var storageFailed = false
     public let backgroundLaunch = AppLaunchContract.isBackground(CommandLine.arguments)
     private let journal: AppLifecycleJournal
-    private let launchSupervisor: @MainActor (URL, [String]) async throws -> Void
+    public typealias SupervisorLaunch =
+        @MainActor (URL, [String], @escaping @MainActor @Sendable (Bool) -> Void) -> Void
+    private let launchSupervisor: SupervisorLaunch
     public init(
         journal: AppLifecycleJournal = AppLifecycleJournal(),
-        launchSupervisor: @escaping @MainActor (URL, [String]) async throws -> Void = { helper, arguments in
+        launchSupervisor: @escaping SupervisorLaunch = { helper, arguments, complete in
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = false
             configuration.arguments = arguments
-            _ = try await NSWorkspace.shared.openApplication(at: helper, configuration: configuration)
+            NSWorkspace.shared.openApplication(at: helper, configuration: configuration) { @Sendable app, _ in
+                let opened = app != nil
+                Task { @MainActor in complete(opened) }
+            }
         }
     ) {
         self.journal = journal
@@ -25,6 +30,7 @@ import Combine
         do {
             state = try journal.begin()
             storageFailed = false
+            startSupervisor()
         } catch { storageFailed = true }
     }
     public func finish() {
@@ -42,19 +48,18 @@ import Combine
             try journal.setAutomaticRelaunch(enabled)
             state = try journal.read()
             storageFailed = false
-            if enabled { await startSupervisor() }
+            startSupervisor()
         } catch { storageFailed = true }
     }
-    public func startSupervisor() async {
+    private func startSupervisor() {
         guard state.automaticRelaunch, !state.relaunchStopped else { return }
         let helper = AppLaunchContract.loginItemURL(in: Bundle.main.bundleURL)
         let arguments = [AppLaunchContract.superviseArgument, String(ProcessInfo.processInfo.processIdentifier)]
-        do {
-            try await launchSupervisor(helper, arguments)
-            state.supervisorFailure = nil
-        } catch {
-            state.supervisorFailure = .supervisorLaunch
-            do { try journal.recordSupervisorFailure(.supervisorLaunch) } catch { storageFailed = true }
+        launchSupervisor(helper, arguments) { [weak self] opened in
+            let failure: AppLifecycleJournal.SupervisorFailure? = opened ? nil : .supervisorLaunch
+            guard let self, failure != self.state.supervisorFailure else { return }
+            self.state.supervisorFailure = failure
+            do { try self.journal.recordSupervisorFailure(failure) } catch { self.storageFailed = true }
         }
     }
 }

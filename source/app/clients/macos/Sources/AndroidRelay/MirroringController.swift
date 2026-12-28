@@ -19,6 +19,11 @@ enum MirroringState: Equatable {
         }
     }
 
+    func keepsFrameOnWake(internet: Bool, capture: ScreenFirstFramePolicy.Action?) -> Bool {
+        guard case .running = self else { return false }
+        return internet && capture == .ready
+    }
+
     var hasScreen: Bool {
         switch self {
         case .running, .screenOff: true
@@ -374,6 +379,7 @@ final class MirroringController: ObservableObject {
                     freshFrame: !wakeOnNextStart, streamFailure: streamFailure, protection: protection,
                     internetScreen: gatewayTarget?.internet == true, transportWarning: transportWarning,
                     screenOff: screenOffRequest)))
+        payload.drawerFit = drawer.fit
         payload.controls = controlsProvider?() ?? MirrorControlsPresentation()
         payload.link = linkProvider?()
         payload.wakes = phoneWakes
@@ -504,7 +510,7 @@ final class MirroringController: ObservableObject {
             case .coverUndo: if canControlPhone { protection.undoWakeRelease() }
             case .wake:
                 Task { [weak self] in
-                    guard let self, canControlPhone else { return }
+                    guard let self, request == requestID, canControlPhone else { return }
                     if let onWakeRequested { await onWakeRequested() } else { await wake() }
                 }
             case .retry:
@@ -550,7 +556,13 @@ final class MirroringController: ObservableObject {
     }
     @Published private(set) var recoveryIntent = ScreenRecoveryIntent()
     var wantsScreen: Bool { recoveryIntent.isRequested }
-    private(set) var requestID = UUID()
+    private(set) var requestID = UUID() {
+        didSet {
+            controlFeedbackTask?.cancel()
+            controlFeedbackTask = nil
+            controlFeedback = nil
+        }
+    }
     var onScreenClosed: (() -> Void)?
     var onScreenReady: (() -> Void)?
     var onRestorationIntentChanged: (() -> Void)?
@@ -811,6 +823,23 @@ final class MirroringController: ObservableObject {
         gatewayTarget = nil
     }
     private var streamSession: ScreenStreamSession?
+    private var inputRelease: Task<Void, Never>?
+    private func retireStream() {
+        guard let streamSession else { return }
+        streamSession.stop()
+        self.streamSession = nil
+        guard let release = streamSession.inputRelease else { return }
+        inputRelease = release
+        Task {
+            await release.value
+            if inputRelease == release { inputRelease = nil }
+        }
+    }
+    func finishInputRelease() async { await inputRelease?.value }
+    func closeHeldInput() -> Task<Void, Never>? {
+        if streamSession?.holdsInput == true { stop() }
+        return inputRelease
+    }
     private(set) var directADBSerial: String?
     @Published private(set) var activeRoute: MirrorActiveRoute?
     private var relayOptions: (serial: String, value: ScrcpyOptions)?
@@ -870,6 +899,7 @@ final class MirroringController: ObservableObject {
             receiveUI(.action(action), request: requestID)
         }
         startupWindow.onClose = { [weak self] in self?.stop() }
+        drawer.onFitChanged = { [weak self] in self?.publishMirrorUI() }
         protection.uiPublication.changes.sink { [weak self] _ in
             Task { @MainActor in self?.publishMirrorUI() }
         }.store(in: &protectionChanges)
@@ -933,11 +963,25 @@ final class MirroringController: ObservableObject {
         return result
     }
 
+    func wakeForApplication(_ wake: () async throws -> PhoneWakeOutcome) async throws {
+        guard case .screenOff = state else { return }
+        let token = generation
+        let result: Result<PhoneWakeOutcome, Error>
+        do { result = .success(try await wake()) } catch { result = .failure(error) }
+        guard !Task.isCancelled, generation == token, case .screenOff = state else { return }
+        if case .failed = try result.get() { throw MirroringError.deviceUnavailable }
+        phoneDidWake()
+    }
+
     func phoneDidWake() {
         screenOffConfirmation?.cancel()
         screenOffRequest = .idle
         guard let current = handle else { return }
         phoneWakes += 1
+        if state.keepsFrameOnWake(internet: openedWithInternetQuality, capture: streamSession?.captureState) {
+            publishMirrorUI()
+            return
+        }
         frameAdmission.hasPresentedFrame = false
         state = .awaitingFrame(processID: current.processID)
         awaitFreshRendererFrame(current)
@@ -1037,8 +1081,7 @@ final class MirroringController: ObservableObject {
         generation = UUID()
         directADBSerial = nil
         activeRoute = nil
-        streamSession?.stop()
-        streamSession = nil
+        retireStream()
         guard let current = handle else {
             state = .idle
             if !preservingIntent { protection.cancelUnownedHandoff(reason: reason) }
@@ -1096,7 +1139,7 @@ final class MirroringController: ObservableObject {
                 guard !Task.isCancelled, request == requestID, handle == current, case .screenOff = state else {
                     return
                 }
-                if observed == .off, let sleepRequest, sleepRequest == screenOffRequest.requestID {
+                if observed?.asleep == true, let sleepRequest, sleepRequest == screenOffRequest.requestID {
                     let confirmed = screenOffRequest.confirmingDisplayOff()
                     if confirmed != screenOffRequest {
                         screenOffConfirmation?.cancel()
@@ -1126,12 +1169,12 @@ final class MirroringController: ObservableObject {
         }
         screenOffConfirmation = Task { [weak self] in
             guard let self else { return }
-            for _ in 0..<4 {
+            for _ in 0..<12 {
                 let observed = await observedDisplayState(device.serial)
                 guard !Task.isCancelled, requestID == request, handle == current,
                     screenOffRequest == .requested(id), readyDevice?.serial == device.serial
                 else { return }
-                if observed == .off {
+                if observed?.asleep == true {
                     screenOffRequest = .confirmed(id)
                     protection.releaseForScreenOff()
                     state = .screenOff(processID: current.processID)
@@ -1212,11 +1255,14 @@ final class MirroringController: ObservableObject {
             frameEvidenceTicket = nil
             streamSession?.onCaptureStateChange = { [weak self] change in
                 guard let self, generation == token else { return }
-                if change == .visibility, streamSession?.usesPredecodedVideo == false {
-                    reconcileFirstFrameDeadline()
-                } else {
-                    reconcileFirstFrame()
+                if change == .visibility {
+                    guard let streamSession, !streamSession.videoIsPaused, !streamSession.allowsFirstFrame,
+                        let current = handle, !phoneIsScreenOff
+                    else { return reconcileFirstFrameDeadline() }
+                    frameAdmission = MirrorFrameAdmission(admitted: false, epoch: streamSession.captureEpoch)
+                    awaitFreshRendererFrame(current, resuming: true)
                 }
+                reconcileFirstFrame()
             }
             streamSession?.onQualityChange = { [weak self] in
                 guard let self, generation == token else { return }
@@ -1360,8 +1406,9 @@ final class MirroringController: ObservableObject {
             } else if streamSession?.viewOnlyProjection != true, device.local != nil {
                 let route = await connection.protectionSnapshot(fallbackSerial: device.serial)
                 guard token == generation, readyDevice?.serial == device.serial, handle == current,
-                    launcher.isRunning(current), !Task.isCancelled
+                    !Task.isCancelled
                 else { throw CancellationError() }
+                guard launcher.isRunning(current) else { throw MirroringError.mirrorTerminated }
                 if let route {
                     protection.attach(
                         owner: current.id, adbURL: route.executableURL, serial: route.device.serial,
@@ -1409,14 +1456,18 @@ final class MirroringController: ObservableObject {
             handle = nil
             directADBSerial = nil
             activeRoute = nil
-            streamSession?.stop()
-            streamSession = nil
+            retireStream()
             streamQuality = nil
             let retryWaiting = error is DeveloperADBScreenWaiting && !Task.isCancelled
             if !waiting || retryWaiting { preparationRecovery.failed(now: preparationClock()) }
             state = waiting ? .idle : .problem(processID: 0)
             if !waiting {
                 engineUIReady = false
+                if !canAutomaticallyPrepare, let heldHandle {
+                    launcher.terminate(heldHandle)
+                    self.heldHandle = nil
+                    heldOwner = nil
+                }
                 if heldHandle == nil {
                     startupWindow.state = .stalled
                     startupWindow.show(title: startupTitle, activate: false)
@@ -1571,7 +1622,7 @@ final class MirroringController: ObservableObject {
         armFirstFrameTimeout(token: generation, current: current)
     }
 
-    private func awaitFreshRendererFrame(_ current: ExternalProcessHandle) {
+    private func awaitFreshRendererFrame(_ current: ExternalProcessHandle, resuming: Bool = false) {
         let ticket = UUID()
         let streamGeneration = generation
         frameEvidenceTicket = ticket
@@ -1584,7 +1635,7 @@ final class MirroringController: ObservableObject {
                 guard let self, generation == streamGeneration, handle == current,
                     streamSession === stream,
                     frameEvidenceTicket == ticket,
-                    streamSession?.allowsFirstFrame != false, !phoneIsScreenOff
+                    resuming || streamSession?.allowsFirstFrame != false, !phoneIsScreenOff
                 else { return }
                 frameEvidenceTicket = nil
                 frameAdmission.hasPresentedFrame = true
@@ -1603,6 +1654,10 @@ final class MirroringController: ObservableObject {
             closeAfterCommandFailure(owned, reason: reason)
             return
         }
+        guard launcher.isRunning(owned) else {
+            transportTerminated()
+            return
+        }
         commandFailure = reason
         directADBSerial = nil
         activeRoute = nil
@@ -1615,8 +1670,7 @@ final class MirroringController: ObservableObject {
         firstFrameTimeout = nil
         screenOffConfirmation?.cancel()
         if case .requested(let id) = screenOffRequest { screenOffRequest = .failed(id, .commandWrite) }
-        streamSession?.stop()
-        streamSession = nil
+        retireStream()
         qualityPublication?.cancel()
         qualityPublication = nil
         streamQuality = nil

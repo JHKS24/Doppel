@@ -313,6 +313,12 @@ enum ClipboardCaptureIssue: Error, Equatable, Sendable {
                         sendAttempts = 0
                     }
                     if historyEnabled && attempt.historyGeneration == historyGeneration {
+                        guard copy.byteCount <= history.payloadLimitBytes else {
+                            historyObservedChangeCount = changeCount
+                            savedHistoryCopy = nil
+                            history.clearCurrent()
+                            return
+                        }
                         if pendingHistory.isEmpty {
                             nextSave = .distantPast
                             saveAttempts = 0
@@ -371,8 +377,24 @@ enum ClipboardCaptureIssue: Error, Equatable, Sendable {
                     historyObservedChangeCount = copy.count
                     if pendingHistory.first?.count == copy.count { pendingHistory.removeFirst() }
                     if observedCount == copy.count {
-                        savedHistoryCopy = nil
-                        history.clearCurrent()
+                        if case .text(let value) = copy.content,
+                            (error as? ClipboardHistoryStoreError) != .loadIncomplete,
+                            !ClipboardTextPrivacy.requiresOneTime(value)
+                        {
+                            let id = UUID().uuidString
+                            let item = ClipboardHistoryItem(
+                                id: id, kind: .text, createdAt: copy.at, isPinned: false,
+                                text: value, imagePasteboardType: nil, byteCount: value.utf8.count, source: copy.source,
+                                fingerprint: id)
+                            history.setCurrent(
+                                ClipboardCurrentItem(
+                                    item: item, source: copy.source, copiedAt: copy.at,
+                                    isOnPhone: copy.source == .phone || lastDelivery == .applied))
+                            savedHistoryCopy = (copy.count, id)
+                        } else {
+                            savedHistoryCopy = nil
+                            history.clearCurrent()
+                        }
                     }
                 default:
                     saveAttempts = min(saveAttempts + 1, 5)

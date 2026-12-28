@@ -13,7 +13,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import local.androidrelay.companion.UiText
 import local.androidrelay.companion.product.ProductComponents
+import local.androidrelay.companion.product.ProductDraftLayout
 import local.androidrelay.companion.product.ProductMark
+import local.androidrelay.companion.product.ProductTheme
 
 internal class V4DoppComposer(activity: Activity, ui: ProductComponents, private val host: V4DoppHost, private val showIncluded: (String) -> Unit) : V4DoppParts(activity, ui) {
     private var models: Dialog? = null
@@ -74,11 +76,16 @@ internal class V4DoppComposer(activity: Activity, ui: ProductComponents, private
 
     val view: View = footer(object : ScrollView(activity) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val room = MeasureSpec.getSize(heightMeasureSpec)
-            super.onMeasure(widthMeasureSpec, if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) heightMeasureSpec
-                else MeasureSpec.makeMeasureSpec((room * MOST_HEIGHT).toInt(), MeasureSpec.AT_MOST))
+            if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                return
+            }
+            val limit = V4ComposerHeight.limit(MeasureSpec.getSize(heightMeasureSpec))
+            ProductDraftLayout.fit(field, limit - dp(ProductTheme.MIN_TARGET_DP), 4)
+            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
         }
     }.apply {
+        isNestedScrollingEnabled = true
         isVerticalScrollBarEnabled = false
         addView(ui.column().apply {
             setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -274,7 +281,7 @@ internal class V4DoppComposer(activity: Activity, ui: ProductComponents, private
             HelperBlock.KeyUnreadable -> note(UiText.text("키를 읽지 못했어요"), UiText.text("키를 다시 넣으면 물어볼 수 있어요."),
                 listOf(addKey))
             is HelperBlock.MonthlyLimit -> note(UiText.format("이번 달 한도를 다 썼어요({0})", HelperWords.money(block.limit)),
-                UiText.format("{0}부터 다시 물어볼 수 있어요.", HelperWords.dayAndTime(block.reopensAtMillis)),
+                UiText.format("{0}부터 다시 물어볼 수 있어요.", HelperWords.dayAndTime(block.reopensAtMillis, twentyFour = twentyFour)),
                 listOf(Way(UiText.text("한도 바꾸기")) { host.settings(V4HelperPages.MAIN) }), main = false)
         }
     }
@@ -285,6 +292,4 @@ internal class V4DoppComposer(activity: Activity, ui: ProductComponents, private
         val buttons = ways.mapIndexed { index, way -> if (main && index == 0) ui.mainButton(way.label, way.run) else ui.ghostButton(way.label, action = way.run) }
         add(ui.actionRow(*buttons.toTypedArray()), top = 14)
     }
-
-    private companion object { const val MOST_HEIGHT = .56f }
 }

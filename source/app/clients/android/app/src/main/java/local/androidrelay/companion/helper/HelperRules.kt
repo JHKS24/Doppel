@@ -55,8 +55,6 @@ internal enum class HelperError { NO_KEY, KEY_UNAVAILABLE, BUSY, STORE_ERROR, CO
 internal class HelperFailure(val code: HelperError, val detail: JSONObject? = null) : Exception(code.name)
 internal fun HelperError.peerCompatibleWireCode(minor:Int):String {
     val compatible=when(this) {
-        HelperError.PROVIDER_DATA_UNREADABLE->HelperError.SERVER_UNAVAILABLE
-        HelperError.UNEXPECTED_LOCAL_FAILURE->HelperError.UNAVAILABLE
         HelperError.CORRUPT_STORE->HelperError.STORE_ERROR
         HelperError.RESPONSE_TOO_LARGE->HelperError.TOO_LARGE
         else->this
@@ -333,11 +331,11 @@ internal class HelperRedactor(val correspondence: MutableMap<String, String> = l
     }
     fun redact(text: String, known: Map<String, String> = emptyMap()): String {
         var v = text
-        SECRET_PATTERNS.forEach { pattern -> v = Regex(pattern).replace(v) {
+        SECRET_PATTERNS.forEach { pattern -> v = pattern.replace(v) {
             counts["비밀값"] = (counts["비밀값"] ?: 0) + 1
             "[비밀값 지움]"
         } }
-        known.entries.sortedWith(compareByDescending<Map.Entry<String,String>> { it.key.length }.thenBy { it.key }).filter { it.key.isNotEmpty() }.forEach { (raw, category) -> v = replace(v, Regex.escape(raw)) { placeholder(it, it, category) } }
+        v = redactNames(v, known)
         v = replace(v, "(?i)\\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\\b") { placeholder(it, it.lowercase(), "BT") }
         v = replace(v, "(?<![0-9])(?:\\+82[ -]?10|010)[ -]?[0-9]{4}[ -]?[0-9]{4}(?![0-9])") { raw ->
             val digits = raw.filter(Char::isDigit); placeholder(raw, if (digits.startsWith("82")) "0" + digits.drop(2) else digits, "전화") }
@@ -357,6 +355,25 @@ internal class HelperRedactor(val correspondence: MutableMap<String, String> = l
         v = replace(v, "\\b(?:com|org|net|io|local)\\.[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_$]+)+\\b") { raw ->
             if (raw.startsWith("local.androidrelay.") || raw.startsWith("com.android.")) raw else placeholder(raw, raw, "앱") }
         return v
+    }
+    private fun redactNames(text: String, known: Map<String, String>): String =
+        known.entries.sortedWith(compareByDescending<Map.Entry<String,String>> { it.key.length }.thenBy { it.key }).filter { it.key.isNotEmpty() }
+            .fold(text) { value, (raw, category) -> replace(value, Regex.escape(raw)) { placeholder(it, it, category) } }
+    private fun redactNames(value: Any, known: Map<String, String>): Any = when (value) {
+        is String -> redactNames(value, known)
+        is JSONArray -> JSONArray(value.values().map { redactNames(it, known) })
+        is JSONObject -> JSONObject().also { out -> value.keys().forEach { key -> out.put(key, redactNames(value.get(key), known)) } }
+        else -> value
+    }
+    fun redactShellResult(value: JSONObject, known: Map<String, String> = emptyMap()): JSONObject {
+        val output = value.optJSONObject("result"); val receipt = value.optJSONObject("receipt"); val recorded = receipt?.optJSONObject("result")
+        val rest = value.copy()
+        if (output != null) rest.remove("result")
+        if (recorded != null) rest.put("receipt", receipt.copy().apply { remove("result") })
+        val safe = redact(rest, known) as JSONObject
+        if (output != null) safe.put("result", redactNames(output, known))
+        if (recorded != null) safe.getJSONObject("receipt").put("result", redactNames(recorded, known))
+        return safe
     }
     fun redact(value: Any, known: Map<String,String> = emptyMap()): Any = when (value) {
         is String -> redact(value, known)
@@ -381,18 +398,22 @@ internal class HelperRedactor(val correspondence: MutableMap<String, String> = l
     fun display(text: String) = correspondence.entries.filter { it.key.startsWith("inverse:") }.sortedByDescending { it.key.length }.fold(text) { value, entry -> value.replace(entry.key.removePrefix("inverse:"), entry.value) }
     companion object {
         internal val SECRET_FIELDS = setOf("authorizationtoken","encryptionkey","pairingkey","pairingtoken","refreshtoken","accesstoken","idtoken","password","encrypted_content")
+        private const val PATH_ROOT = "(?:Applications|Library|System|Users|Volumes|apex|bin|data|dev|etc|home|mnt|opt|private|proc|sbin|sdcard|storage|system|tmp|usr|var|vendor)"
+        private const val PATH_PART = "/(?![A-Za-z0-9_-]{32})(?:[A-Za-z_-]+[0-9]*|[0-9]+)"
+        internal const val OPAQUE_SECRET = "(?<![A-Za-z0-9+/_=-])(?=[A-Za-z/_-]*[0-9+=])" +
+            "(?!/$PATH_ROOT(?:$PATH_PART){2,}+/?(?![A-Za-z0-9+/_=-]))[A-Za-z0-9+/_-]{33,}={0,2}(?![A-Za-z0-9+/_=-])"
         internal val SECRET_PATTERNS = listOf(
             "(?i)Authorization[ \\t]*:[ \\t]*Bearer[ \\t]+[^\\s\\\"'<>]+",
             "(?i)\\b(?:authorizationToken|encryptionKey|pairingKey|pairingToken)\\b[ \\t]*[\\\"']?[ \\t]*[:=][ \\t]*[\\\"']?[^\\s\\\"',}\\]]+",
             "(?i)sk-[A-Za-z0-9_-]{8,}",
-            "(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{33,}={0,2}(?![A-Za-z0-9+/_=-])",
+            OPAQUE_SECRET,
             "(?s)-----BEGIN ([A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE))-----.*?-----END \\1-----"
-        )
+        ).map { Regex(it) }
     }
 }
 internal object HelperSecretRedaction {
     fun apply(value:Any):Any = when(value) {
-        is String -> HelperRedactor.SECRET_PATTERNS.fold(value) {text,pattern->Regex(pattern).replace(text,"[비밀값 지움]")}
+        is String -> HelperRedactor.SECRET_PATTERNS.fold(value) {text,pattern->pattern.replace(text,"[비밀값 지움]")}
         is JSONArray -> JSONArray(value.values().map(::apply))
         is JSONObject -> JSONObject().also {out->value.keys().forEach {key->
             if (key.lowercase() !in HelperRedactor.SECRET_FIELDS) out.put(key,apply(value.get(key)))
@@ -407,7 +428,7 @@ internal object HelperSecretRedaction {
             }}
         }
         return when(value) {
-            is String->HelperRedactor.SECRET_PATTERNS.fold(value) {text,pattern->Regex(pattern).replace(text,"[비밀값 지움]")}
+            is String->HelperRedactor.SECRET_PATTERNS.fold(value) {text,pattern->pattern.replace(text,"[비밀값 지움]")}
             is JSONArray->JSONArray(value.values().map(::applyProviderInput))
             is JSONObject->JSONObject().also {out->value.keys().forEach {key->if(key.lowercase() !in HelperRedactor.SECRET_FIELDS) out.put(key,applyProviderInput(value.get(key)))}}
             else->value

@@ -410,6 +410,13 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
         encoder.outputFormatting = .sortedKeys
         return (try? encoder.encode(customizationProvider(key, current)).base64EncodedString()) ?? "invalid"
     }
+    private func customizationStillFits(_ token: String?, key: NotificationCustomizationKey, current: Bool?) -> Bool {
+        guard let token, let data = Data(base64Encoded: token),
+            let shown = try? JSONDecoder().decode(NotificationCustomization.self, from: data)
+        else { return false }
+        let now = customizationProvider(key, current)
+        return shown.hideContent == now.hideContent && shown.deliveryMode == now.deliveryMode
+    }
     private func presentationIsCurrent(_ content: UNNotificationContent) -> Bool {
         if content.categoryIdentifier == Self.archiveCategory {
             guard let id = content.userInfo["androidArchiveID"] as? String,
@@ -473,8 +480,10 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
         dismissedIDs.formIntersection(currentIDs)
         let changedMessages = Set(
             values.filter { value in
-                guard let fields = value.fieldsV2, let prior = inventoryItem(value.id)?.fieldsV2 else { return false }
-                return allowAlerts && !fields.alertOnce && fields.logicalRevision != prior.logicalRevision
+                guard let fields = value.fieldsV2, let prior = inventoryItem(value.id), prior.fieldsV2 != nil else {
+                    return false
+                }
+                return allowAlerts && !fields.alertOnce && value.seenRevision != prior.seenRevision
             }.map(\.id))
         dismissedIDs.subtract(changedMessages)
         quietRestorations.formIntersection(currentIDs)
@@ -630,7 +639,7 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
             guard revision == snapshotRevision else { break }
             let newMessage =
                 value.fieldsV2.map { fields in
-                    logicalRevisions[value.id] != nil && logicalRevisions[value.id] != fields.logicalRevision
+                    logicalRevisions[value.id] != nil && logicalRevisions[value.id] != value.seenRevision
                         && !fields.alertOnce
                 } ?? false
             if newMessage, holdsNewMessages { continue }
@@ -782,9 +791,6 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
         let waiting = UNNotificationCategory(
             identifier: Self.waitingCallCategory,
             actions: [], intentIdentifiers: [], options: [])
-        let headset = UNNotificationCategory(
-            identifier: Self.headsetCallCategory,
-            actions: [reject], intentIdentifiers: [], options: [])
         let missed = UNNotificationCategory(
             identifier: Self.missedCallCategory,
             actions: [], intentIdentifiers: [], options: [])
@@ -803,7 +809,7 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
                     options: [])
             ],
             intentIdentifiers: [], options: [.customDismissAction])
-        var categories: Set<UNNotificationCategory> = [category, incoming, waiting, headset, missed, callBack, find]
+        var categories: Set<UNNotificationCategory> = [category, incoming, waiting, missed, callBack, find]
         for outcome in [DoppAutoEntry.Outcome.added, .moved, .completed] {
             let undo = UNNotificationAction(
                 identifier: Self.doppUndoAction,
@@ -1085,7 +1091,8 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
         }
         var submissionState: NotificationArchiveDeliveryState = .notSubmitted
         let delivered = await postAndroid(
-            snapshot, silently: !first || live != nil || existing != nil, archive: row,
+            snapshot, silently: !first || live != nil || existing != nil || source.incomingRevision != nil,
+            archive: row,
             submissionState: { submissionState = $0 })
         return delivered ? .delivered : submissionState
     }
@@ -1095,8 +1102,21 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
             mainDeviceID.map {
                 customizationProvider(notification.customizationKey(device: $0), notification.sourceIsCurrentProfile)
             } ?? NotificationCustomization()
-        return notification.preview(customization.hideContent ? .hideContent : previewPolicy(notification.packageName))
-            .applying(customization)
+        return notification.preview(previewPolicy(notification.packageName), customization: customization)
+    }
+
+    @discardableResult
+    private func recordPresentationIntent(_ intent: UUID, for identifier: String) -> Bool {
+        if presentationIntents.count >= 256, presentationIntents[identifier] == nil,
+            let old = presentationIntents.keys.first(where: {
+                iconRepairs[$0] == nil && androidSubmissionLanes[$0] == nil
+            })
+        {
+            presentationIntents[old] = nil
+        }
+        guard presentationIntents.count < 256 || presentationIntents[identifier] != nil else { return false }
+        presentationIntents[identifier] = intent
+        return true
     }
 
     @discardableResult
@@ -1118,21 +1138,10 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
         let intent = UUID()
         iconRepairs[identifier] = nil
         preservedAndroidReceipts[identifier] = nil
-        if presentationIntents.count >= 256, presentationIntents[identifier] == nil,
-            let old = presentationIntents.keys.first(where: {
-                iconRepairs[$0] == nil && androidSubmissionLanes[$0] == nil
-            })
-        {
-            presentationIntents[old] = nil
-        }
-        if presentationIntents.count < 256 || presentationIntents[identifier] != nil {
-            presentationIntents[identifier] = intent
-        }
+        recordPresentationIntent(intent, for: identifier)
         let customization = customizationProvider(
             notification.customizationKey(device: mainDeviceID), notification.sourceIsCurrentProfile)
-        let preview = notification.preview(
-            customization.hideContent ? .hideContent : previewPolicy(notification.packageName)
-        ).applying(customization)
+        let preview = notification.preview(previewPolicy(notification.packageName), customization: customization)
         let content = Self.androidContent(preview, silently: silently)
         if notification.hiddenByAndroid == true, archive == nil, hiddenCodesPrompt() {
             content.body = SensitiveCodesAccess.hiddenRowBody
@@ -1239,8 +1248,9 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
                 request.content.userInfo["androidSourceIsCurrentProfile"] as? Bool == value.sourceIsCurrentProfile,
                 request.content.userInfo[Self.revisionKey] as? String
                     == NotificationReconciliation.fingerprint(value.preview(previewPolicy(value.packageName))),
-                request.content.userInfo["androidCustomizationToken"] as? String
-                    == customizationToken(key: key, current: value.sourceIsCurrentProfile),
+                customizationStillFits(
+                    request.content.userInfo["androidCustomizationToken"] as? String, key: key,
+                    current: value.sourceIsCurrentProfile),
                 let submission = request.content.userInfo["androidSubmissionID"] as? String, !submission.isEmpty
             else { continue }
             let context = Self.actionContext(for: request.content)
@@ -1256,7 +1266,7 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
                     snapshot: value, customization: customizationToken(key: key, current: value.sourceIsCurrentProfile))
             }
             guard sourceIconLoader != nil, request.content.attachments.isEmpty, iconRepairs[identifier] == nil,
-                iconRepairs.count < 256, presentationIntents.count < 256 || presentationIntents[identifier] != nil
+                iconRepairs.count < 256
             else { continue }
             guard let source = iconKey(value, owner: device, generation: mainGeneration),
                 let load = iconLoad(value, key: source)
@@ -1264,7 +1274,7 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
             iconJobs.warmSource(load)
             guard iconJobs.hasWorkOrCached(for: source) else { continue }
             let intent = UUID()
-            presentationIntents[identifier] = intent
+            guard recordPresentationIntent(intent, for: identifier) else { continue }
             iconRepairs[identifier] = IconRepair(
                 notification: value, source: source, generation: mainGeneration,
                 submission: submission,
@@ -1341,6 +1351,14 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
                         content.userInfo["androidIconRepairOf"] = ticket.submission
                         content.userInfo["androidSubmissionID"] = UUID().uuidString
                         if self.repairIsCurrent(ticket, identifier: identifier), !Task.isCancelled {
+                            let preview = self.effectivePreview(ticket.notification)
+                            if content.userInfo[Self.appNameKey] as? String == content.title {
+                                content.title = preview.appName
+                            }
+                            content.subtitle = preview.appName
+                            content.userInfo[Self.appNameKey] = preview.appName
+                            content.userInfo["androidSourceContentHash"] = Self.retentionContentHash(preview)
+                            content.userInfo["androidCustomizationToken"] = ticket.customization
                             if await self.deliver(content, identifier: identifier, mayRequestPermission: false) {
                                 await ProductDiagnostics.shared.record("notification.icon.attached")
                             }
@@ -1385,7 +1403,7 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
         content.userInfo[Self.openIDKey] = notification.openAction?.id
         content.userInfo[Self.replyIDKey] = notification.replyAction?.id
         content.userInfo[Self.readIDKey] = notification.readAction?.id
-        content.userInfo[Self.logicalRevisionKey] = notification.fieldsV2?.logicalRevision
+        content.userInfo[Self.logicalRevisionKey] = notification.fieldsV2 == nil ? nil : notification.seenRevision
         content.userInfo[Self.revisionKey] = NotificationReconciliation.fingerprint(notification)
         if silently {
             content.userInfo[Self.silentUpdateKey] = true
@@ -1395,14 +1413,10 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
     }
 
     func postIncomingCall(
-        caller: String?, sessionID: String = UUID().uuidString, control: CallControlAvailability = .ready,
-        phoneHeadset: Bool = false
+        caller: String?, sessionID: String = UUID().uuidString, control: CallControlAvailability = .ready
     ) async {
         guard let mainDeviceID else { return }
-        let category =
-            control != .ready
-            ? Self.waitingCallCategory
-            : phoneHeadset ? Self.headsetCallCategory : Self.incomingCallCategory
+        let category = control == .ready ? Self.incomingCallCategory : Self.waitingCallCategory
         let updating = incomingSessionID == sessionID
         guard lastIncomingSessionID != sessionID || (updating && incomingCategory != category) else { return }
         if !updating { removeIncomingCall() }
@@ -2086,9 +2100,9 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
             !dismissedIDs.contains(id), let preserved = preservedAndroidReceipts[requestIdentifier(for: id)],
             preserved.context == context, let current = inventoryItem(id),
             current == preserved.snapshot, mode(current).deliversToNotificationCenter,
-            preserved.customization
-                == customizationToken(
-                    key: current.customizationKey(device: device), current: current.sourceIsCurrentProfile)
+            customizationStillFits(
+                preserved.customization, key: current.customizationKey(device: device),
+                current: current.sourceIsCurrentProfile)
         else { return false }
         return true
     }
@@ -2203,7 +2217,6 @@ final class RelayUserNotifications: NSObject, ObservableObject, UNUserNotificati
     nonisolated private static let androidCategory = "ANDROID_RELAY_NOTIFICATION"
     nonisolated private static let incomingCallCategory = "ANDROID_RELAY_INCOMING_CALL"
     nonisolated private static let waitingCallCategory = incomingCallCategory + ".waiting"
-    nonisolated private static let headsetCallCategory = incomingCallCategory + ".headset"
     nonisolated private static let missedCallCategory = "ANDROID_RELAY_MISSED_CALL"
     nonisolated private static let callReminderCategory = "doppel.call.reminder"
     nonisolated static let callReminderNumberKey = "callReminderNumber"

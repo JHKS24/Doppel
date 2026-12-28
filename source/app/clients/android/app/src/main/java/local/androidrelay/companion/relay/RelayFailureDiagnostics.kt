@@ -132,6 +132,16 @@ internal class RelayFailureStore(private val file: File, private val schedule: (
     }
 }
 
+internal class FailureEpisodes(private val now: () -> Long) {
+    private val last = HashMap<Long, Long>()
+    @Synchronized fun event(code: Long): V2DiagnosticEvent {
+        val time = now()
+        val previous = last.put(code, time)
+        return if (previous != null && time - previous < GAP_MILLISECONDS) V2DiagnosticEvent.RETRY else V2DiagnosticEvent.FAILURE
+    }
+    companion object { const val GAP_MILLISECONDS = 90_000L }
+}
+
 internal enum class NativeLANFailure(val code: Long) {
     MEDIA_CAPACITY_TIMEOUT(953_000_001L), SOCKET_WRITE_TIMEOUT(953_000_002L),
     C2_ENDPOINT_ERROR(953_000_003L), PHYSICAL_CAPACITY_REJECTED(953_000_004L),
@@ -180,6 +190,7 @@ internal object RelayFailureDiagnostics {
         NETWORK_UNAVAILABLE, VALIDATION_RETAINED, PEER_ABSENT, CONFIGURATION_CHANGED, SCREEN_ON, SESSION_READY,
         HELPER_RELOAD_FAILED(V2DiagnosticEvent.FAILURE) }
     private val buffer = RelayFailureBuffer(SystemClock::elapsedRealtimeNanos)
+    private val episodes = FailureEpisodes(SystemClock::elapsedRealtime)
     @Volatile private var store: RelayFailureStore? = null
     private val reasons = listOf("peer_timeout", "socket_closed", "socket_failure", "socket_timeout",
         "session_closed", "authority_replaced", "session_busy", "session_unavailable", "invalid_frame",
@@ -213,7 +224,10 @@ internal object RelayFailureDiagnostics {
         clipboardApply(reason)
         if (locked == true) clipboardApply(ClipboardApplyFailure.DEVICE_LOCKED_AT_FAILURE)
     }
-    fun connection(reason: String) { buffer.record(V2DiagnosticCategory.TRANSPORT, connectionCode(reason)); changed() }
+    fun connection(reason: String) {
+        val code = connectionCode(reason)
+        buffer.record(V2DiagnosticCategory.TRANSPORT, code, episodes.event(code)); changed()
+    }
     fun helperExchange(failure: local.androidrelay.companion.helper.HelperExchangeFailure) {
         buffer.record(V2DiagnosticCategory.BRIDGE, failure.code); changed()
     }
@@ -247,7 +261,7 @@ internal object RelayFailureDiagnostics {
         changed()
     }
     fun nativeLAN(reason: NativeLANFailure) {
-        buffer.record(V2DiagnosticCategory.BRIDGE, reason.code); changed()
+        buffer.record(V2DiagnosticCategory.BRIDGE, reason.code, episodes.event(reason.code)); changed()
     }
     fun capture(reason: GatewayCaptureTermination) {
         buffer.record(V2DiagnosticCategory.BRIDGE, reason.code, reason.event)

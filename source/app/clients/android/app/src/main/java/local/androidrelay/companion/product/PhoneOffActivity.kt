@@ -10,7 +10,7 @@ class PhoneOffActivity : local.androidrelay.companion.LocalizedActivity() {
         super.onCreate(savedInstanceState)
         val settings = ProductSettings(this)
         if (settings.off) {
-            Toast.makeText(this, PhoneOff.noticeText(this, settings.offUntil), Toast.LENGTH_LONG).show()
+            Toast.makeText(this, PhoneOff.noticeText(this, settings.offUntil, System.currentTimeMillis()), Toast.LENGTH_LONG).show()
             finish()
             return
         }

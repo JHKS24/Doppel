@@ -42,7 +42,7 @@ internal class V4NowPlaying(private val host: V4Host, private val door: Door) : 
     private val look = theme.player
     private val handler = Handler(Looper.getMainLooper())
     private val desk = V4PlayerDesk(V4PlayerLink.Mac(), ::render, ::refused)
-    private val outputs = MacMediaOutputs()
+    private val outputs = desk.outputs
     private val jumps = V4Jump()
     private val ground = V4PlayerGround(activity, look)
     private val rail = V4CoverRail(activity, theme)
@@ -134,7 +134,7 @@ internal class V4NowPlaying(private val host: V4Host, private val door: Door) : 
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
-    private val pane: V4PlayerPane = V4PlayerPane(activity, theme, ground, rail, top, body, hint, this).apply {
+    private val pane: V4PlayerPane = V4PlayerPane(activity, theme, ground, rail, top, body, keys, hint, this).apply {
         accessibilityPaneTitle = UiText.text("Mac에서 재생 중")
     }
     private val dialog: Dialog = ui.fullScreen(UiText.text("Mac에서 재생 중"), pane) { pane.close() }
@@ -149,7 +149,6 @@ internal class V4NowPlaying(private val host: V4Host, private val door: Door) : 
         jumps.rest()
         hint.animate().alpha(0f).scaleX(HINT_SMALL).scaleY(HINT_SMALL).setDuration(HINT_MS).start()
     }
-    private var working = false
     private var held: V4SongMark? = null
     private var jumped: V4SongMark? = null
     private var way = 0
@@ -164,8 +163,8 @@ internal class V4NowPlaying(private val host: V4Host, private val door: Door) : 
     private var heardFrom: String? = null
     val chosen get() = desk.player?.id
 
-    fun open(players: List<MacMediaPlayer>, chosen: String?, from: Float) {
-        desk.seed(players, chosen)
+    fun open(players: List<MacMediaPlayer>, takenAt: Long, chosen: String?, from: Float) {
+        desk.seed(players, takenAt, chosen)
         pane.open(from)
         render()
         bars(!theme.dark)
@@ -176,22 +175,19 @@ internal class V4NowPlaying(private val host: V4Host, private val door: Door) : 
     }
 
     fun start() {
-        if (working) return
-        working = true
+        if (desk.working) return
         desk.start()
         handler.postDelayed(tick, TICK_MS)
     }
 
     fun stop() {
-        if (!working) return
-        working = false
+        if (!desk.working) return
         desk.stop()
         handler.removeCallbacks(tick)
     }
 
     fun observe(state: MacControlUiState) {
-        desk.observe(state)
-        if (outputs.observe(state) && (pick == Pick.OUTPUT || state.audioOutputs.isEmpty())) MacControlClient.requestAudioOutputs()
+        if (desk.observe(state)) MacControlClient.requestAudioOutputs()
         if (outputs.refused && !refusal && pick != Pick.OUTPUT) say(UiText.text("출력 장치를 바꾸지 못했어요"))
         refusal = outputs.refused
         render()
@@ -274,13 +270,12 @@ internal class V4NowPlaying(private val host: V4Host, private val door: Door) : 
         if (ProductMotion.on) signs.getValue(way).swing()
         if (jumped != desk.mark) jumps.rest()
         jumped = desk.mark
-        hint.text = V4Jump.words(jumps.press(way * V4Jump.STEP))
+        hint.text = V4Jump.words(jumps.press(desk.jump(way * V4Jump.STEP)))
         hint.scaleX = if (hint.alpha == 0f) HINT_SMALL else hint.scaleX
         hint.scaleY = hint.scaleX
         hint.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(HINT_MS).start()
         handler.removeCallbacks(unhint)
         handler.postDelayed(unhint, V4Jump.SHOWN_MS)
-        desk.jump(way * V4Jump.STEP)
     }
 
     private fun refused(words: String, turned: Boolean) {
@@ -330,7 +325,7 @@ internal class V4NowPlaying(private val host: V4Host, private val door: Door) : 
     private fun TextView.show(value: String) { if (text.toString() != value) text = value }
 
     private fun render() {
-        if (out) return
+        if (out) return hand()
         val player = desk.player
         val status = desk.status
         val blocked = player?.error != null && desk.session
@@ -338,7 +333,7 @@ internal class V4NowPlaying(private val host: V4Host, private val door: Door) : 
         source.show(desk.trouble ?: UiText.text("Mac에서 재생 중"))
         source.shown(status == null || desk.trouble != null)
         app.show(player?.let(MacMediaPresentation::app).orEmpty())
-        app.shown(player != null && (!blocked || several))
+        app.shown(player != null && (!blocked || several || !player.title.isNullOrBlank()))
         more.shown(several)
         if (apps.isClickable != several) {
             apps.background = if (several) theme.ripple(android.graphics.Color.TRANSPARENT, 14) else null
@@ -351,14 +346,14 @@ internal class V4NowPlaying(private val host: V4Host, private val door: Door) : 
         if (apps.contentDescription != about) apps.contentDescription = about
         if (!desk.turning) {
             words(when {
-                blocked -> player?.let(MacMediaPresentation::app).orEmpty()
+                blocked -> player?.let(MacMediaPresentation::title).orEmpty()
                 status != null -> status
                 else -> player?.let(MacMediaPresentation::title).orEmpty()
             }, if (blocked) status.orEmpty() else if (status != null) "" else player?.artist.orEmpty())
             way = 0
             rail.settled()
             showCover()
-            if (desk.players.isNotEmpty()) door.heard(desk.players)
+            hand()
         }
         val allowed = desk.keys
         buttons.forEach { (key, button) -> button.shown(key in allowed) }
@@ -374,13 +369,17 @@ internal class V4NowPlaying(private val host: V4Host, private val door: Door) : 
         volume.show(mac.volume, desk.session && mac.volume != null, null, mac.volumeError?.takeIf { desk.session }?.let(MacControlErrorWords::short))
         loud.shown(mac.volumeError == null || mac.volume != null)
         output.shown(desk.session && mac.audioOutputSupported == true, View.INVISIBLE)
-        val place = MacOutputPicker.chosen(mac) ?: heardFrom?.takeIf { MacControlAction.GET_AUDIO_OUTPUTS in mac.busy || MacControlAction.SET_AUDIO_OUTPUT in mac.busy }
+        val place = MacOutputPicker.chosen(mac, heardFrom)
         heardFrom = place
         outputName.show(place ?: UiText.text("소리 나는 곳"))
         outputIcon.name = V4OutputLook.of(place.orEmpty()).glyph
         output.contentDescription = UiText.text("소리 나는 곳 바꾸기") + place?.let { ", $it" }.orEmpty()
         showPlace()
         showList()
+    }
+
+    private fun hand() {
+        if (desk.players.isNotEmpty()) door.heard(desk.players)
     }
 
     private fun words(title: String, by: String) {
@@ -404,7 +403,7 @@ internal class V4NowPlaying(private val host: V4Host, private val door: Door) : 
         val moves = placed && ProductMotion.on
         placed = placed || player != null
         val density = theme.px(1f)
-        val size = V4CoverSize.of(cover?.width ?: 0, cover?.height ?: 0, pane.side / density, coming = cover == null || player?.let(V4Covers::coming) == true)
+        val size = V4CoverSize.of(cover?.width ?: 0, cover?.height ?: 0, pane.side / density)
         rail.showing.letter = V4AppMark.letter(desk.player)
         rail.showing.show(cover, size.wide * density, size.tall * density, moves)
         rail.showing.rest(player != null && !desk.playing, moves)

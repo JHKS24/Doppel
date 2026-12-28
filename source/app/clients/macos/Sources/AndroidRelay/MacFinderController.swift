@@ -215,8 +215,7 @@ actor MacFinderController {
             let added = try await Task.detached { [store] in try store.stage(input) }.value
             pending = added
             next = library
-            next.sounds.append(added)
-            next.selected = added.id
+            next.addSound(added)
         case .delete:
             guard let id = input.id, next.contains(id) else { throw MacControlErrorCode.invalidRequest }
             next.sounds.removeAll { $0.id == id }

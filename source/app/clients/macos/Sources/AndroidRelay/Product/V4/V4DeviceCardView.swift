@@ -230,7 +230,10 @@ struct V4DeviceCardView: View {
                 Text(hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, RelayMetrics.Size.iconMedium + RelayMetrics.Spacing.m)
             }
-            if let adbNeed { PhoneControlNeedRow(need: adbNeed, perform: performADBFix) }
+            if let adbNeed {
+                PhoneControlNeedRow(
+                    need: adbNeed, perform: performADBFix, actionBelow: placement == .sidebar && adbNeed.fix != nil)
+            }
         }
         .padding(inSettings ? 0 : RelayMetrics.Spacing.l)
         .background(
@@ -354,26 +357,51 @@ struct V4OtherDevicesView: View {
         pairings = root.pairings
     }
 
-    var body: some View { styledBody.buttonStyle(RelayActionButtonStyle()) }
-
-    @ViewBuilder private var styledBody: some View {
+    var body: some View {
         let others = pairings.value.devices.filter { $0.id != pairings.main?.id && $0.cleanupPending != true }
         if !others.isEmpty {
-            VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
-                ForEach(others) { device in
-                    HStack(spacing: RelayMetrics.Spacing.m) {
-                        Circle().stroke(Color.secondary, lineWidth: 1.5)
-                            .frame(width: RelayMetrics.Size.shellStatusDot, height: RelayMetrics.Size.shellStatusDot)
-                            .accessibilityHidden(true)
-                        Text(device.name).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Button(L10n.render("이 폰으로 바꾸기")) { root.selectShellDevice(device.id) }
-                            .buttonStyle(RelayActionButtonStyle())
-                            .disabled(!pairings.isLoaded || pairings.isLoading)
-                    }
-                    .padding(.horizontal, RelayMetrics.Spacing.m).padding(.vertical, RelayMetrics.Spacing.xs)
-                    .accessibilityElement(children: .combine)
+            V4DeviceChoices(devices: others, name: \.name, disabled: !pairings.isLoaded || pairings.isLoading) {
+                root.selectShellDevice($0.id)
+            }
+        }
+    }
+}
+
+struct V4DeviceChoices<Device: Identifiable>: View {
+    let devices: [Device]
+    let name: KeyPath<Device, String>
+    let disabled: Bool
+    let select: (Device) -> Void
+
+    var body: some View {
+        let spacing = RelayMetrics.Spacing.xs
+        let row = RelayMetrics.Size.compactRow + 2 * spacing
+        if devices.count < 4 {
+            rows
+        } else {
+            let maximum = 4 * row + 3 * spacing
+            ScrollView { rows }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(minHeight: 2 * row + spacing, idealHeight: maximum, maxHeight: maximum)
+        }
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xs) {
+            ForEach(devices) { device in
+                let title = device[keyPath: name]
+                HStack(spacing: RelayMetrics.Spacing.m) {
+                    Circle().stroke(Color.secondary, lineWidth: 1.5)
+                        .frame(width: RelayMetrics.Size.shellStatusDot, height: RelayMetrics.Size.shellStatusDot)
+                        .accessibilityHidden(true)
+                    Text(title).lineLimit(2).truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading).help(title)
+                    Button(L10n.render("이 폰으로 바꾸기")) { select(device) }
+                        .buttonStyle(RelayActionButtonStyle()).fixedSize()
+                        .disabled(disabled)
                 }
+                .padding(.horizontal, RelayMetrics.Spacing.m).padding(.vertical, RelayMetrics.Spacing.xs)
+                .accessibilityElement(children: .combine)
             }
         }
     }

@@ -30,7 +30,7 @@ class ShareFilesService : Service() {
         latest = startId
         val request = ShareFileRequest.read(intent)
         if (request != null) V4PhotoBatches.share(applicationContext, request) { done ->
-            val outcome = ShareFileOutcome(done.summary.sentIDs.size, done.summary.failed.size, done.summary.firstError)
+            val outcome = ShareFileOutcome(done.summary.sentIDs.size, done.summary.failed.size, done.summary.firstError, done.summary.waiting)
             show(applicationContext, outcome.line(ShareFilePreparation.connected(request.mac)))
         }?.let(orders::add)
         stopWhenDone()

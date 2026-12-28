@@ -11,6 +11,15 @@ enum LocalADBRoute {
             && (parts[0] == 10 || (parts[0] == 172 && (16...31).contains(parts[1]))
                 || (parts[0] == 192 && parts[1] == 168))
     }
+    static func isUnicastAddress(_ host: String) -> Bool {
+        let parts = host.split(separator: ".").compactMap { UInt8($0) }
+        var candidate = in_addr()
+        return parts.count == 4 && inet_pton(AF_INET, host, &candidate) == 1
+            && parts[0] > 0 && parts[0] < 224 && parts[0] != 127
+    }
+    static func permits(_ endpoint: NetworkEndpoint) -> Bool {
+        endpoint.port == 5555 ? isPrivateAddress(endpoint.host) : isUnicastAddress(endpoint.host)
+    }
     static func isOnAttachedLAN(_ endpoint: NetworkEndpoint) -> Bool {
         isOnAttachedLAN(endpoint, interfaceNames: nil)
     }
@@ -25,7 +34,7 @@ enum LocalADBRoute {
     }
 
     private static func isOnAttachedLAN(_ endpoint: NetworkEndpoint, interfaceNames: Set<String>?) -> Bool {
-        guard isPrivateAddress(endpoint.host) else { return false }
+        guard permits(endpoint) else { return false }
         var candidate = in_addr()
         guard inet_pton(AF_INET, endpoint.host, &candidate) == 1 else { return false }
         var interfaces: UnsafeMutablePointer<ifaddrs>?

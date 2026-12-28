@@ -1,6 +1,7 @@
 package local.androidrelay.companion.product.v4
 
 import local.androidrelay.companion.UiText
+import local.androidrelay.companion.sharing.ShareFilePreparation
 
 internal enum class V4Tab(val id: String, val title: String) {
     HOME("home", "홈"),
@@ -119,22 +120,18 @@ internal class V4LockRequest(
     private val actions: Set<local.androidrelay.companion.maccontrol.MacControlAction> =
         setOf(local.androidrelay.companion.maccontrol.MacControlAction.LOCK),
 ) {
-    private var waitingOn: String? = null
+    private var waiting = false
 
     fun tap(state: local.androidrelay.companion.maccontrol.MacControlUiState, send: () -> Unit): String? {
         if (!ready(state)) return reason(state)
-        waitingOn = state.connectionToken.takeIf { actions.isNotEmpty() }
+        waiting = actions.isNotEmpty()
         send()
         return null
     }
 
     fun observe(state: local.androidrelay.companion.maccontrol.MacControlUiState): String? {
-        val connection = waitingOn ?: return null
-        if (state.connected && state.supported && connection == state.connectionToken &&
-            (state.busy.any { it in actions } || state.lockMessage == null)) return null
-        waitingOn = null
-        if (!state.connected || !state.supported) return state.message
-        return state.lockMessage.takeIf { connection == state.connectionToken }
+        if (!waiting || state.busy.any { it in actions }) return null
+        return state.lockMessage?.also { waiting = false }
     }
 
     companion object {
@@ -187,8 +184,9 @@ internal class V4ScreenWork {
 }
 
 internal object V4PhotoSend {
-    data class Summary<K>(val sentIDs: List<String>, val failed: List<K>, val firstError: Throwable?, private val prepared: Set<K> = emptySet()) {
-        fun remaining(selected: List<K>) = selected.filterNot(prepared::contains)
+    data class Summary<K>(val sentIDs: List<String>, val failed: List<K>, val firstError: Throwable?,
+        private val queued: Set<K> = emptySet(), val waiting: Int = 0) {
+        fun remaining(selected: List<K>) = selected.filterNot(queued::contains)
         fun restoreFor(order: String, submitted: MutableSet<String>, restore: () -> Boolean) =
             submitted.remove(order) && failed.isNotEmpty() && restore()
     }
@@ -203,8 +201,8 @@ internal object V4PhotoSend {
     fun <K> message(summary: Summary<K>, kept: Boolean = true, photos: Boolean = true, errorText: (Throwable) -> String): String {
         val sent = summary.sentIDs.size
         val failed = summary.failed.size
-        return when {
-            failed == 0 -> UiText.format(if (photos) "사진 {0}장을 Mac으로 보낼 준비를 마쳤어요" else "파일 {0}개를 Mac으로 보낼 준비를 마쳤어요", sent)
+        val problem = when {
+            failed == 0 -> null
             sent == 0 -> errorText(summary.firstError ?: IllegalStateException()) + if (kept) " " +
                 UiText.text(if (photos) "못 보낸 사진은 선택해 뒀어요" else "못 보낸 파일은 선택해 뒀어요") else ""
             !kept -> UiText.format(if (photos) "사진 {0}장을 준비했고 {1}장은 준비하지 못했어요"
@@ -212,6 +210,8 @@ internal object V4PhotoSend {
             else -> UiText.format(if (photos) "사진 {0}장을 준비했고 {1}장은 준비하지 못했어요. 못 보낸 사진은 선택해 뒀어요"
                 else "파일 {0}개를 준비했고 {1}개는 준비하지 못했어요. 못 보낸 파일은 선택해 뒀어요", sent, failed)
         }
+        if (summary.waiting > 0) return ShareFilePreparation.waiting(summary.waiting, problem)
+        return problem ?: UiText.format(if (photos) "사진 {0}장을 Mac으로 보낼 준비를 마쳤어요" else "파일 {0}개를 Mac으로 보낼 준비를 마쳤어요", sent)
     }
 }
 

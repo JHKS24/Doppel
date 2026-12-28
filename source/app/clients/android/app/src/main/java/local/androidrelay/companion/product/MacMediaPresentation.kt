@@ -12,8 +12,10 @@ internal object MacMediaPresentation {
 
     fun activePlayer(players: List<MacMediaPlayer>): MacMediaPlayer? {
         val visible = players.filter { it.error == null && (!it.title.isNullOrBlank() || it.commands != null) }
-        return visible.firstOrNull { it.playing == true } ?: visible.firstOrNull()
-            ?: players.firstOrNull { it.error == MacControlRemoteError.PERMISSION_DENIED }
+        val denied = players.filter { it.error == MacControlRemoteError.PERMISSION_DENIED }
+        return visible.firstOrNull { it.playing == true }
+            ?: denied.firstOrNull { it.playing == true && !it.title.isNullOrBlank() }
+            ?: visible.firstOrNull() ?: denied.firstOrNull()
     }
 
     fun initialPlayer(players: List<MacMediaPlayer>) = activePlayer(players)
@@ -21,7 +23,7 @@ internal object MacMediaPresentation {
 
     fun app(player: MacMediaPlayer): String = if (player.id == "com.apple.Music") UiText.text("음악") else player.name
 
-    fun title(player: MacMediaPlayer): String = player.title?.takeIf { player.error == null && it.isNotBlank() } ?: app(player)
+    fun title(player: MacMediaPlayer): String = player.title?.takeIf { it.isNotBlank() } ?: app(player)
 
     fun status(failure: String?, connected: Boolean, supported: Boolean, loaded: Boolean, player: MacMediaPlayer?): String? {
         val key = when {

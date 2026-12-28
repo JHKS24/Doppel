@@ -7,7 +7,7 @@ enum RecordedUnlockPresentation {
             "unlockRecord": L10n.text("잠금 해제 입력 기록하기"),
             "unlockNormal": L10n.text("기본 잠금 화면"), "unlockPocket": L10n.text("오동작 방지 화면일 때"),
             "unlockConfirmTitle": L10n.render("잠금 해제 입력을 기록할까요?"),
-            "unlockConfirmDetail": L10n.render("폰에 고른 잠금 화면을 띄운 뒤 이 창에서 잠금을 직접 풀어 주세요. 터치만 기록해요."),
+            "unlockConfirmDetail": L10n.render("폰에 고른 잠금 화면을 띄운 뒤 이 창에서 잠금을 직접 풀어 주세요. 한 손가락 터치와 키보드 입력을 기록해요."),
             "unlockConfirmStart": L10n.render("기록 시작"), "unlockCancel": L10n.render("취소"),
             "unlockRecording": L10n.render("잠금 해제 입력 기록 중"), "unlockSteps": L10n.render("기록한 입력"),
             "unlockTimeLimit": timeLimit,
@@ -65,8 +65,8 @@ enum RecordedUnlockPresentation {
         case .geometryUnavailable: L10n.render("폰 화면 크기를 확인하지 못했어요. 폰 앱을 업데이트한 뒤 다시 시도해 주세요.")
         case .geometryChanged: L10n.render("기록할 때와 같은 방향과 화면 크기로 돌려 주세요.")
         case .inexactRecording: needsRerecord
-        case .unsupportedInput: L10n.render("터치 한 손가락만 기록할 수 있어요. 키보드나 두 손가락 입력 없이 다시 기록해 주세요.")
-        case .invalidRecording: L10n.render("끝까지 이어진 터치로 다시 기록해 주세요")
+        case .unsupportedInput: L10n.render("두 손가락 입력과 스크롤은 기록할 수 없어요. 한 손가락 터치와 키보드로 다시 기록해 주세요.")
+        case .invalidRecording: L10n.render("터치와 키보드 입력을 끝까지 마친 뒤 다시 기록해 주세요")
         case .storage: L10n.text("저장된 잠금 해제 동작을 읽을 수 없어요")
         case .timeout: L10n.render("폰 화면 창의 응답이 늦어 멈췄어요. 다시 시도해 주세요.")
         case .disconnected: L10n.text("영상 연결이 끊겨 잠금 해제 동작을 멈췄어요")

@@ -143,7 +143,7 @@ struct DoppNotice: Identifiable, Equatable, Codable, Sendable {
             NotificationRoute.resolve(n) != .calls, !NotificationListSnapshot.isRetainedStatus(n)
         else { return false }
         let text = n.title + "\n" + n.body
-        if n.replyAction == nil, let category = n.category, statusCategories.contains(category),
+        if !n.doppConversation, let category = n.category, statusCategories.contains(category),
             memory.appForNotice(n.packageName, n.sourceProfileID, n.sourceIsCurrentProfile)?.choice == nil
         {
             return false
@@ -153,6 +153,8 @@ struct DoppNotice: Identifiable, Equatable, Codable, Sendable {
 }
 
 extension AndroidNotificationSnapshot {
+    var doppConversation: Bool { hasMessages == true || category == "msg" || replyAction != nil }
+
     var asPosted: AndroidNotificationSnapshot {
         AndroidNotificationSnapshot(
             id: id, packageName: packageName, appName: appName, title: title, body: body,
@@ -161,7 +163,7 @@ extension AndroidNotificationSnapshot {
             usesChronometer: usesChronometer, fieldsV2: fieldsV2, groupAlertBehavior: groupAlertBehavior,
             sourceProfileID: sourceProfileID,
             sourceIsCurrentProfile: sourceIsCurrentProfile, sourceProfileKind: sourceProfileKind, category: category,
-            appPart: appPart,
+            hasMessages: hasMessages, appPart: appPart,
             hasMediaSession: hasMediaSession, hiddenByAndroid: hiddenByAndroid)
     }
 }
@@ -202,7 +204,27 @@ struct DoppRuleBook: Codable, Equatable, Sendable {
         return changed
     }
 
-    mutating func collect(_ incoming: [AndroidNotificationSnapshot], now: Date, onArrival: [DoppRule]? = nil) {
+    mutating func rescheduleUpcoming(after now: Date, calendar: Calendar) -> Bool {
+        let pending = Set(items.compactMap { ($0.due ?? .distantPast) > now ? $0.ruleID : nil })
+        guard !pending.isEmpty else { return false }
+        var next = [UUID: Date]()
+        for rule in rules where rule.enabled && rule.cadence != .now && pending.contains(rule.id) {
+            next[rule.id] = rule.delivery(after: now, calendar: calendar)
+        }
+        var changed = false
+        for i in items.indices {
+            guard let due = items[i].due, due > now, let date = next[items[i].ruleID], date != due else { continue }
+            items[i].due = date
+            changed = true
+        }
+        return changed
+    }
+
+    mutating func collect(
+        _ incoming: [AndroidNotificationSnapshot], now: Date, onArrival: [DoppRule]? = nil,
+        calendar: Calendar = .current,
+        threads: [AndroidMessageThread] = []
+    ) {
         let active = rules.filter { rule in
             rule.enabled && (onArrival?.contains(where: { $0.hasSameBehavior(as: rule) }) ?? true)
         }.map { ($0, $0.matcher()) }
@@ -214,13 +236,14 @@ struct DoppRuleBook: Codable, Equatable, Sendable {
             if item.announce && previous[item.ruleID] == nil { previous[item.ruleID] = item.date }
         }
         var additions = [DoppNotice]()
-        let calendar = Calendar.current
         let memory = auto?.memory ?? DoppMemory()
         let decisions = Dictionary(
             (auto?.sorted ?? []).map { ($0.source, $0.kind.silent) }, uniquingKeysWith: { a, _ in a })
         for n in incoming.reversed() where DoppNotice.eligible(n, memory: memory) {
             let source = DoppNotice.fingerprint(n)
-            if decisions[source] ?? (DoppScreening(DoppIncoming(n), memory: memory).direct != .real) { continue }
+            if decisions[source] ?? (DoppScreening(DoppIncoming(n), memory: memory, threads: threads).direct != .real) {
+                continue
+            }
             let date = Date(timeIntervalSince1970: Double(n.postedAtEpochMilliseconds) / 1000)
             let time = calendar.dateComponents([.weekday, .hour, .minute], from: date)
             let text = n.title + "\n" + n.body
@@ -241,10 +264,9 @@ struct DoppRuleBook: Codable, Equatable, Sendable {
                     DoppNotice(
                         id: UUID(), ruleID: rule.id, source: source, package: n.packageName,
                         profile: n.sourceProfileID, isCurrent: n.sourceIsCurrentProfile, app: n.appName,
-                        title: rule.dismissAfterSaving ? n.title : String(n.title.prefix(128)),
-                        body: rule.dismissAfterSaving ? n.body : String(n.body.prefix(480)),
+                        title: n.title, body: n.body,
                         isPublic: n.fieldsV2?.visibility == .public, date: date, announce: announce, due: due,
-                        conversation: n.replyAction != nil))
+                        conversation: n.doppConversation))
             }
         }
         if !additions.isEmpty { items.insert(contentsOf: additions.reversed(), at: 0) }

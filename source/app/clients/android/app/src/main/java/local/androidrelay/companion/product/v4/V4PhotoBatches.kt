@@ -35,7 +35,8 @@ internal object V4PhotoBatches {
         override fun ready(news: SendLine.Ready) {
             main.post {
                 val failed = news.failed.map(Uri::parse)
-                hand(Finished(news.order.id, V4PhotoSend.Summary(news.sent, failed, news.error, (news.order.items - news.failed.toSet()).map(Uri::parse).toSet()), news.order.feature))
+                val queued = (news.order.items - news.failed.toSet()).map(Uri::parse).toSet()
+                hand(Finished(news.order.id, V4PhotoSend.Summary(news.sent, failed, news.error, queued, news.waiting), news.order.feature))
             }
         }
 

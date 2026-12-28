@@ -38,7 +38,7 @@ internal class ClipboardOfferOrder(
         reconcileClock()
         if (timestamp != null && timestamp < latest) return false
         if (!action()) return false
-        latest = timestamp ?: wallNow()
+        latest = minOf(timestamp ?: Long.MAX_VALUE, wallNow())
         sequence++
         return true
     }
@@ -56,7 +56,7 @@ internal class ClipboardOfferOrder(
     @Synchronized fun publish(ticket: Ticket, action: () -> Unit): Boolean {
         if (ticket.timestamp != latest || ticket.sequence != sequence) return false
         action()
-        if (ticket.automatic) automaticPublished = ticket.timestamp
+        if (ticket.automatic) automaticPublished = ticket.timestamp else latest = minOf(latest, wallNow())
         return true
     }
 }

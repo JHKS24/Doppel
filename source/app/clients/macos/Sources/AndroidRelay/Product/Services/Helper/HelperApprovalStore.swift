@@ -17,8 +17,16 @@ struct HelperApprovalContext: Codable, Equatable, Sendable {
     let targetBinding: String
     let originalCommandDigest: String, executionPlanDigest: String, authorityPolicyHash: String, shellPolicyHash: String
     let timeoutCeilingMs: Int64, outputLimits: HelperOutputLimits
+    var standingTarget: String? = nil
+    private enum CodingKeys: String, CodingKey {
+        case executionInstallationID, actualUID, shellPath, executablePaths, sandboxPolicyHash, workingDirectory,
+            environmentVersion
+        case targetBinding, originalCommandDigest, executionPlanDigest, authorityPolicyHash, shellPolicyHash,
+            timeoutCeilingMs, outputLimits
+    }
     func stableContextDigest() throws -> String {
-        var value = try HelperJSON.from(self)
+        var value = try HelperJSON.from(self).setting("targetBinding", .string(standingTarget ?? targetBinding))
+            .setting("timeoutCeilingMs", .int(0))
         if environmentVersion == "mac-shell-v2" {
             value = value.setting("workingDirectory", .string("ephemeral:mac-shell-v2"))
         }

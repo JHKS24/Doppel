@@ -39,11 +39,10 @@ enum QuickDialRanking {
         return value
     }
 
-    static func candidates(
-        contacts: [ProductContact], calls: [CallHistoryPayload], query: String,
-        limit: Int = QuickDialPolicy.suggestionLimit
-    ) -> [QuickDialCandidate] {
-        QuickDialIndex(contacts: contacts, calls: calls).candidates(query: query, limit: limit)
+    static func candidates(contacts: [ProductContact], calls: [CallHistoryPayload], query: String)
+        -> [QuickDialCandidate]
+    {
+        QuickDialIndex(contacts: contacts, calls: calls).candidates(query: query)
     }
 }
 
@@ -150,13 +149,13 @@ struct QuickDialIndex: Sendable {
         self.entries = entries
         self.ranked = ranked
         defaults = (ranked.filter { $0.1.latestMissed } + ranked.filter { !$0.1.latestMissed })
+            .prefix(QuickDialPolicy.suggestionLimit)
             .map { $0.1.candidate(key: $0.0) }
     }
 
-    func candidates(query: String, limit: Int = QuickDialPolicy.suggestionLimit) -> [QuickDialCandidate] {
-        guard limit > 0 else { return [] }
+    func candidates(query: String) -> [QuickDialCandidate] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return Array(defaults.prefix(limit)) }
+        guard !text.isEmpty else { return defaults }
         let typed = QuickDialRanking.dialableNumber(text)
         let typedKey = typed.map {
             PhoneRecipient.comparisonKey(
@@ -173,13 +172,14 @@ struct QuickDialIndex: Sendable {
             {
                 rank = 1
             } else if entry.nameKey.contains(needle)
-                || (typed.map { typed in entry.forms.contains { $0.contains(typed) } } ?? false)
+                || (typed.map { typed in entry.forms.contains { PhoneRecipient.matchesNumber($0, query: typed) } }
+                    ?? false)
             {
                 rank = 2
             } else {
                 continue
             }
-            if buckets[rank].count < limit { buckets[rank].append(entry.candidate(key: key)) }
+            buckets[rank].append(entry.candidate(key: key))
         }
         var result: [QuickDialCandidate] = []
         if let typed, CallDialGrammar.normalize(typed) != nil {
@@ -188,7 +188,7 @@ struct QuickDialIndex: Sendable {
                     id: "typed:" + typed, name: typedKey.flatMap { entries[$0]?.name },
                     number: text, source: .typed))
         }
-        for bucket in buckets { result.append(contentsOf: bucket.prefix(max(0, limit - result.count))) }
+        for bucket in buckets { result.append(contentsOf: bucket) }
         return result
     }
 }
@@ -260,7 +260,7 @@ struct QuickDialFeedback: Equatable, Sendable {
         isChecking = false
         checkableRequestID = nil
         if outcome == .confirmed && error == nil {
-            confirmDial(state)
+            confirmDial(close: true)
             return
         }
         switch outcome.flatMap(CallCommandNotice.current) {
@@ -300,10 +300,10 @@ struct QuickDialFeedback: Equatable, Sendable {
         }
     }
 
-    private mutating func confirmDial(_ state: ProductCallState.State) {
+    private mutating func confirmDial(close: Bool) {
         checkableRequestID = nil
         error = nil
-        shouldClose = state == .active
+        shouldClose = close
         waitingForCall = false
         status = CallRequestKind.dial.confirmation
     }
@@ -321,7 +321,7 @@ struct QuickDialFeedback: Equatable, Sendable {
         guard isChecking, checkableRequestID == requestID else { return }
         isChecking = false
         switch result {
-        case .confirmed: confirmDial(state)
+        case .confirmed: confirmDial(close: state == .active)
         case .failed:
             checkableRequestID = nil
             status = nil

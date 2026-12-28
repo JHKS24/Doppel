@@ -36,29 +36,42 @@ internal class HelperInference(private val store:HelperStore,private val rules:H
         if (route==HelperBilling.CHATGPT_PLAN) return HelperRouteModel.Plan(planModel(id))
         return HelperRouteModel.Key(keyModel(id).also {if (!it.available) throw HelperFailure(HelperError.MODEL_UNAVAILABLE)})
     }
-    suspend fun choose(q:HelperQuestion,shared:Boolean,starting:Boolean=false,only:HelperBilling?=null,preferred:HelperBilling?=null,replay:HelperReplay=HelperReplay(),profile:HelperRequestProfile?=null,selected:(HelperBilling?,HelperError?)->Unit={_,_->},items:suspend (HelperRouteModel)->Pair<List<Any>,Long>):HelperRouteModel {
+    suspend fun choose(q:HelperQuestion,shared:Boolean,starting:Boolean=false,only:HelperBilling?=null,preferred:HelperBilling?=null,
+        output:Long=12000,largerThan:Long?=null,finalOnly:Boolean=false,previousRoute:String?=null,previousInput:Long?=null,
+        previousTextEstimate:Long?=null,historyReasoning:Long=0,replay:HelperReplay=HelperReplay(),profile:HelperRequestProfile?=null,selected:(HelperBilling?,HelperError?)->Unit={_,_->},items:suspend (HelperRouteModel)->Pair<List<Any>,Long>):HelperRouteModel {
         currentCoroutineContext()[HelperInferenceWorkers.Work]?.check();currentCoroutineContext().ensureActive()
         val fullAuthority=currentCoroutineContext()[HelperRunContext]?.let {store.run(it.runID).fullAuthority} ?: (store.localAuthority().effectiveMode==HelperEffectiveMode.FULL_AUTHORITY)
         credentials.refresh(starting)
         val first=preferred ?: store.firstAccount()
         val routes=only?.let {listOf(it)} ?: listOf(first,if (first==HelperBilling.API_KEY) HelperBilling.CHATGPT_PLAN else HelperBilling.API_KEY)
         val errors=JSONObject();var admissionError:HelperError?=null
-        for (route in routes) {
+        val waiting=ArrayDeque(routes.map {Triple(it,routes.size>1,null as HelperRouteModel?)});var closest:HelperBilling?=null
+        while (waiting.isNotEmpty()) {
+            val (route,exact,known)=waiting.removeFirst()
             try {
-                val model=model(route,q.model);val effort=model.effort(q.effort.takeIf {it.isNotEmpty()});val values=items(model)
+                val model=known ?: model(route,q.model);val effort=model.effort(q.effort.takeIf {it.isNotEmpty()})
+                if(exact && effort!=null && effort!=q.effort) {
+                    errors.put(route.wire,HelperError.MODEL_UNAVAILABLE.wireCode);closest=closest ?: route;waiting.addLast(Triple(route,false,model))
+                    continue
+                }
+                val values=items(model)
                 val builder=HelperRequestBuilder(rules,rules.actions.map {it.getString("id")}.toSet(),fullAuthority,includePeerActions=includePeerActions(),profile=profile,webSearchEnabled=store.setting("webSearchEnabled") as Boolean)
-                val (_,input)=builder.fitted(model,effort,values.first,reasoning=values.second,replay=replay)
-                if (model is HelperRouteModel.Key) store.estimate(HelperAttemptPlan(q,model.model,input,shared,webSearchEnabled=builder.searchesEnabled()))
-                selected(if (admissionError==null) null else routes.first(),admissionError)
+                val sameRoute=previousRoute==route.wire
+                val (_,input)=builder.fitted(model,effort,values.first,reasoning=values.second,historyReasoning=if(sameRoute) historyReasoning else 0,
+                    previousInput=if(sameRoute) previousInput else null,previousTextEstimate=if(sameRoute) previousTextEstimate else null,
+                    output=output,finalOnly=finalOnly,replay=replay)
+                if (model is HelperRouteModel.Key) store.estimate(HelperAttemptPlan(q,model.model,input,shared,output,largerThan,webSearchEnabled=builder.searchesEnabled(finalOnly)))
+                val reason=admissionError ?: HelperError.MODEL_UNAVAILABLE.takeIf {closest!=null}
+                if(route==routes.first() || reason==null) selected(null,null) else selected(routes.first(),reason)
                 return model
             } catch (e:Exception) {
                 currentCoroutineContext().ensureActive()
                 if(e !is HelperFailure) throw HelperFailure(HelperError.UNEXPECTED_LOCAL_FAILURE,helperFailureDetail("inference.choose",e,"$"))
                 val code=e.code
-                if(fullAuthority && code==HelperError.QUESTION_LIMIT) throw HelperFailure(code)
+                if(fullAuthority && code==HelperError.QUESTION_LIMIT && waiting.all {it.second}) throw HelperFailure(code)
                 errors.put(route.wire,code.wireCode)
                 if (admissionError==null && (only!=null || credentials.configured(route))) admissionError=code
-                if (!HelperCredentials.canFallBack(code,route)) throw HelperFailure(code,obj("routes" to errors))
+                if (!HelperCredentials.canFallBack(code,route) && waiting.none {!it.second}) throw HelperFailure(code,obj("routes" to errors))
             }
         }
         throw HelperFailure(if (credentials.nothingConfigured()) HelperError.CREDENTIAL_REQUIRED else admissionError ?: HelperError.CREDENTIAL_REQUIRED,obj("routes" to errors))

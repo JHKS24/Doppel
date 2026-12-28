@@ -58,7 +58,7 @@ internal data class RelayObserverFeatures(val calls: Boolean, val messages: Bool
     val contacts get() = calls || messages
     val subscriptions get() = calls || messages
     fun needs(source: String) = when (source) {
-        "sms", "mms", "mms_sms", "subscription_config" -> messages
+        "sms", "mms", "mms_sms", "chats", "subscription_config" -> messages
         "call_log", "call_state" -> calls
         "contacts" -> contacts
         "subscriptions", "subscription_roster" -> subscriptions
@@ -70,6 +70,7 @@ private class ProcessEventObserver(private val context: Context, private val reg
     private fun features() = ProductSettings(context).let { RelayObserverFeatures(it.allows("calls"), it.allows("messages")) }
     private val handler = Handler(Looper.getMainLooper())
     private val resolver = context.contentResolver
+    private val chatStore by lazy { local.androidrelay.companion.messages.ChatStoreReader.installed(context) }
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val telephony = context.getSystemService(TelephonyManager::class.java)
     private val subscriptions = context.getSystemService(android.telephony.SubscriptionManager::class.java)
@@ -168,9 +169,18 @@ private class ProcessEventObserver(private val context: Context, private val reg
     }
     private fun provider(uri: android.net.Uri, domain: local.androidrelay.companion.protocolv2.V2Domain,
         source: String, permission: String) = RelayObserverRegistrations.Source(domain, features().needs(source) && allowed(permission)) {
-        val observer = object : ContentObserver(handler) { override fun onChange(selfChange: Boolean) {
-            if (started && features().needs(source) && allowed(permission)) content.changed(domain)
-        } }
+        val observer = object : ContentObserver(handler) {
+            override fun onChange(selfChange: Boolean) = onChange(selfChange, null)
+            override fun onChange(selfChange: Boolean, uri: android.net.Uri?) {
+                if (!started || !features().needs(source) || !allowed(permission)) return
+                val store = if (source == "chats") when (uri?.pathSegments?.firstOrNull()) {
+                    "chat" -> "chat"
+                    "ft" -> "ft"
+                    else -> source
+                } else source
+                content.changed(domain, store)
+            }
+        }
         resolver.registerContentObserver(uri, true, observer)
         val unregister: () -> Unit = { resolver.unregisterContentObserver(observer) }
         unregister
@@ -196,6 +206,8 @@ private class ProcessEventObserver(private val context: Context, private val reg
         sources["sms"] = provider(Telephony.Sms.CONTENT_URI, local.androidrelay.companion.protocolv2.V2Domain.MESSAGES, "sms", Manifest.permission.READ_SMS)
         sources["mms"] = provider(Telephony.Mms.CONTENT_URI, local.androidrelay.companion.protocolv2.V2Domain.MESSAGES, "mms", Manifest.permission.READ_SMS)
         sources["mms_sms"] = provider(Telephony.MmsSms.CONTENT_URI, local.androidrelay.companion.protocolv2.V2Domain.MESSAGES, "mms_sms", Manifest.permission.READ_SMS)
+        if (chatStore) sources["chats"] = provider(android.net.Uri.parse("content://" + local.androidrelay.companion.messages.ChatStoreReader.AUTHORITY),
+            local.androidrelay.companion.protocolv2.V2Domain.MESSAGES, "chats", Manifest.permission.READ_SMS)
         sources["call_log"] = provider(CallLog.Calls.CONTENT_URI, local.androidrelay.companion.protocolv2.V2Domain.CALLS, "call_log", Manifest.permission.READ_CALL_LOG)
         sources["contacts"] = provider(android.provider.ContactsContract.Contacts.CONTENT_URI, local.androidrelay.companion.protocolv2.V2Domain.CONTACTS, "contacts", Manifest.permission.READ_CONTACTS)
         sources["network"] = RelayObserverRegistrations.Source(local.androidrelay.companion.protocolv2.V2Domain.DEVICE, true) {
@@ -211,8 +223,7 @@ private class ProcessEventObserver(private val context: Context, private val reg
             val receiver = object : android.content.BroadcastReceiver() {
                 override fun onReceive(c: Context?, intent: android.content.Intent?) {
                     if (!started) return
-                    if (intent?.action == android.telephony.CarrierConfigManager.ACTION_CARRIER_CONFIG_CHANGED)
-                        local.androidrelay.companion.product.ProductSubscriptions.carrierConfigChanged()
+                    local.androidrelay.companion.product.ProductSubscriptions.linesChanged()
                     requestSubscriptions()
                 }
             }

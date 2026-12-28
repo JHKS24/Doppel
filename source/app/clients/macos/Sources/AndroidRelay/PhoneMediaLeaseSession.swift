@@ -8,20 +8,23 @@ import Foundation
     private let reopen: @MainActor (String) async throws -> PhoneMediaLease
     private let readRange: @MainActor (PhoneMediaLease, Int64, Int) async throws -> Data
     private let release: @MainActor (String) -> Void
+    private let releaseBeforeReopen: (@MainActor (String) async -> Void)?
     private var current: PhoneMediaLease
     private var lastActivity: TimeInterval
     private var renewal: (id: String, task: Task<PhoneMediaLease, Error>)?
     private var readers: [String: Int] = [:]
     private var retired = Set<String>()
+    private var releasedID: String?
     private var closed = false
-    private let renewAfter: TimeInterval = 110
+    private let idleLifetime: TimeInterval = 120
 
     init(
         lease: PhoneMediaLease, openedAt: TimeInterval, authorized: @escaping @MainActor () -> Bool,
         now: @escaping @MainActor () -> TimeInterval,
         reopen: @escaping @MainActor (String) async throws -> PhoneMediaLease,
         read: @escaping @MainActor (PhoneMediaLease, Int64, Int) async throws -> Data,
-        release: @escaping @MainActor (String) -> Void
+        release: @escaping @MainActor (String) -> Void,
+        releaseBeforeReopen: (@MainActor (String) async -> Void)? = nil
     ) {
         original = lease
         current = lease
@@ -31,6 +34,7 @@ import Foundation
         self.reopen = reopen
         readRange = read
         self.release = release
+        self.releaseBeforeReopen = releaseBeforeReopen
     }
 
     private func checkCurrent() throws {
@@ -43,7 +47,7 @@ import Foundation
         do { return try await readOnce(offset: offset, count: count) } catch {
             guard Self.retryable(error) else { throw error }
             try checkCurrent()
-            return try await readOnce(offset: offset, count: count)
+            return try await readOnce(offset: offset, count: count, retrying: true)
         }
     }
 
@@ -56,11 +60,11 @@ import Foundation
         }
     }
 
-    private func readOnce(offset: Int64, count: Int) async throws -> Data {
+    private func readOnce(offset: Int64, count: Int, retrying: Bool = false) async throws -> Data {
         let lease: PhoneMediaLease
         do {
             try checkCurrent()
-            lease = try await readyLease()
+            lease = try await readyLease(retrying: retrying)
             try checkCurrent()
         } catch {
             if !(error is CancellationError), !Self.retryable(error) { close() }
@@ -86,9 +90,9 @@ import Foundation
         }
     }
 
-    private func readyLease() async throws -> PhoneMediaLease {
+    private func readyLease(retrying: Bool) async throws -> PhoneMediaLease {
         if let renewal { return try await renewal.task.value }
-        guard now() - lastActivity >= renewAfter else { return current }
+        guard now() - lastActivity >= idleLifetime - 10 else { return current }
         guard retired.isEmpty else { throw PhoneMediaError.busy }
         let id = UUID().uuidString
         let task = Task { [self] in
@@ -96,16 +100,29 @@ import Foundation
             defer { if renewal?.id == id { renewal = nil } }
             do {
                 try checkCurrent()
+                let old = current
+                if retrying || started - lastActivity < idleLifetime,
+                    readers[old.leaseID] == nil, releasedID != old.leaseID
+                {
+                    if let releaseBeforeReopen { await releaseBeforeReopen(old.leaseID) } else { release(old.leaseID) }
+                    releasedID = old.leaseID
+                    try checkCurrent()
+                }
                 let next = try await reopen(id)
                 try checkCurrent()
                 try next.validate()
                 guard next.leaseID == id, next.revision == original.revision,
                     next.size == original.size, next.mime == original.mime
                 else { throw PhoneMediaError.sourceChanged }
-                let old = current
                 current = next
                 lastActivity = started
-                if readers[old.leaseID] == nil { release(old.leaseID) } else { retired.insert(old.leaseID) }
+                if releasedID == old.leaseID {
+                    releasedID = nil
+                } else if readers[old.leaseID] == nil {
+                    release(old.leaseID)
+                } else {
+                    retired.insert(old.leaseID)
+                }
                 return next
             } catch {
                 release(id)

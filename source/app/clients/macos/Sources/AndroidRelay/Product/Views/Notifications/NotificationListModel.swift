@@ -27,7 +27,7 @@ struct NotificationAppGroup: Identifiable, Equatable {
     }
 
     func shown(expanded: Bool, answering: Set<String>) -> [AndroidNotificationSnapshot] {
-        guard !expanded || !stacked, let first = items.first else { return items }
+        guard stacked, !expanded, let first = items.first else { return items }
         return [first] + items.dropFirst().filter { answering.contains($0.id) }
     }
 }
@@ -36,7 +36,22 @@ enum NotificationListMode: String, CaseIterable {
     case grouped, chronological
 }
 
-enum NotificationClearTargets {
+struct NotificationClearTargets {
+    let device: String
+    let rows: [AndroidNotificationSnapshot]
+    let hiddenCount: Int
+
+    init?(
+        _ snapshot: NotificationListSnapshot, device: String?, mode: NotificationListMode, expanded: Set<String>,
+        answering: Set<String> = []
+    ) {
+        guard let device else { return nil }
+        self.device = device
+        rows = Self.visible(snapshot, mode: mode, expanded: expanded, answering: answering)
+        guard !rows.isEmpty else { return nil }
+        hiddenCount = Self.hiddenCount(snapshot, mode: mode, expanded: expanded, answering: answering)
+    }
+
     static func visible(
         _ snapshot: NotificationListSnapshot, mode: NotificationListMode,
         expanded: Set<String>, answering: Set<String> = []
@@ -154,6 +169,7 @@ struct NotificationListSnapshot: Equatable {
     private static func matches(_ item: AndroidNotificationSnapshot, query: String) -> Bool {
         item.appName.localizedStandardContains(query) || item.packageName.localizedStandardContains(query)
             || item.title.localizedStandardContains(query) || item.body.localizedStandardContains(query)
+            || item.ownReply?.localizedStandardContains(query) == true
     }
 
     static func isRetainedStatus(_ item: AndroidNotificationSnapshot) -> Bool {

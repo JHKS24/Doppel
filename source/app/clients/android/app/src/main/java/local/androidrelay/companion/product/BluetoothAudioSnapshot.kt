@@ -1,11 +1,16 @@
 package local.androidrelay.companion.product
 
+import android.bluetooth.BluetoothClass
 import java.util.Locale
 
 internal data class BluetoothAudioDevice(
     val address: String, val name: String, val profiles: List<String> = emptyList(),
     val callCapable: Boolean = false, val audioConnected: Boolean = false,
-)
+    val majorClass: Int? = null,
+) {
+    val answerProfiles: List<String> get() = if (majorClass == BluetoothClass.Device.Major.WEARABLE)
+        profiles.filterNot { it == "hfp" || it == "le_audio" } else profiles
+}
 
 internal class BluetoothAudioSnapshot(
     private val supported: Set<String>,
@@ -44,6 +49,7 @@ internal class BluetoothAudioSnapshot(
                 profiles = (previous?.profiles.orEmpty() + profile).distinct(),
                 callCapable = device.address in knownCallCapable,
                 audioConnected = device.audioConnected || previous?.audioConnected == true,
+                majorClass = if (previous != null && previous.majorClass != device.majorClass) null else device.majorClass,
             )
         }
         return devices.values.sortedBy { it.address }
@@ -55,9 +61,9 @@ internal class BluetoothAudioSnapshot(
         }
         val external = devices(true).filter { it.address != selfAddress?.let(::normalize) }
         if (external.any { it.audioConnected && "hfp" in it.profiles }) { mediaOnlySince = null; return "callAudioActive" }
-        if (external.any { "le_audio" in it.profiles }) { mediaOnlySince = null; return "leAudioAvailable" }
-        if (external.any { "hfp" in it.profiles }) { mediaOnlySince = null; return "callAvailable" }
-        if (external.any { it.callCapable && "a2dp" in it.profiles }) {
+        if (external.any { "le_audio" in it.answerProfiles }) { mediaOnlySince = null; return "leAudioAvailable" }
+        if (external.any { "hfp" in it.answerProfiles }) { mediaOnlySince = null; return "callAvailable" }
+        if (external.any { it.callCapable && "a2dp" in it.profiles && it.majorClass != BluetoothClass.Device.Major.WEARABLE }) {
             val start = mediaOnlySince ?: now().also { mediaOnlySince = it }
             return if (now() - start >= 4_000) "mediaOnly" else "settling"
         }
@@ -92,7 +98,7 @@ internal class BluetoothProfileMonitor(
         changed()
     }
     fun stop() { invalidate(false); profiles.forEach(release) }
-    fun refresh(permission: Boolean) {
+    fun refresh(permission: Boolean, asked: Boolean = false) {
         if (!permission) return
         for (profile in profiles) {
             if (snapshot.evidence()[profile]?.readiness == BluetoothAudioSnapshot.Readiness.UNSUPPORTED) {
@@ -107,7 +113,7 @@ internal class BluetoothProfileMonitor(
                 else if (now() - (requestedAt[profile] ?: now()) >= 5_000) failed(profile)
                 continue
             }
-            if (now() < (retryAt[profile] ?: 0)) continue
+            if (!asked && now() < (retryAt[profile] ?: 0)) continue
             requested.add(profile); retryAt.remove(profile)
             attempts[profile] = ((attempts[profile] ?: 0) + 1).coerceAtMost(6)
             snapshot.mark(profile, BluetoothAudioSnapshot.Readiness.PENDING)

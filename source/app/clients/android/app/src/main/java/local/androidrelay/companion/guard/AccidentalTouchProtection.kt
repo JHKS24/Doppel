@@ -28,6 +28,8 @@ internal object AccidentalTouchProtection {
         else -> null
     }
 
+    private const val NOTIFICATION_LIST = "com.android.systemui:id/notification_stack_scroller"
+
     internal interface Node {
         val packageName: String?
         val visible: Boolean
@@ -55,7 +57,7 @@ internal object AccidentalTouchProtection {
     }
 
     internal fun scan(roots: Sequence<Node?>, supportedLocale: Boolean, complete: Boolean = true): Boolean? {
-        var budget = 256
+        var budget = 1024
         var fullyObserved = complete
         var normalLock = false
         for (root in roots) {
@@ -69,7 +71,7 @@ internal object AccidentalTouchProtection {
                         if (node.packageName != "com.android.systemui") continue
                         normalLock = normalLock || normalLockControl(node.packageName,
                             node.visible, node.password, node.className, node.viewID)
-                        if (node.password) continue
+                        if (node.password || node.viewID == NOTIFICATION_LIST) continue
                         if (matches(node.packageName, node.visible, false, node.label) ||
                             matches(node.packageName, node.visible, false, node.description)) return true
                         val count = minOf(node.childCount, (budget - nodes.size).coerceAtLeast(0))

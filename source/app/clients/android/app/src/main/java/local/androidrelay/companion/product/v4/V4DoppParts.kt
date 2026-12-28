@@ -17,23 +17,56 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import local.androidrelay.companion.UiText
 import local.androidrelay.companion.product.ProductComponents
+import local.androidrelay.companion.product.ProductDraftLayout
 import local.androidrelay.companion.product.ProductGlyphDrawable
 import local.androidrelay.companion.product.ProductGlyphView
 import local.androidrelay.companion.product.ProductLabel
+import local.androidrelay.companion.product.ProductPage
 import local.androidrelay.companion.product.ProductPageBody
 import local.androidrelay.companion.product.ProductTheme
 import local.androidrelay.companion.product.ProductType
 
+internal object V4ComposerHeight {
+    private const val MAX_SHARE = .56f
+
+    fun limit(available: Int) = (available * MAX_SHARE).toInt()
+
+    fun noteSpace(available: Int, input: Int) = (available - input).coerceAtLeast(0)
+
+    fun page(available: Int, bar: Int, row: Int, divider: Int) =
+        maxOf(available, divider + kotlin.math.ceil((bar + row) / (1f - MAX_SHARE)).toInt())
+}
+
+internal class V4ChatViewport(private val page: ProductPage, ui: ProductComponents) : ScrollView(page.context) {
+    private val row = ui.theme.dp(ProductTheme.MIN_TARGET_DP)
+    private val divider = ui.theme.dp(1).coerceAtLeast(1)
+
+    init {
+        page.scroll.isNestedScrollingEnabled = true
+        addView(page)
+    }
+
+    override fun measureChildWithMargins(child: View, widthSpec: Int, widthUsed: Int, heightSpec: Int, heightUsed: Int) {
+        val room = MeasureSpec.getSize(heightSpec) - paddingTop - paddingBottom - heightUsed
+        val height = V4ComposerHeight.page(room, page.barHeight, row, divider)
+        val width = getChildMeasureSpec(widthSpec, paddingLeft + paddingRight + widthUsed, child.layoutParams.width)
+        child.measure(width, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+    }
+}
+
 internal abstract class V4DoppParts(protected val activity: Activity, protected val ui: ProductComponents) {
     protected val theme = ui.theme
     protected val actions get() = HelperScreenModel.actions
+    protected val twentyFour get() = android.text.format.DateFormat.is24HourFormat(activity)
 
     protected fun dp(value: Int) = theme.dp(value)
 
@@ -96,8 +129,9 @@ internal abstract class V4DoppParts(protected val activity: Activity, protected 
         addView(value, if (narrow) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
     }
 
-    protected fun inputRow(field: View, send: View, attach: View? = null) = row {
+    protected fun inputRow(field: EditText, send: View, attach: View? = null) = row {
         minimumHeight = dp(48)
+        ProductDraftLayout.scrollInside(field)
         if (attach != null) addView(attach)
         addView(field, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(if (attach == null) 12 else 0) })
         addView(send)

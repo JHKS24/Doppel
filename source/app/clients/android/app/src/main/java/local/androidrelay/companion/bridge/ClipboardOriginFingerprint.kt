@@ -15,12 +15,15 @@ internal object ClipboardOriginFingerprint {
 
     fun matchesCurrent(savedTimestamp: Long, currentTimestamp: Long, pending: Attempt?, now: Long,
         readFallback: () -> Boolean): Boolean {
-        if (currentTimestamp > 0) {
+        if (currentTimestamp > 0 && savedTimestamp != UNREAD) {
             if (currentTimestamp == savedTimestamp) return true
             if (pending?.canMatch(currentTimestamp, now) != true) return false
         }
         return readFallback()
     }
+
+    const val UNREAD = -1L
+    fun saved(timestamp: Long): Long = if (timestamp == 0L) UNREAD else timestamp
 
     fun digest(text: String): String = V2Bytes.hex(MessageDigest.getInstance("SHA-256")
         .digest(text.toByteArray(Charsets.UTF_8)))

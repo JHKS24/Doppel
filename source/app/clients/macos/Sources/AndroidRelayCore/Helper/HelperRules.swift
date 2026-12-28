@@ -306,20 +306,9 @@ public struct HelperRedactor: Sendable {
         return result
     }
     public mutating func redact(_ text: String, known: [String: String] = [:]) -> String {
-        var result = text
-        for regex in Self.secretPatterns {
-            let matches = regex.matches(in: result, range: NSRange(result.startIndex..., in: result))
-            counts["비밀값", default: 0] += matches.count
-            result = regex.stringByReplacingMatches(
-                in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "[비밀값 지움]")
-        }
-        for (raw, category) in known.sorted(by: {
-            $0.key.count == $1.key.count ? $0.key < $1.key : $0.key.count > $1.key.count
-        }) where !raw.isEmpty {
-            result = replace(result, pattern: NSRegularExpression.escapedPattern(for: raw)) { s, v in
-                s.placeholder(v, canonical: v, category: category)
-            }
-        }
+        let masked = Self.maskSecrets(text)
+        counts["비밀값", default: 0] += masked.count
+        var result = redactNames(masked.text, known: known)
         result = replace(result, pattern: #"(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b"#) { s, v in
             s.placeholder(v, canonical: v.lowercased(), category: "BT")
         }
@@ -372,6 +361,39 @@ public struct HelperRedactor: Sendable {
         }
         return result
     }
+    private mutating func redactNames(_ text: String, known: [String: String]) -> String {
+        var result = text
+        for (raw, category) in known.sorted(by: {
+            $0.key.count == $1.key.count ? $0.key < $1.key : $0.key.count > $1.key.count
+        }) where !raw.isEmpty {
+            result = replace(result, pattern: NSRegularExpression.escapedPattern(for: raw)) { s, v in
+                s.placeholder(v, canonical: v, category: category)
+            }
+        }
+        return result
+    }
+    private mutating func redactNames(_ value: HelperJSON, known: [String: String]) -> HelperJSON {
+        switch value {
+        case .string(let s): return .string(redactNames(s, known: known))
+        case .array(let a): return .array(a.map { redactNames($0, known: known) })
+        case .object(let o): return .object(o.mapValues { redactNames($0, known: known) })
+        default: return value
+        }
+    }
+    public mutating func redactShellResult(_ value: HelperJSON, known: [String: String] = [:]) -> HelperJSON {
+        let output = value["result"]
+        let receipt = value["receipt"]
+        let recorded = receipt["result"]
+        var rest = value
+        if output.object != nil { rest = rest.setting("result", .null) }
+        if recorded.object != nil { rest = rest.setting("receipt", receipt.setting("result", .null)) }
+        var safe = redact(rest, known: known)
+        if output.object != nil { safe = safe.setting("result", redactNames(output, known: known)) }
+        if recorded.object != nil {
+            safe = safe.setting("receipt", safe["receipt"].setting("result", redactNames(recorded, known: known)))
+        }
+        return safe
+    }
     public mutating func redact(_ value: HelperJSON, known: [String: String] = [:]) -> HelperJSON {
         switch value {
         case .string(let s): return .string(redact(s, known: known))
@@ -417,23 +439,70 @@ public struct HelperRedactor: Sendable {
         "authorizationtoken", "encryptionkey", "pairingkey", "pairingtoken", "refreshtoken", "accesstoken", "idtoken",
         "password", "encrypted_content",
     ]
+    private static let pathRoot =
+        "(?:Applications|Library|System|Users|Volumes|apex|bin|data|dev|etc|home|mnt|opt|private|proc|sbin|sdcard|storage|system|tmp|usr|var|vendor)"
+    private static let pathPart = "/(?![A-Za-z0-9_-]{32})(?:[A-Za-z_-]+[0-9]*|[0-9]+)"
+    static let opaqueSecret =
+        "(?<![A-Za-z0-9+/_=-])(?=[A-Za-z/_-]*[0-9+=])"
+        + "(?!/\(pathRoot)(?:\(pathPart)){2,}+/?(?![A-Za-z0-9+/_=-]))[A-Za-z0-9+/_-]{33,}={0,2}(?![A-Za-z0-9+/_=-])"
     static let secretPatterns: [NSRegularExpression] = [
         #"(?i)Authorization[ \t]*:[ \t]*Bearer[ \t]+[^\s\"'<>]+"#,
         #"(?i)\b(?:authorizationToken|encryptionKey|pairingKey|pairingToken)\b[ \t]*[\"']?[ \t]*[:=][ \t]*[\"']?[^\s\"',}\]]+"#,
         #"(?i)sk-[A-Za-z0-9_-]{8,}"#,
-        #"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{33,}={0,2}(?![A-Za-z0-9+/_=-])"#,
+        opaqueSecret,
         #"(?s)-----BEGIN ([A-Z0-9 ]*(?:PRIVATE KEY|CERTIFICATE))-----.*?-----END \1-----"#,
     ].compactMap { try? NSRegularExpression(pattern: $0) }
+    private static let longLetters = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9+/_-])[A-Za-z]{32,}+(?![A-Za-z0-9+/_-])"#)
+
+    static func maskSecrets(_ text: String) -> (text: String, count: Int) {
+        let result = NSMutableString(string: text)
+        let replacement = "[비밀값 지움]"
+        var count = 0
+        for regex in secretPatterns {
+            count += regex.replaceMatches(
+                in: result, range: NSRange(location: 0, length: result.length), withTemplate: replacement)
+        }
+        if result.length >= 32 {
+            let words = longLetters.matches(in: result as String, range: NSRange(location: 0, length: result.length))
+            for word in words.reversed() {
+                var upper = 0
+                var changes = 0
+                var previous: Bool?
+                for letter in result.substring(with: word.range) {
+                    let capital = letter.isUppercase
+                    if capital { upper += 1 }
+                    if let previous, previous != capital { changes += 1 }
+                    previous = capital
+                }
+                let length = word.range.length
+                guard min(upper, length - upper) * 3 >= length, changes * 3 >= length else { continue }
+                result.replaceCharacters(in: word.range, with: replacement)
+                count += 1
+            }
+        }
+        return (result as String, count)
+    }
 }
 
 public enum HelperSecretRedaction {
-    public static func preservingFactIDs(_ raw: HelperJSON, in masked: HelperJSON) -> HelperJSON {
+    public static func preservingFactIDs(
+        _ raw: HelperJSON, in masked: HelperJSON, tool: String? = nil, evidenceIDs: Set<String> = []
+    ) -> HelperJSON {
         func uuid(_ key: String, _ source: HelperJSON, _ safe: HelperJSON) -> HelperJSON {
             guard let value = source[key].string, UUID(uuidString: value) != nil else { return safe }
             return safe.setting(key, .string(value))
         }
+        func proposalID(_ source: HelperJSON, _ safe: HelperJSON) -> HelperJSON {
+            guard let id = source["proposalID"].string else { return safe }
+            let parts = id.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let first = parts.first, UUID(uuidString: String(first)) != nil,
+                parts.count == 1 || (!parts[1].isEmpty && parts[1].utf8.allSatisfy({ (48...57).contains($0) }))
+            else { return safe }
+            return safe.setting("proposalID", .string(id))
+        }
         func receiptIDs(_ source: HelperJSON, _ safe: HelperJSON) -> HelperJSON {
-            var value = uuid("operationID", source, safe)
+            var value = proposalID(source, uuid("operationID", source, safe))
             if source["schemaVersion"].int == 3, (try? HelperWire.receiptV3(source)) != nil {
                 value = uuid("runID", source, value).setting("observationIDs", source["observationIDs"])
                 if let rows = source["restore"].array, let maskedRows = value["restore"].array,
@@ -452,6 +521,34 @@ public enum HelperSecretRedaction {
             return .array(zip(originals, values).map { receiptIDs($0.0, $0.1) })
         }
         var value = uuid("observationID", raw, masked)
+        if tool == "do_action" {
+            value = proposalID(raw, value)
+            if raw["proposal"].object != nil {
+                value = value.setting("proposal", uuid("id", raw["proposal"], value["proposal"]))
+            }
+        }
+        if tool == "peer_status", let rows = raw["recentChanges"].array, let safe = value["recentChanges"].array {
+            value = value.setting("recentChanges", .array(zip(rows, safe).map { uuid("operationID", $0.0, $0.1) }))
+        }
+        if !evidenceIDs.isEmpty, let causes = raw["causes"].array, let safe = value["causes"].array {
+            value = value.setting(
+                "causes",
+                .array(
+                    zip(causes, safe).map { source, maskedCause in
+                        guard let original = source["evidence"].array, let ids = maskedCause["evidence"].array else {
+                            return maskedCause
+                        }
+                        return maskedCause.setting(
+                            "evidence",
+                            .array(
+                                zip(original, ids).map { id, maskedID in
+                                    guard let text = id.string, evidenceIDs.contains(text),
+                                        UUID(uuidString: text) != nil
+                                    else { return maskedID }
+                                    return id
+                                }))
+                    }))
+        }
         if let ids = raw["observationIDs"].array, ids.allSatisfy({ $0.string.flatMap(UUID.init(uuidString:)) != nil }) {
             value = value.setting("observationIDs", .array(ids))
         }
@@ -464,6 +561,16 @@ public enum HelperSecretRedaction {
             for bucket in ["done", "failed", "notVerified", "notDone"] {
                 summary = summary.setting(bucket, receipts(raw["run_summary"][bucket], summary[bucket]))
             }
+            if let rows = raw["run_summary"]["steps"].array, let safe = summary["steps"].array {
+                summary = summary.setting(
+                    "steps",
+                    .array(
+                        zip(rows, safe).map { step, maskedStep in
+                            let entry = uuid("operationID", step, maskedStep)
+                            guard step["receipt"].object != nil else { return entry }
+                            return entry.setting("receipt", receiptIDs(step["receipt"], entry["receipt"]))
+                        }))
+            }
             value = value.setting("run_summary", summary)
         }
         return value
@@ -471,12 +578,7 @@ public enum HelperSecretRedaction {
     public static func apply(_ value: HelperJSON) -> HelperJSON {
         switch value {
         case .string(let text):
-            var result = text
-            for regex in HelperRedactor.secretPatterns {
-                result = regex.stringByReplacingMatches(
-                    in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "[비밀값 지움]")
-            }
-            return .string(result)
+            return .string(HelperRedactor.maskSecrets(text).text)
         case .array(let values): return .array(values.map(apply))
         case .object(let fields):
             return .object(
@@ -499,12 +601,7 @@ public enum HelperSecretRedaction {
         }
         switch value {
         case .string(let text):
-            var result = text
-            for regex in HelperRedactor.secretPatterns {
-                result = regex.stringByReplacingMatches(
-                    in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "[비밀값 지움]")
-            }
-            return .string(result)
+            return .string(HelperRedactor.maskSecrets(text).text)
         case .array(let values): return .array(values.map(applyProviderInput))
         case .object(let fields):
             return .object(

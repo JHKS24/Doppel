@@ -2,12 +2,12 @@ package local.androidrelay.companion.product.v4
 
 import local.androidrelay.companion.UiText
 import local.androidrelay.companion.helper.HelperError
+import local.androidrelay.companion.product.DoppReminderRules
 
 import android.os.Handler
 import android.os.Looper
 import java.math.BigDecimal
 import java.math.RoundingMode
-import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -44,6 +44,7 @@ internal data class HelperPlanState(
 ) {
     enum class Sign { SIGNED_OUT, SIGNING_IN, SIGNED_IN, SIGN_IN_REQUIRED, SCOPE_MISSING }
     val signedIn: Boolean get() = sign == Sign.SIGNED_IN
+    val canSignOut: Boolean get() = sign != Sign.SIGNED_OUT && sign != Sign.SIGNING_IN
 }
 
 internal data class HelperMacRoute(
@@ -528,7 +529,12 @@ internal data class HelperScreenState(
             else listOf(HelperRoute.CHATGPT_PLAN, HelperRoute.API_KEY)
         val offering = order.firstOrNull { route -> accounts.firstOrNull { it.route == route }?.models?.any { it.id == id } == true }
         val listed = accounts.firstOrNull { it.route == selectedAccount }?.models.orEmpty()
-        return if (listed.isEmpty() || listed.any { it.id == id }) selectedAccount ?: offering else offering ?: selectedAccount
+        val awaitingList = listed.isEmpty() && when (selectedAccount) {
+            HelperRoute.CHATGPT_PLAN -> settings.plan.signedIn
+            HelperRoute.API_KEY -> settings.keySaved
+            null -> false
+        }
+        return if (awaitingList || listed.any { it.id == id }) selectedAccount else offering ?: selectedAccount
     }
     val paysWith: HelperRoute? get() = when (settings.nextRoute) {
         HelperNextRoute.CHATGPT_PLAN -> HelperRoute.CHATGPT_PLAN
@@ -613,6 +619,17 @@ internal object HelperScreenModel {
     @Volatile var actions: HelperScreenActions? = null
     @Volatile var draft = ""
     @Volatile var macDraft = ""
+
+    fun saveDrafts(put: (String, String) -> Unit) {
+        if (draft.isNotEmpty()) put(V4Destinations.DOPP, draft)
+        if (macDraft.isNotEmpty()) put(V4Destinations.MAC_CHAT, macDraft)
+    }
+
+    fun restoreDrafts(saved: (String) -> String?) {
+        saved(V4Destinations.DOPP)?.let { draft = it }
+        saved(V4Destinations.MAC_CHAT)?.let { macDraft = it }
+    }
+
     @Volatile var macWaiting: local.androidrelay.companion.maccontrol.DoppChatQuery? = null
     @Volatile var macPage: local.androidrelay.companion.maccontrol.DoppChatPage? = null
     @Volatile var inFront = false
@@ -747,7 +764,7 @@ internal object HelperWords {
         }
     })
 
-    fun failure(failure: HelperFailure): Pair<String, String?> = when (failure) {
+    fun failure(failure: HelperFailure, twentyFour: Boolean = false): Pair<String, String?> = when (failure) {
         HelperFailure.Offline -> UiText.text("인터넷에 연결되지 않아 보내지 못했어요") to UiText.text("다시 시도")
         HelperFailure.KeyRejected -> UiText.text("키가 맞지 않아요") to UiText.text("키 바꾸기")
         HelperFailure.KeyUnreadable -> UiText.text("키를 읽지 못했어요. 다시 넣어 주세요") to UiText.text("API 키 넣기")
@@ -755,7 +772,7 @@ internal object HelperWords {
         HelperFailure.CreditExhausted -> UiText.text("OpenAI 크레딧이 떨어졌어요") to UiText.text("결제 열기")
         HelperFailure.ProviderLimit -> UiText.text("OpenAI 쪽 지출 한도에 도달했어요") to UiText.text("한도 열기")
         is HelperFailure.RateLimited -> (failure.retryAtMillis?.let {
-            UiText.format("OpenAI가 요청을 잠시 막았어요. {0}부터 다시 보낼 수 있어요", time(it))
+            UiText.format("OpenAI가 요청을 잠시 막았어요. {0}부터 다시 보낼 수 있어요", time(it, twentyFour))
         } ?: UiText.text("OpenAI가 요청을 잠시 막았어요")) to UiText.text("다시 시도")
         HelperFailure.ProviderError -> UiText.text("OpenAI가 응답하지 않아요") to UiText.text("다시 시도")
         HelperFailure.Redirected -> UiText.text("OpenAI가 다른 주소로 보내서 멈췄어요") to null
@@ -959,7 +976,7 @@ internal object HelperWords {
     }
 
     fun pending(amount: BigDecimal) = UiText.format("미확정 금액 {0}", money(amount))
-    fun monthReset(atMillis: Long) = UiText.format("한도는 {0}에 새로 시작해요", dayAndTime(atMillis))
+    fun monthReset(atMillis: Long, twentyFour: Boolean) = UiText.format("한도는 {0}에 새로 시작해요", dayAndTime(atMillis, twentyFour = twentyFour))
 
     fun monthLeft(amount: BigDecimal) = UiText.format("이번 달 한도가 {0} 남았어요", money(amount))
 
@@ -968,7 +985,7 @@ internal object HelperWords {
         return if (items.isEmpty()) null else UiText.format("가린 것: {0}", items.joinToString(", "))
     }
 
-    fun journalSource(row: HelperJournalRow, now: Long = System.currentTimeMillis()): String {
+    fun journalSource(row: HelperJournalRow, now: Long = System.currentTimeMillis(), twentyFour: Boolean = false): String {
         val fromMac = row.origin == HelperDevice.MAC
         val who = UiText.text(when {
             row.automatic && fromMac -> "Mac Dopp이 자동으로"
@@ -977,7 +994,7 @@ internal object HelperWords {
             else -> "내가 적용"
         })
         val device = if (row.device == HelperDevice.MAC) UiText.text("Mac") else null
-        val parts = listOfNotNull(device, inSentence(who, device != null), relativeWhen(row.atMillis, now, midSentence = true))
+        val parts = listOfNotNull(device, inSentence(who, device != null), relativeWhen(row.atMillis, now, midSentence = true, twentyFour = twentyFour))
         return parts.joinToString(", ")
     }
 
@@ -1093,23 +1110,23 @@ internal object HelperWords {
 
     private fun locale(): Locale = if (UiText.language == "en") Locale.ENGLISH else Locale.KOREAN
 
-    fun time(millis: Long): String = DateFormat.getTimeInstance(DateFormat.SHORT, locale()).format(Date(millis))
+    fun time(millis: Long, twentyFour: Boolean = false): String = DoppReminderRules.clock(millis, UiText.language == "ko", twentyFour)
 
-    fun dayAndTime(millis: Long, now: Long = System.currentTimeMillis()): String {
+    fun dayAndTime(millis: Long, now: Long = System.currentTimeMillis(), twentyFour: Boolean = false): String {
         val years = listOf(millis, now).map { Calendar.getInstance().apply { timeInMillis = it }.get(Calendar.YEAR) }.distinct()
-        val pattern = if (UiText.language == "en") (if (years.size == 1) "MMM d, h:mm a" else "MMM d, yyyy, h:mm a")
-            else (if (years.size == 1) "M월 d일 a h:mm" else "yyyy년 M월 d일 a h:mm")
-        return SimpleDateFormat(pattern, locale()).format(Date(millis))
+        val pattern = if (UiText.language == "en") (if (years.size == 1) "MMM d," else "MMM d, yyyy,")
+            else (if (years.size == 1) "M월 d일" else "yyyy년 M월 d일")
+        return SimpleDateFormat(pattern, locale()).format(Date(millis)) + " " + time(millis, twentyFour)
     }
 
-    fun relativeWhen(millis: Long, now: Long = System.currentTimeMillis(), midSentence: Boolean = false): String {
+    fun relativeWhen(millis: Long, now: Long = System.currentTimeMillis(), midSentence: Boolean = false, twentyFour: Boolean = false): String {
         val day = Calendar.getInstance().apply { timeInMillis = millis }
         val today = Calendar.getInstance().apply { timeInMillis = now }
         fun same(a: Calendar, b: Calendar) = a.get(Calendar.YEAR) == b.get(Calendar.YEAR) && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
-        if (same(day, today)) return inSentence(UiText.format("오늘 {0}", time(millis)), midSentence)
+        if (same(day, today)) return inSentence(UiText.format("오늘 {0}", time(millis, twentyFour)), midSentence)
         today.add(Calendar.DAY_OF_YEAR, -1)
-        if (same(day, today)) return inSentence(UiText.format("어제 {0}", time(millis)), midSentence)
-        return dayAndTime(millis, now)
+        if (same(day, today)) return inSentence(UiText.format("어제 {0}", time(millis, twentyFour)), midSentence)
+        return dayAndTime(millis, now, twentyFour)
     }
 
     fun month(millis: Long): String = SimpleDateFormat(if (UiText.language == "en") "MMMM" else "M월", locale())

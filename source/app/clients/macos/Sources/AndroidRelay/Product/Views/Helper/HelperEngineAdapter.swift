@@ -73,6 +73,10 @@ import Foundation
         engine.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.render() }.store(
             in: &subscriptions)
         let local = engine.store.installationID
+        engine.$invocation.compactMap { $0?.target }.removeDuplicates().dropFirst().sink { [weak self] _ in
+            guard let self, self.model.previewPresented, self.model.preview?.sent != true else { return }
+            self.clearPreview()
+        }.store(in: &subscriptions)
         let entries = engine.$usage.removeDuplicates()
         entries.combineLatest(engine.$budgetSummary.map { $0["month"].string }.removeDuplicates()).sink {
             [weak self] entries, month in
@@ -330,8 +334,6 @@ import Foundation
 
     private func readRouteRows() {
         routeRowsCatalog = engine.catalogState
-        let judges = HelperEngineMapping.judgeChoices(engine.catalogState)
-        if model.judgeChoices != judges { model.judgeChoices = judges }
         let prices = HelperEngineMapping.priceChanges(engine.catalogState)
         if model.priceChanges != prices { model.priceChanges = prices }
         sampleCosts.clear()
@@ -342,6 +344,8 @@ import Foundation
                 guard let billing = HelperBilling(rawValue: route.rawValue) else { continue }
                 rows[route] = (try? await engine.models(for: billing)) ?? []
             }
+            let judges = HelperEngineMapping.judgeChoices(engine.catalogState, planRows: rows[.chatgptPlan] ?? [])
+            if model.judgeChoices != judges { model.judgeChoices = judges }
             if rows != routeRows {
                 routeRows = rows
                 render()
@@ -633,7 +637,8 @@ import Foundation
 
     private func restore() async {
         var turns: [HelperTurn] = []
-        for saved in await engine.savedTurns() {
+        let savedTurns = await engine.savedTurns()
+        for saved in savedTurns {
             let id = UUID().uuidString
             let usage = engine.usageQuestions.first { $0["questionID"] == saved["questionID"] }
             let asked = saved["question"].string ?? ""
@@ -652,6 +657,13 @@ import Foundation
         }
         guard !Task.isCancelled else { return }
         model.turns.insert(contentsOf: turns, at: 0)
+        if runTurn == nil, let question = engine.currentRunQuestionID,
+            let index = savedTurns.lastIndex(where: { $0["questionID"].string == question })
+        {
+            runTurn = turns[index].id
+            runQuestionID = question
+            renderRun()
+        }
     }
 
     private var origin: HelperOrigin = .mainWindow
@@ -920,8 +932,6 @@ import Foundation
         engine.purpose = HelperEngineMapping.purpose(.free, answered: hasAnswer)
         previewTask = Task {
             await attachmentWork?.value
-            guard !Task.isCancelled else { return }
-            if composing.isEmpty && !engine.attachments.isEmpty { await releaseAskedAttachments() }
             guard !Task.isCancelled else { return }
             let value = await engine.preparePreview()
             guard !Task.isCancelled else { return }

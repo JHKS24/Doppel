@@ -89,8 +89,10 @@ internal class HelperRuntime internal constructor(private val app: Context,
         val shell=HelperShell(JSONObject(String(shellPolicyBytes,Charsets.UTF_8)))
         val shellBindings={HelperShellBindings(mapOf("package" to listOf(app.packageName),
             "userId" to listOf((android.os.Process.myUid()/100000).toString())))}
-        val shellService=HelperPhoneShellService(app,rules,store,{state.requestShellApproval(it)},state::shellApprovalRecord,
-            {runID,kind->state.requestRunAllowance(runID,kind)},shell,shellBindings)
+        val shellService=HelperPhoneShellService(rules,store,{state.requestShellApproval(it)},state::shellApprovalRecord,
+            {runID,kind->state.requestRunAllowance(runID,kind)},shell,shellBindings) { live ->
+            HelperPhoneShellExecutor(app,shell,rules.shellPolicyHash,shellBindings,live)::prepare
+        }
         engine.localShell={q,runID,callID,args,reason,expected->shellService.run(q,runID,callID,args,reason,expected)}
         engine.awaitAllowance={runID,kind->state.requestRunAllowance(runID,kind)}
         engine.sync = { sync.exchange() }; engine.applyProposal = { p, intent -> sync.apply(p, intent) }; engine.undoOperation = { id, expected -> sync.undo(id, expected) }

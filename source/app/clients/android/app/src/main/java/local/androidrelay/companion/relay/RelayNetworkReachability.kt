@@ -18,8 +18,8 @@ internal class RelayNetworkReachability {
             ?: authenticated?.takeIf { networks.containsKey(it) }
             ?: default?.takeIf(::dialable) ?: cellular?.takeIf { cellularRetryAllowed && dialable(it) }
     fun needsCellular(default: Long?): Boolean = !usable(default)
-    fun shouldReconnect(ready: Boolean?, selectedNetwork: Long?): Boolean =
-        ready != false || !dialable(selectedNetwork)
+    fun shouldReconnect(ready: Boolean?, selectedNetwork: Long?, next: Long? = selectedNetwork): Boolean =
+        ready != false || !dialable(selectedNetwork) || next != selectedNetwork && usable(next)
     fun fallbackDelay(bestPath: Boolean, remoteAnswered: Boolean = false, signalingPending: Boolean = false, retryPending: Boolean = false): Long? =
         if (hasSignal && !bestPath && !remoteAnswered && !signalingPending && !retryPending) 30_000 else null
 }

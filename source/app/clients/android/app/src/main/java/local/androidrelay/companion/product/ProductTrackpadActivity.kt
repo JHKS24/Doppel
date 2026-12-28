@@ -12,6 +12,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -97,6 +98,7 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
     private fun dp(value: Int) = ui.dp(value)
     private fun linkReady() = port != null && ProductTrackpadChrome.ready(state)
     private fun ready() = resumed && linkReady()
+    private val menuOpen get() = menu.visibility == View.VISIBLE
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -108,10 +110,10 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
             menuLabel = UiText.text("메뉴")
             exitLabel = UiText.text("종료", "screen")
             contentDescription = UiText.text("트랙패드 터치 영역, 뒤로 가기로 종료")
-            onMenuAction = { showMenu() }
+            onMenuAction = { setMenu(true) }
             onExitAction = { finish() }
             sizeChanged = { releaseAll() }
-            onBlockedDown = { hideMenuNow() }
+            onBlockedDown = { setMenu(false) }
             frames = { frame ->
                 if (event != null) { event = null; refreshChrome() }
                 recognizer.handle(frame)
@@ -128,7 +130,7 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
         right = heldHalf(UiText.text("오른쪽 클릭"), TrackpadButton.RIGHT)
         column.addView(parts.clickHalves(left, right), LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(10), 0, dp(10), 0) })
         root.addView(column, FrameLayout.LayoutParams(-1, -1))
-        root.addView(buildMenu(), FrameLayout.LayoutParams(dp(288), -2, Gravity.TOP or Gravity.END))
+        root.addView(buildMenu())
         root.setOnApplyWindowInsetsListener { _, insets ->
             val box = if (Build.VERSION.SDK_INT >= 30)
                 insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()).let { intArrayOf(it.left, it.top, it.right, it.bottom) }
@@ -206,7 +208,7 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
 
         fun held(button: TrackpadButton) = buttons.held(button)
         override fun click(button: TrackpadButton) { if (open() && !held(button)) port?.click(button) }
-        override fun menuRequested() { showMenu() }
+        override fun menuRequested() { setMenu(true) }
 
         override fun cancelled() { port?.cancelGesture() }
 
@@ -245,10 +247,10 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
                 info.className = "android.widget.Button"
             }
         }
-        setOnClickListener { adapter.click(which) }
+        setOnClickListener { if (menuOpen) setMenu(false) else adapter.click(which) }
         setOnTouchListener { view, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
+                MotionEvent.ACTION_DOWN -> if (menuOpen) setMenu(false) else {
                     coalescer.button(which, true)
                     view.drawableHotspotChanged(event.x, event.y)
                     view.isPressed = view.isEnabled
@@ -262,7 +264,7 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
 
     private fun buildBar(): View {
         rotate = parts.iconButton("rotate", "", ui.secondary) { turn() }
-        val more = parts.iconButton("more", UiText.text("더 보기"), ui.secondary) { if (menu.visibility == View.VISIBLE) hideMenuNow() else showMenu() }
+        val more = parts.iconButton("more", UiText.text("더 보기"), ui.secondary) { setMenu(!menuOpen) }
         return parts.controlBar(listOf(rotate, more)) { finish() }
     }
 
@@ -332,20 +334,18 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
         again.visibility = if (port != null && stateKnown && !ready && !asks && ProductTrackpadChrome.canRestart(state)) View.VISIBLE else View.GONE
         target.text = ProductTrackpadChrome.line(ProductTrackpadChrome.target(state, stateKnown), status)
         parts.showIcon(rotate, "rotate", ProductTrackpadChrome.turn(landscape()), ui.secondary)
-        for (half in listOf(left, right)) half.isEnabled = ready
+        for (half in listOf(left, right)) half.isEnabled = ready || menuOpen
     }
 
-    private fun showMenu() {
+    private fun setMenu(open: Boolean) {
         releaseAll()
-        surface.inputEnabled = false
-        directions.show(direction.ordinal)
-        menu.visibility = View.VISIBLE
-    }
-
-    private fun hideMenuNow() {
-        releaseAll()
-        menu.visibility = View.GONE
-        surface.inputEnabled = true
+        if (open) directions.show(direction.ordinal)
+        surface.inputEnabled = !open
+        val pad = surface.parent as ViewGroup
+        pad.importantForAccessibility = if (open) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        pad.descendantFocusability = if (open) ViewGroup.FOCUS_BLOCK_DESCENDANTS else ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        menu.visibility = if (open) View.VISIBLE else View.GONE
+        refreshChrome()
     }
 
     private fun landscape() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -353,7 +353,7 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
     private fun turn() = orient(if (landscape()) ReverseScreenOrientation.PORTRAIT else ReverseScreenOrientation.LANDSCAPE)
 
     private fun orient(next: ReverseScreenOrientation) {
-        hideMenuNow()
+        setMenu(false)
         prefs.edit().putString("orientation", next.key).apply()
         applyOrientation()
     }
@@ -454,10 +454,8 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
         worked = false
         MacControlClient.removeListener(macObserver)
         MacControlClient.flushSliders()
-        releaseAll()
+        setMenu(false)
         closePort()
-        menu.visibility = View.GONE
-        surface.inputEnabled = true
         restoreWindow()
         super.onPause()
     }
@@ -495,10 +493,12 @@ class ProductTrackpadActivity : local.androidrelay.companion.LocalizedActivity()
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
-    override fun onBackPressed() { if (menu.visibility == View.VISIBLE) hideMenuNow() else finish() }
+    override fun onBackPressed() = back()
+
+    private fun back() { if (menuOpen) setMenu(false) else finish() }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_ESCAPE) { finish(); return true }
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) { back(); return true }
         return super.onKeyDown(keyCode, event)
     }
 

@@ -34,7 +34,9 @@ import android.view.MotionEvent;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -103,8 +105,11 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     private final AtomicReference<DisplayData> displayData = new AtomicReference<>();
     private final Object displayDataAvailable = new Object(); // condition variable
 
+    private final KeyInput keys = new KeyInput(Device::injectKeyEvent);
     private final SamsungOneHandInput oneHandInput = new SamsungOneHandInput();
     private long lastTouchDown;
+    private int touchDisplayId;
+    private int touchSource;
     private final PointersState pointersState = new PointersState();
     private final MotionEvent.PointerProperties[] pointerProperties = new MotionEvent.PointerProperties[PointersState.MAX_POINTERS];
     private final MotionEvent.PointerCoords[] pointerCoords = new MotionEvent.PointerCoords[PointersState.MAX_POINTERS];
@@ -246,9 +251,15 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             SystemClock.sleep(500);
         }
 
-        boolean alive = true;
-        while (!Thread.currentThread().isInterrupted() && alive) {
-            alive = handleEvent();
+        try {
+            boolean alive = true;
+            while (!Thread.currentThread().isInterrupted() && alive) {
+                alive = handleEvent();
+            }
+        } finally {
+            keys.release();
+            oneHandInput.cancelGesture();
+            cancelInjectedTouch(SystemClock.uptimeMillis());
         }
     }
 
@@ -296,9 +307,24 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
                 listener.onTerminated(true);
             }
         }, "control-recv");
+        Runtime.getRuntime().addShutdownHook(new Thread(this::finishControl, "control-release"));
         thread.start();
         if (sender != null) {
             sender.start();
+        }
+    }
+
+    private void finishControl() {
+        if (!thread.isAlive()) { return; }
+        thread.interrupt();
+        try {
+            controlChannel.shutdownInput();
+        } catch (IOException ignored) {
+        }
+        try {
+            thread.join(1000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -458,7 +484,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             assert displayId != Device.DISPLAY_ID_NONE;
             scheduleDisplayPowerOff(displayId);
         }
-        return injectKeyEvent(action, keycode, repeat, metaState, Device.INJECT_MODE_ASYNC);
+        return keys.inject(action, keycode, repeat, metaState, getActionDisplayId());
     }
 
     private boolean injectChar(char c) {
@@ -527,7 +553,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
 
         Pair<Point, Integer> pair = getEventPointAndDisplayId(position);
         if (pair == null) {
-            if (oneHandInput.cancelGesture()) { cancelInjectedTouch(now, displayId); }
+            if (oneHandInput.cancelGesture()) { cancelInjectedTouch(now); }
             return false;
         }
 
@@ -538,7 +564,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         int contactAction = pointerId == POINTER_ID_MOUSE && action == MotionEvent.ACTION_UP && buttons != 0
                 ? MotionEvent.ACTION_MOVE : action;
         SamsungOneHandInput.Mapped mapped = oneHandInput.mapTouch(point, targetDisplayId, contactAction, pointerId, finger, traceId);
-        if (mapped.cancelInjectedTouch) { return cancelInjectedTouch(now, targetDisplayId); }
+        if (mapped.cancelInjectedTouch) { return cancelInjectedTouch(now); }
         if (mapped.handled) { return true; }
         point = mapped.point;
 
@@ -573,6 +599,8 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         if (pointerCount == 1) {
             if (action == MotionEvent.ACTION_DOWN) {
                 lastTouchDown = now;
+                touchDisplayId = targetDisplayId;
+                touchSource = source;
             }
         } else {
             // secondary pointers must use ACTION_POINTER_* ORed with the pointerIndex
@@ -645,13 +673,13 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         return injected;
     }
 
-    private boolean cancelInjectedTouch(long now, int targetDisplayId) {
+    private boolean cancelInjectedTouch(long now) {
         pointersState.cancel();
         int count = pointersState.update(pointerProperties, pointerCoords);
         if (count == 0) { return true; }
         MotionEvent event = MotionEvent.obtain(lastTouchDown, now, MotionEvent.ACTION_CANCEL, count, pointerProperties, pointerCoords,
-                0, 0, 1f, 1f, DEFAULT_DEVICE_ID, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
-        return Device.injectEvent(event, targetDisplayId, Device.INJECT_MODE_ASYNC);
+                0, 0, 1f, 1f, DEFAULT_DEVICE_ID, 0, touchSource, 0);
+        return Device.injectEvent(event, touchDisplayId, Device.INJECT_MODE_ASYNC);
     }
 
     private boolean injectScroll(Position position, float hScroll, float vScroll, int buttons) {
@@ -665,7 +693,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         int targetDisplayId = pair.second;
         SamsungOneHandInput.Mapped mapped = oneHandInput.map(pair.first, targetDisplayId, MotionEvent.ACTION_SCROLL);
         if (mapped.handled) {
-            if (mapped.cancelInjectedTouch) { cancelInjectedTouch(now, targetDisplayId); }
+            if (mapped.cancelInjectedTouch) { cancelInjectedTouch(now); }
             return false;
         }
         Point point = mapped.point;
@@ -709,7 +737,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             injectBack = displayId != 0 || Device.isScreenOn(0);
         }
         if (injectBack) {
-            return injectKeyEvent(action, KeyEvent.KEYCODE_BACK, 0, 0, Device.INJECT_MODE_ASYNC);
+            return keys.inject(action, KeyEvent.KEYCODE_BACK, 0, 0, getActionDisplayId());
         }
 
         // Screen is off
@@ -782,12 +810,36 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         ServiceManager.getActivityManager().startActivity(intent);
     }
 
-    private boolean injectKeyEvent(int action, int keyCode, int repeat, int metaState, int injectMode) {
-        int actionDisplayId = getActionDisplayId();
-        if (actionDisplayId == Device.DISPLAY_ID_NONE) {
-            return false;
+    static final class KeyInput {
+        interface Injector {
+            boolean inject(int action, int keyCode, int repeat, int metaState, int displayId, int mode);
         }
-        return Device.injectKeyEvent(action, keyCode, repeat, metaState, actionDisplayId, injectMode);
+
+        private final Injector injector;
+        private final Map<Integer, Integer> pressed = new HashMap<>();
+
+        KeyInput(Injector injector) {
+            this.injector = injector;
+        }
+
+        boolean inject(int action, int keyCode, int repeat, int metaState, int displayId) {
+            if (displayId == Device.DISPLAY_ID_NONE || !injector.inject(action, keyCode, repeat, metaState, displayId, Device.INJECT_MODE_ASYNC)) {
+                return false;
+            }
+            if (action == KeyEvent.ACTION_DOWN) {
+                pressed.put(keyCode, displayId);
+            } else if (action == KeyEvent.ACTION_UP) {
+                pressed.remove(keyCode);
+            }
+            return true;
+        }
+
+        void release() {
+            for (Map.Entry<Integer, Integer> key : pressed.entrySet()) {
+                injector.inject(KeyEvent.ACTION_UP, key.getKey(), 0, 0, key.getValue(), Device.INJECT_MODE_ASYNC);
+            }
+            pressed.clear();
+        }
     }
 
     private boolean pressReleaseKeycode(int keyCode, int injectMode) {

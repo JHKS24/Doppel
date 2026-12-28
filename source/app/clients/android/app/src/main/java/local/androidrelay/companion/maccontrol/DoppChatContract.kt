@@ -5,21 +5,23 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONException
 
-data class DoppChatQuery(val cursor: String? = null, val question: String? = null, val offset: Int? = null) {
+data class DoppChatQuery(val cursor: String? = null, val question: String? = null, val offset: Int? = null, val undo: String? = null) {
     fun valid(): Boolean {
         if (cursor != null && runCatching { UUID.fromString(cursor) }.isFailure) return false
+        if (undo != null) return cursor != null && question == null && (offset ?: 0) == 0 && runCatching { UUID.fromString(undo) }.isSuccess
         if (offset != null && offset != 0) return offset > 0 && cursor != null && question == null
         return question == null || (cursor != null && question.isNotBlank() && question.toByteArray().size <= 16_384)
     }
 }
 
-data class DoppChatLine(val speaker: String, val text: String)
+data class DoppChatLine(val speaker: String, val text: String, val needsDecision: Boolean = false, val undo: String? = null)
 data class DoppChatPage(val cursor: String, val provider: String, val working: Boolean, val lines: List<DoppChatLine>?,
     val fragment: ByteArray? = null, val more: Boolean = false)
 
 internal fun doppLines(rows: JSONArray) = List(rows.length()) { index ->
     val line = rows.getJSONObject(index)
-    DoppChatLine(line.getString("speaker"), line.getString("text"))
+    DoppChatLine(line.getString("speaker"), line.getString("text"), line.optBoolean("needsDecision"),
+        if (line.isNull("undo")) null else line.getString("undo"))
 }
 
 internal fun readDoppChat(query: DoppChatQuery, reply: (MacControlReply?) -> Unit,

@@ -5,10 +5,21 @@ struct NotificationAppTarget: Identifiable {
     let app: NotificationSource
     let device: String?
     let showsDestination: Bool
+    var onlyRow = false
     var id: String { app.id }
+    var showsAppChoices: Bool { !separate || onlyRow }
     var key: NotificationCustomizationKey? { device.map(app.customizationKey(device:)) }
     var separate: Bool {
         app.sourceIsCurrentProfile == false || (app.sourceProfileID != nil && app.sourceIsCurrentProfile != true)
+    }
+
+    var profileName: String? {
+        guard separate else { return nil }
+        switch app.sourceProfileKind {
+        case "dual": return L10n.render("듀얼 메신저")
+        case "secure": return L10n.render("보안 폴더")
+        default: return L10n.render("별도 프로필")
+        }
     }
 
     func status(
@@ -16,7 +27,8 @@ struct NotificationAppTarget: Identifiable {
         customization: NotificationCustomization
     ) -> String {
         var parts: [String] = []
-        if separate { parts.append(L10n.render("별도 프로필")) }
+        if let profileName { parts.append(profileName) }
+        let destination = separate && destination != .phoneOnly ? NotificationDestination.both : destination
         parts.append(RelayControlPresentation.title(destination))
         if destination != .phoneOnly {
             parts.append(mode.title)
@@ -30,16 +42,21 @@ struct NotificationAppSettingsRow: View {
     let root: ProductRoot
     let app: NotificationSource
     let showsDestination: Bool
+    let onlyRow: Bool
     @EnvironmentObject private var prefs: ProductPreferences
     @ObservedObject private var store: NotificationCustomizationStore
     @ObservedObject private var destinations: NotificationPolicyModel
     @Binding var sheet: NotificationAppTarget?
     @State private var preview: NotificationPreviewPolicy
 
-    init(root: ProductRoot, app: NotificationSource, showsDestination: Bool, sheet: Binding<NotificationAppTarget?>) {
+    init(
+        root: ProductRoot, app: NotificationSource, showsDestination: Bool, onlyRow: Bool,
+        sheet: Binding<NotificationAppTarget?>
+    ) {
         self.root = root
         self.app = app
         self.showsDestination = showsDestination
+        self.onlyRow = onlyRow
         _sheet = sheet
         store = root.collections.notificationCustomizations
         destinations = root.uiControls.notifications
@@ -49,7 +66,7 @@ struct NotificationAppSettingsRow: View {
     var body: some View {
         let target = NotificationAppTarget(
             app: app, device: app.deviceID ?? root.service.mainDeviceID,
-            showsDestination: showsDestination)
+            showsDestination: showsDestination, onlyRow: onlyRow)
         let customization =
             target.key.map { store.customization(for: $0, isCurrentProfile: app.sourceIsCurrentProfile) }
             ?? NotificationCustomization()
@@ -69,7 +86,7 @@ struct NotificationAppSettingsRow: View {
             }.contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(target.separate && !showsDestination && target.key == nil)
+        .disabled(!target.showsAppChoices && !showsDestination && target.key == nil)
         .onReceive(root.collections.previewPolicyChanges) { _ in
             preview = root.collections.previewPolicy(for: app.packageName)
         }
@@ -107,14 +124,13 @@ struct NotificationAppSettingsSheet: View {
         if let key = target.key {
             NotificationCustomizationEditor(
                 store: store, key: key, appName: app.appName,
-                profileName: target.separate ? L10n.render("별도 프로필") : nil,
-                isCurrentProfile: app.sourceIsCurrentProfile,
+                profileName: target.profileName, isCurrentProfile: app.sourceIsCurrentProfile,
                 canSave: { [root] in root.preferences.isAuthority && root.service.mainDeviceID == key.deviceID })
         }
     }
 
     var body: some View {
-        if target.separate && !target.showsDestination {
+        if !target.showsAppChoices && !target.showsDestination {
             customization
         } else {
             VStack(spacing: 0) {
@@ -123,13 +139,12 @@ struct NotificationAppSettingsSheet: View {
                         HStack(spacing: RelayMetrics.Spacing.l) {
                             NotificationAppIcon(
                                 source: app, collection: root.collections, edge: RelayMetrics.Size.avatar)
-                            SettingsExplanation(
-                                title: app.appName, detail: target.separate ? L10n.render("별도 프로필") : "")
+                            SettingsExplanation(title: app.appName, detail: target.profileName ?? "")
                             Button(L10n.render("사용자 설정")) { editing = true }
                                 .buttonStyle(RelayActionButtonStyle()).disabled(target.key == nil)
                                 .accessibilityLabel(L10n.render("\(app.appName) 사용자 설정"))
                         }
-                        if !target.separate {
+                        if target.showsAppChoices {
                             LabeledContent {
                                 NotificationAppModePicker(
                                     collection: root.collections, packageName: app.packageName, appName: app.appName,

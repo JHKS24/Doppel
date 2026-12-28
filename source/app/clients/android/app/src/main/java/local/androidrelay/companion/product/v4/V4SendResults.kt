@@ -9,6 +9,7 @@ import local.androidrelay.companion.product.ProductAccess
 import local.androidrelay.companion.product.TransferFailure
 import local.androidrelay.companion.product.send.SendLine
 import local.androidrelay.companion.product.send.Sending
+import local.androidrelay.companion.sharing.ShareFileProblem
 import local.androidrelay.companion.sharing.ShareFileProblems
 
 internal class V4SendNotices(private val show: (String, String?, (() -> Unit)?) -> Unit) {
@@ -74,18 +75,23 @@ internal class V4PhotoDelivery(val order: String, val ids: List<String>, val pho
         fun message(count: Int, photos: Boolean = true): String =
             UiText.format(if (photos) "Mac이 사진 {0}장을 받았어요" else "Mac이 파일 {0}개를 받았어요", count)
 
-        fun message(count: Int, lost: Int, photos: Boolean, error: Throwable?): String {
+        fun problem(error: Throwable?): ShareFileProblem? =
+            if (error == null || error is TransferFailure && error.reason in setOf("source_changed", "not_found")) null
+            else ShareFileProblems.classify(error, null)
+
+        fun message(count: Int, lost: Int, photos: Boolean, problem: ShareFileProblem?): String {
             val line = if (count == 0) UiText.format(if (photos) "사진 {0}장을 보내지 못했어요." else "파일 {0}개를 보내지 못했어요.", lost)
                 else UiText.format(if (photos) "Mac이 사진 {0}장을 받았고 {1}장은 보내지 못했어요." else "Mac이 파일 {0}개를 받았고 {1}개는 보내지 못했어요.", count, lost)
-            val gone = error == null || error is TransferFailure && error.reason in setOf("source_changed", "not_found")
-            return line + " " + if (gone) UiText.text("보내기 전에 폰에서 지웠거나 바뀐 항목이에요.") else ShareFileProblems.message(ShareFileProblems.classify(error, null))
+            val reason = problem?.let(ShareFileProblems::message) ?: UiText.text("보내기 전에 폰에서 지웠거나 바뀐 항목이에요.")
+            return "$line $reason"
         }
     }
 }
 
 internal object V4Deliveries {
     private val handler by lazy { Handler(Looper.getMainLooper()) }
-    private val received = LinkedHashMap<Boolean, Int>()
+    private class Counts(var received: Int = 0, var lost: Int = 0)
+    private val totals = LinkedHashMap<Pair<Boolean, ShareFileProblem?>, Counts>()
     private val untold = LinkedHashSet<String>()
     private var teller: ((String) -> Unit)? = null
     private var changed: () -> Unit = {}
@@ -117,16 +123,24 @@ internal object V4Deliveries {
     }
 
     fun done(photos: Boolean, count: Int, lost: Int, error: Throwable?) {
-        if (lost > 0) untold += V4PhotoDelivery.message(count, lost, photos, error)
-        else if (count > 0) received.merge(photos, count, Int::plus)
+        if (count > 0 || lost > 0) {
+            val problem = if (lost > 0) V4PhotoDelivery.problem(error) else null
+            val counts = totals.getOrPut(photos to problem) { Counts() }
+            counts.received += count
+            counts.lost += lost
+        }
         handler.removeCallbacks(telling)
         handler.post(telling)
     }
 
     private fun flush() {
         val tell = teller ?: return
-        val lines = received.map { (photos, count) -> V4PhotoDelivery.message(count, photos) } + untold
-        received.clear()
+        val lines = totals.map { (key, counts) ->
+            val (photos, problem) = key
+            if (counts.lost == 0) V4PhotoDelivery.message(counts.received, photos)
+            else V4PhotoDelivery.message(counts.received, counts.lost, photos, problem)
+        } + untold
+        totals.clear()
         untold.clear()
         if (lines.isNotEmpty()) tell(lines.joinToString("\n"))
         changed()

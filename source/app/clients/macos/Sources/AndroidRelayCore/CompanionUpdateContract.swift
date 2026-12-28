@@ -88,6 +88,12 @@ public enum CompanionUpdateContract {
         return found
     }
 
+    public static func listsCompanion(_ output: String) -> Bool {
+        output.split(whereSeparator: \.isNewline).contains {
+            $0.split(whereSeparator: \.isWhitespace).first == "package:" + packageName
+        }
+    }
+
     public static func parseRemoteSHA256(_ output: String, remotePath: String) -> String? {
         let tokens = output.split(whereSeparator: \.isWhitespace)
         guard tokens.count == 2, tokens[1] == remotePath else { return nil }

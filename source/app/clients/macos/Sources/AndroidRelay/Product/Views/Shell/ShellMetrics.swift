@@ -8,6 +8,8 @@ extension RelayMetrics.Size {
     static let shellPopoverIdeal: CGFloat = 320
     static let shellPopoverMaximum: CGFloat = 400
     static let shellShortcutSheet: CGFloat = 400
+    static let whatsNewSheet: CGFloat = 440
+    static let whatsNewList: CGFloat = 412
     static let shellSetupMinimumWidth: CGFloat = 480
     static let shellSetupIdealWidth: CGFloat = 560
     static let shellSetupMinimumHeight: CGFloat = 480

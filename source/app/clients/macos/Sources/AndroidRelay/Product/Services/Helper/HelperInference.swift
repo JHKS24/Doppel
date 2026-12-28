@@ -14,7 +14,9 @@ final class HelperDelegatedRequestBudget: @unchecked Sendable {
     let runID: String, requestOrdinal: Int64, allowance: Int64
     private let lock = NSLock()
     private var used: Int64 = 0
-    init(_ value: HelperJSON) {
+    private let supportsContinuation: Bool
+    init(_ value: HelperJSON, supportsContinuation: Bool = false) {
+        self.supportsContinuation = supportsContinuation
         runID = value["runID"].string!
         requestOrdinal = value["requestOrdinal"].int!
         allowance = value["attemptAllowance"].int!
@@ -23,7 +25,7 @@ final class HelperDelegatedRequestBudget: @unchecked Sendable {
     func check() throws -> Bool { try lock.withLock { try checkLocked() } }
     private func checkLocked() throws -> Bool {
         guard used < allowance else { throw HelperError.autoSlotsExhausted }
-        return used + 1 == allowance
+        return !supportsContinuation && used + 1 == allowance
     }
     func start() throws {
         try lock.withLock {
@@ -86,10 +88,19 @@ struct HelperInference: Sendable {
         let routes = only.map { [$0] } ?? [first, first == .apiKey ? .chatgptPlan : .apiKey]
         var errors = [String: HelperJSON]()
         var admissionFailure: HelperRouteFailure?
-        for route in routes {
+        var waiting = routes.map { (route: $0, exact: routes.count > 1, known: HelperRouteModel?.none) }
+        var closest: HelperBilling?
+        while !waiting.isEmpty {
+            let (route, exact, known) = waiting.removeFirst()
             do {
-                let model = try await model(route, id: q.model)
-                let effort = try model.effort(q.effort.isEmpty ? nil : q.effort)
+                let model = if let known { known } else { try await model(route, id: q.model) }
+                let effort = model.effort(q.effort)
+                if exact, let effort, effort != q.effort {
+                    errors[route.rawValue] = .string(HelperError.modelUnavailable.rawValue)
+                    closest = closest ?? route
+                    waiting.append((route: route, exact: false, known: model))
+                    continue
+                }
                 let values = try items(model)
                 let fitted = try HelperRequestBuilder(
                     rules: rules, actions: Set(rules.actions.compactMap { $0["id"].string }),
@@ -97,7 +108,8 @@ struct HelperInference: Sendable {
                     includePeerActions: includePeerActions, profile: profile, webSearchEnabled: searchEnabled
                 ).fitted(
                     model: model, effort: effort, history: values.history, reasoning: values.reasoning,
-                    historyReasoning: historyReasoning, previousInput: previousRoute == route ? previousInput : nil,
+                    historyReasoning: previousRoute == route ? historyReasoning : 0,
+                    previousInput: previousRoute == route ? previousInput : nil,
                     previousTextEstimate: previousRoute == route ? previousTextEstimate : nil, output: output,
                     finalOnly: finalOnly, replay: replay)
                 let input = fitted.input
@@ -107,7 +119,8 @@ struct HelperInference: Sendable {
                             question: q, model: priced, input: input, shared: shared, outputCeiling: output,
                             largerThan: largerThan, webSearchEnabled: HelperHostedWebSearch.enabled(in: fitted.body)))
                 }
-                selected(admissionFailure == nil ? nil : routes.first, admissionFailure?.code)
+                let reason = admissionFailure?.code ?? (closest == nil ? nil : .modelUnavailable)
+                if route == routes.first || reason == nil { selected(nil, nil) } else { selected(routes.first, reason) }
                 return model
             } catch {
                 try Task.checkCancellation()
@@ -115,11 +128,13 @@ struct HelperInference: Sendable {
                 let code = failure.code
                 errors[route.rawValue] = .string(code.rawValue)
                 let routed = Self.choiceFailure(failure, routes: errors)
-                if fullAuthority && code == .questionLimit { throw routed }
+                if fullAuthority && code == .questionLimit, !waiting.contains(where: { !$0.exact }) { throw routed }
                 if admissionFailure == nil, await credentials.configured(route) || only != nil {
                     admissionFailure = failure
                 }
-                if !HelperCredentials.canFallBack(code, from: route) { throw routed }
+                if !HelperCredentials.canFallBack(code, from: route), !waiting.contains(where: { !$0.exact }) {
+                    throw routed
+                }
             }
         }
         if await credentials.nothingConfigured() {

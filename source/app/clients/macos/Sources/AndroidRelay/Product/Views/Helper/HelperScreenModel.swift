@@ -40,6 +40,7 @@ struct HelperScreenPlan: Equatable, Sendable {
     var signOutUnconfirmed = false
 
     var signedIn: Bool { sign == .signedIn }
+    var canSignOut: Bool { sign != .signedOut && sign != .signingIn }
 }
 
 struct HelperFallback: Equatable, Sendable {
@@ -613,7 +614,7 @@ enum HelperAuthorityPlace: Sendable { case panel, settings, grants }
     @Published var allowlist: [HelperAllowRow] = []
     @Published var priceChanges: [HelperPriceChange] = []
     @Published var draft = ""
-    @Published var reminderReceipt: (text: String, id: UUID?)?
+    @Published var reminderReceipt: DoppChatShortcut.Receipt?
     @Published var reminderRequest: UUID?
     @Published var settingsRoute: HelperSettingsRoute = .main {
         didSet { authorityProblem = nil }
@@ -661,8 +662,11 @@ enum HelperAuthorityPlace: Sendable { case panel, settings, grants }
             accounts.first { $0.route == route }?.models.contains { $0.id == id } == true
         }
         let listed = accounts.first { $0.route == selectedAccount }?.models ?? []
-        return listed.isEmpty || listed.contains { $0.id == id }
-            ? selectedAccount ?? offering : offering ?? selectedAccount
+        let awaitingList =
+            listed.isEmpty
+            && (selectedAccount == .chatgptPlan
+                ? settings.plan.signedIn : selectedAccount == .apiKey && settings.keySaved)
+        return awaitingList || listed.contains { $0.id == id } ? selectedAccount : offering ?? selectedAccount
     }
 
     var asksOnPlan: Bool { (settings.nextRoute ?? checkedAccount) == .chatgptPlan || selectedModel?.planOnly == true }
@@ -691,7 +695,30 @@ enum HelperAuthorityPlace: Sendable { case panel, settings, grants }
         turns = []
     }
 
-    func finishReminder(_ request: UUID, receipt: (text: String, id: UUID?), sent: String? = nil) {
+    func submitReminder(_ text: String, agent: DoppAgent) -> Bool {
+        guard let request = DoppChatShortcut.request(text, now: agent.clock()) else { return false }
+        if !attachments.isEmpty {
+            let source =
+                #"(?:첨부한|첨부된|(?:첨부|파일|사진|이미지|문서|자료|스크린샷|표|여기|이거|이걸)(?:을|를)?\s*"#
+                + #"(?:속|안에|에서|에\s*(?:있는|나온|적힌)|내용|보고|읽고|읽어|참고해|기반으로|확인해서)|"#
+                + #"\b(?:attached|(?:from|in|using|based on|read|check)\s+(?:(?:this|the|my)\s+)?(?:attachment|file|photo|image|document|screenshot|pdf)s?)\b)"#
+            if text.range(of: source, options: [.regularExpression, .caseInsensitive]) != nil { return false }
+        }
+        addReminder(request, agent: agent, for: agent.selected, sent: text)
+        return true
+    }
+
+    func addReminder(_ request: DoppChatRequest, agent: DoppAgent, for device: String?, sent: String? = nil) {
+        let id = UUID()
+        reminderReceipt = nil
+        reminderRequest = id
+        Task {
+            let result = await DoppChatShortcut.add(request, agent: agent, for: device)
+            finishReminder(id, receipt: (result.line, result.undo, device), sent: result.done ? sent : nil)
+        }
+    }
+
+    func finishReminder(_ request: UUID, receipt: DoppChatShortcut.Receipt, sent: String? = nil) {
         guard reminderRequest == request else { return }
         reminderRequest = nil
         reminderReceipt = receipt

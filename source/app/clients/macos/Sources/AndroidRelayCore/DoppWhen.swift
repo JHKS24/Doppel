@@ -4,6 +4,7 @@ public struct DoppWhen: Equatable, Sendable {
     public var date: Date
     public var hasTime: Bool
     public var guessed: Bool
+    public var alarm: Date?
 
     public init(date: Date, hasTime: Bool, guessed: Bool) {
         self.date = date
@@ -22,47 +23,118 @@ public struct DoppWhen: Equatable, Sendable {
         _ text: String, base: Date, calendar cal: Calendar = .current, changed: Bool = false,
         allowRelative: Bool = false, keeping: Date? = nil
     ) -> DoppWhen? {
-        func pick(_ p: String, _ s: String) -> [String]? { changed ? groups(p, s).last : groups(p, s).first }
-        if allowRelative, let m = pick(relativePattern, text) {
-            let duration = m[0].replacingOccurrences(
-                of: #"\band\s+a\s+half\b"#, with: "30 minutes", options: [.regularExpression, .caseInsensitive])
-            let minutes = groups(#"(\d+|\#(hourNames)|half\s+an|an?)\s*(시간|분|h|m)"#, duration).reduce(
-                duration.contains("반") ? 30.0 : 0.0
-            ) { total, part in
-                let count =
-                    Double(part[1]) ?? hourNumbers[part[1]].map(Double.init)
-                    ?? (part[1].lowercased().hasPrefix("half") ? 0.5 : 1)
-                return total + count * (["시간", "h"].contains(part[2].lowercased()) ? 60 : 1)
-            }
-            return DoppWhen(date: base.addingTimeInterval(minutes * 60), hasTime: true, guessed: false)
+        let previous = changed ? previousSlot(text, base: base, calendar: cal) : nil
+        let text = previous?.after ?? text
+        let keeping = keeping ?? previous.flatMap { writtenDays($0.before, base: base, calendar: cal).first }
+        if allowRelative,
+            let interval = text.range(of: relativePattern, options: [.regularExpression, .caseInsensitive])
+        {
+            return relative(interval, in: text, base: base, calendar: cal)
         }
+        let times = readClocks(text, calendar: cal, base: base)
+        let slots = changed ? starts(times.spans, in: text) : times.spans
+        let clocks = slots.map(\.clock).filter { !$0.passedOver }
+        let selected = changed ? clocks.last : clocks.first
+        let cal = selected?.calendar(in: cal) ?? cal
         let day: Date?
         switch written(text, base: base, calendar: cal, changed: changed, keeping: keeping) {
         case .unread: return nil
         case .on(let date): day = date
         case .none: day = nil
         }
-        let times = readClocks(text)
-        let clocks = times.spans.map(\.clock).filter { !$0.passedOver }
-        guard let clock = changed ? clocks.last : clocks.first else {
+        guard let clock = selected else {
             guard let day, !times.unread else { return nil }
             return cal.date(bySettingHour: 9, minute: 0, second: 0, of: day).map {
                 DoppWhen(date: $0, hasTime: false, guessed: false)
             }
         }
-        func at(_ day: Date) -> Date? { cal.date(bySettingHour: clock.hour, minute: clock.minute, second: 0, of: day) }
-        let date = day ?? cal.startOfDay(for: keeping ?? base)
-        guard var when = at(date) else { return nil }
-        let isTomorrow: Bool
-        if clock.nextDay {
-            let isTonight = when > base && cal.isDate(when, inSameDayAs: base)
-            let keepsNight = day == nil && keeping.map { cal.component(.hour, from: $0) <= 4 } == true
-            isTomorrow = !isTonight && !keepsNight
-        } else {
-            isTomorrow = day == nil && keeping == nil && clock.explicit && base.timeIntervalSince(when) >= 12 * 3600
-        }
-        if isTomorrow, let after = cal.date(byAdding: .day, value: 1, to: date).flatMap(at) { when = after }
+        guard let when = clock.occurrence(on: day, base: base, keeping: keeping, calendar: cal) else { return nil }
         return DoppWhen(date: when, hasTime: true, guessed: clock.guessed)
+    }
+
+    private static func relative(_ interval: Range<String.Index>, in text: String, base: Date, calendar: Calendar)
+        -> DoppWhen?
+    {
+        let expression = text[interval].lowercased()
+        let before = expression.hasSuffix("전") || expression.hasSuffix("전에") || expression.hasSuffix("before")
+        let days = expression.range(of: #"하루|이틀|\bday\b"#, options: .regularExpression) != nil
+        let prefix = String(text[..<interval.lowerBound])
+        let suffix = String(text[interval.upperBound...])
+        let context: String
+        let fromNow = !before && !days && !expression.hasSuffix("after")
+        if expression.hasPrefix("in") || expression.hasSuffix("now") {
+            context = ""
+        } else if expression.hasSuffix("after") || expression.hasSuffix("before") {
+            if suffix.allSatisfy({ $0.isWhitespace || $0.isPunctuation }) {
+                context = prefix
+            } else if before, !prefix.isEmpty, clocks(suffix).isEmpty {
+                context = prefix + " " + suffix
+            } else {
+                context = suffix
+            }
+        } else if days {
+            context = prefix + " " + suffix
+        } else if before {
+            context = prefix
+        } else {
+            context = prefix.replacingOccurrences(
+                of: #"(?s)^.*(?:[!?。;\n]|\.(?=\s)|(?:는데|인데|지만|니까|지금부터)\s+)"#,
+                with: "", options: .regularExpression
+            )
+            .replacingOccurrences(of: #"(?s)^.*(?:라고|다고|도록|하게)\s*$"#, with: "", options: .regularExpression)
+        }
+        var reference =
+            context.isEmpty ? nil : resolve(context, base: base, calendar: calendar, keeping: days ? base : nil)
+        if fromNow, reference?.hasTime != true { reference = nil }
+        if reference == nil {
+            guard
+                fromNow
+                    || (days
+                        && (context.isEmpty
+                            || (dayWords(context, base: base, calendar: calendar).isEmpty
+                                && !readClocks(context).unread)))
+            else { return nil }
+        } else if reference?.hasTime == false && !days {
+            return nil
+        }
+        let anchor = reference?.date ?? base
+        let at: Date
+        if days {
+            let count = expression.contains("이틀") ? 2 : 1
+            guard let date = calendar.date(byAdding: .day, value: before ? -count : count, to: anchor) else {
+                return nil
+            }
+            at = date
+        } else {
+            let minutes = durationMinutes(expression)
+            at = anchor.addingTimeInterval(minutes * (before ? -60 : 60))
+        }
+        if before, var reference, reference.hasTime {
+            reference.alarm = at
+            return reference
+        }
+        return DoppWhen(date: at, hasTime: reference?.hasTime ?? true, guessed: reference?.guessed ?? false)
+    }
+
+    private static func durationMinutes(_ expression: String) -> Double {
+        let duration = expression.replacingOccurrences(
+            of: #"\band\s+a\s+half\b(?!\s*h)"#, with: "30 minutes", options: [.regularExpression, .caseInsensitive])
+        return groups(
+            #"(\d+(?:\.\d+)?|\#(koreanMinutes)|\#(koreanHours)|\b(?:\#(halfHour)|\#(couple)|\#(englishCount)|an?))(\s+and\s+a\s+half)?\s*(시간|분|h|m)"#,
+            duration
+        ).reduce(duration.contains("반") ? 30.0 : 0.0) { total, part in
+            let count = part[1].contains("half") ? 0.5 : written(part[1]) ?? 1
+            return total + (count + (part[2].isEmpty ? 0 : 0.5)) * (["시간", "h"].contains(part[3]) ? 60 : 1)
+        }
+    }
+
+    public static func advanceMinutes(_ expression: String) -> Int? {
+        guard expression.hasSuffix("전") || expression.hasSuffix("전에") || expression.hasSuffix("before") else {
+            return nil
+        }
+        if expression.contains("하루") || expression.contains("day") { return 1440 }
+        let value = durationMinutes(expression)
+        return (1...1440).contains(value) && value.rounded() == value ? Int(value) : nil
     }
 
     private static func isPassedOver(_ clock: NSRange, in text: NSString) -> Bool {
@@ -113,8 +185,8 @@ public struct DoppWhen: Equatable, Sendable {
     private enum DayForm {
         case greeting, away, yearMonthDay, numbers, monthDay, dottedDay, slashDay, englishMonthDay, englishDayMonth,
             dayOfOtherMonth, englishDayOfOtherMonth,
-            englishOtherMonthDay, offset, weekday, englishWeekday, shortWeekday, markedWeekday, weekend, englishWeekend,
-            week, shortWeek, englishWeek,
+            englishOtherMonthDay, nextDay, offset, weekday, englishWeekday, shortWeekday, markedWeekday, weekend,
+            englishWeekend, week, shortWeek, englishWeek,
             weekAfterNext, dayOfMonth, ordinal, today, past, dayName, period
     }
 
@@ -130,7 +202,7 @@ public struct DoppWhen: Equatable, Sendable {
         let count = #"(?:an?|one|two|three|four|five|six|seven|eight|nine|ten|a\s+few|a\s+couple\s+of|\d{1,3})"#
         let ordinal = #"(\d{1,2})(?:st|nd|rd|th)\b"#
         let thing =
-            #"(?!\s*(?:floor|street|st\b|ave|road|place|time|grade|gate|row|anniversary|birthday|edition|round|quarter|half))"#
+            #"(?!\s*(?:floor|street|st\b|ave|road|place|time|grade|gate|row|anniversary|birthday|edition|round|quarter|half|instal{1,2}ment))"#
         let which = #"(이번|요번|다다음|다음|담|지난|저번)"#
         let koreanDay = #"([월화수목금토일])(?:요일|욜)"#
         let afterWeek = #"(?=\s|[,.!?~)]|$|에|의|는|은|가|를|까지|부터|로|쯤|중|내|도|면|[월화수목금토일](?:요일|욜))"#
@@ -172,7 +244,10 @@ public struct DoppWhen: Equatable, Sendable {
                 #"(?<![\da-z.])(?<!(?:오전|오후|새벽|아침|점심|낮|저녁|밤)\s?)(1[0-2]|0?[1-9])\.\s?([12]\d|3[01]|0[1-9]|[1-9](?=\.))\.?(?=\s*(?:까지|부터|에(?!서))|\#(nextClock))"#
             ),
             (.period, #"(?<![\d.-])\d{1,2}[.-]\s?\d{1,2}\.?\s+(?=(?:오전|오후|새벽|아침|점심|낮|저녁|밤)?\s*\d{1,2}\s*(?:시|:\d))"#),
-            (.slashDay, #"(?<![\d/])(?!24/7)(\d{1,2})/(\d{1,2})(?![\d/])"#),
+            (
+                .slashDay,
+                #"(?<![\d/])(?!24/7)(\d{1,2})/(\d{1,2})(?![\d/]|\s*-?\s*(?:(?:inch(?:es)?|cups?|oz|lb|tsp|tbsp|mm|cm|kg|ml)\b|인치|컵|스푼|리터|그램))"#
+            ),
             (.englishMonthDay, #"\b\#(month)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?!:\d)(?:,?\s*(20\d\d)\b)?"#),
             (
                 .englishDayMonth,
@@ -181,6 +256,7 @@ public struct DoppWhen: Equatable, Sendable {
             (.dayOfOtherMonth, #"(다음\s*달|담\s*달|내달|이번\s*달|이달)\s*(\d{1,2})\s*일"#),
             (.englishDayOfOtherMonth, #"\b(?:the\s+)?\#(ordinal)\s+(?:of\s+)?(next|this)\s+month\b"#),
             (.englishOtherMonthDay, #"\b(next|this)\s+month\s*,?\s*(?:on\s+)?(?:the\s+)?\#(ordinal)"#),
+            (.nextDay, #"다음\s*날|이튿날|\b(?:the\s+)?(?:next|following)\s+day\b"#),
             (
                 .offset,
                 #"글피|(?:내일|낼)\s*모레|모레|내일|명일|(?<![가-힣])낼(?=\s|[,.!?~]|$)|\b(?:the\s+)?day\s+after\s+tomorrow\b|\btomorrow\b|\btmrw?\b"#
@@ -233,6 +309,22 @@ public struct DoppWhen: Equatable, Sendable {
         default: 0
         }
     }
+
+    private static let rangeBefore =
+        #"(?:\d|시|분|반|정오|자정|[ap]\.?m\.?|noon|midnight)\s*(?:(?:부터|에서|[~〜～–-]|\bun?til\b)\s*|"#
+        + #"(?:부터|에서|[~〜～–-]|\b(?:un?til|to)\b)\s*(?:(?:오전|오후|새벽|아침)\s*)?\d{1,2}(?::\d{2}|\s*시(?:\s*\d{1,2}\s*분|\s*반)?)?\s*(?:[ap]\.?m\.?)?(?:까지)?\s*[(,]?\s*(?:on\s+)?)$"#
+    private static func followsEvent(_ before: String) -> Bool {
+        guard before.range(of: afterEvent, options: .regularExpression) != nil else { return false }
+        let word = before.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
+        guard word.count > 2, let last = word.last, !["휴가", "놀이", "들이", "맞이"].contains(where: word.hasSuffix),
+            let syllable = word.dropLast().last?.unicodeScalars.first?.value, (0xAC00...0xD7A3).contains(syllable)
+        else { return true }
+        let closed = (syllable - 0xAC00) % 28 != 0
+        return !(closed ? "이을" : "가를").contains(last)
+    }
+
+    private static let movedBefore = #"\b(?:moved|changed|rescheduled|shifted|postponed|pushed)\b|변경|옮|바뀌|바꿨|연기|미뤄"#
+    private static let afterEvent = #"[가-힣](?<!은|는|도|고|서|면|요|다|부터|까지)[ \t]*$"#
 
     private static func dayWords(_ text: String, base: Date, calendar cal: Calendar) -> [DayWord] {
         let today = cal.startOfDay(for: base)
@@ -305,6 +397,38 @@ public struct DoppWhen: Equatable, Sendable {
             case .dayOfOtherMonth: word.date = inMonth(m[1].hasPrefix("이") ? 0 : 1, number(2))
             case .englishDayOfOtherMonth: word.date = inMonth(m[2].lowercased() == "next" ? 1 : 0, number(1))
             case .englishOtherMonthDay: word.date = inMonth(m[1].lowercased() == "next" ? 1 : 0, number(2))
+            case .nextDay:
+                if let previous = words.last, let day = previous.date ?? previous.weekday.flatMap(upcoming),
+                    whole.substring(
+                        with: NSRange(
+                            location: NSMaxRange(previous.range), length: range.location - NSMaxRange(previous.range))
+                    )
+                    .trimmingCharacters(in: .whitespaces).isEmpty
+                {
+                    words.removeLast()
+                    word.range = NSUnionRange(previous.range, range)
+                    word.date = cal.date(byAdding: .day, value: 1, to: day)
+                } else {
+                    let before = whole.substring(to: range.location)
+                    let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
+                    if words.isEmpty, before.range(of: rangeBefore, options: options) != nil,
+                        before.range(of: movedBefore, options: options) == nil
+                    {
+                        continue
+                    }
+                    if let previous = words.last, let day = previous.date ?? previous.weekday.flatMap(upcoming),
+                        whole.substring(
+                            with: NSRange(
+                                location: NSMaxRange(previous.range),
+                                length: range.location - NSMaxRange(previous.range))
+                        )
+                        .range(of: #"[!?。\n]|\.(?:\s|$)"#, options: .regularExpression) == nil
+                    {
+                        word.date = cal.date(byAdding: .day, value: 1, to: day)
+                    } else if !followsEvent(before) {
+                        word.date = after(1)
+                    }
+                }
             case .offset:
                 let name = m[0].lowercased()
                 word.date = after(name == "글피" ? 3 : name.hasSuffix("모레") || name.contains("after") ? 2 : 1)
@@ -329,6 +453,12 @@ public struct DoppWhen: Equatable, Sendable {
                 word.aside = weekOffset(m[1]) < 0 || (word.weekend && !stands())
             case .weekAfterNext: word.week = 2
             case .dayOfMonth, .ordinal:
+                if form == .dayOfMonth,
+                    whole.substring(to: range.location).range(
+                        of: #"(?:\d|한|두|세|네)\s*박\s*$"#, options: .regularExpression) != nil
+                {
+                    continue
+                }
                 word.date = (0...2).lazy.compactMap { inMonth($0, number(1)) }.first { $0 >= today }
             case .today: word.date = today
             case .past: word.aside = true
@@ -400,7 +530,11 @@ public struct DoppWhen: Equatable, Sendable {
         let words = dayWords(text, base: base, calendar: calendar)
         if words.isEmpty { return .none }
         if changed {
-            if let last = words.last(where: { !$0.aside }) { return last.date.map(Written.on) ?? .unread }
+            if let last = words.last(where: { !$0.aside && isDestination($0, in: text as NSString) })
+                ?? words.last(where: { !$0.aside })
+            {
+                return last.date.map(Written.on) ?? .unread
+            }
             return keeping == nil ? .unread : .none
         }
         return words.lazy.compactMap(\.date).first.map(Written.on) ?? .unread
@@ -415,6 +549,197 @@ public struct DoppWhen: Equatable, Sendable {
 
     public static func writtenDays(_ text: String, base: Date, calendar: Calendar = .current) -> [Date] {
         dayWords(text, base: base, calendar: calendar).compactMap(\.date)
+    }
+
+    private static let priorMarker =
+        #"(?:기존(?:\s*일시)?|변경\s*전|당초|\b(?:previously|originally|instead\s+of|rather\s+than)\b)\s*[:：]?\s*"#
+
+    private static func beginsWithSlot(_ text: String, base: Date, calendar: Calendar) -> Bool {
+        let start = text.replacingOccurrences(
+            of: #"^\s*(?:(?:at|on)\s+)?"#, with: "", options: [.regularExpression, .caseInsensitive])
+        if readClocks(start, calendar: calendar, base: base).spans.first?.range.location == 0 { return true }
+        guard let day = dayWords(start, base: base, calendar: calendar).first else { return false }
+        return day.range.location == 0 && (day.date != nil || day.replaced != nil)
+    }
+
+    private static func namesItsOwnChange(_ text: String, base: Date, calendar: Calendar) -> Bool {
+        let source = text as NSString
+        let slots =
+            dayWords(text, base: base, calendar: calendar).map(\.range)
+            + starts(readClocks(text, calendar: calendar, base: base).spans, in: text).map(\.range)
+        return slots.contains { slot in
+            source.substring(from: NSMaxRange(slot)).range(
+                of:
+                    #"^\s*(?:으)?로\s*[^.!?\n]{0,12}?(?:변경|연기|바뀌|바뀝|바뀐|바꾸|바꿉|바꿨|바꿔|옮|미뤄|미룹|미루|미룬|조정|이동|앞당|당겨)"#,
+                options: .regularExpression) != nil
+                || source.substring(to: slot.location).range(
+                    of: #"\b(?:moved|changed|rescheduled|postponed|shifted)\s+to\s+(?:(?:at|on)\s+)?$"#,
+                    options: [.regularExpression, .caseInsensitive]) != nil
+        }
+    }
+
+    private static func previousSlot(_ text: String, base: Date, calendar: Calendar) -> (before: String, after: String)?
+    {
+        let explicit = text.range(of: priorMarker, options: [.regularExpression, .caseInsensitive])
+        guard
+            let marker = explicit
+                ?? text.range(of: #"\bfrom\b(?!.*\bto\b)"#, options: [.regularExpression, .caseInsensitive])
+        else { return nil }
+        var after = String(text[..<marker.lowerBound])
+        var before = String(text[marker.upperBound...])
+        guard beginsWithSlot(before, base: base, calendar: calendar),
+            !namesItsOwnChange(before, base: base, calendar: calendar)
+        else { return nil }
+        if explicit != nil,
+            let now = before.range(
+                of: #"\b(?:(?:is|are|was|were)\s+)?now\b"#, options: [.regularExpression, .caseInsensitive])
+        {
+            after += " " + before[now.upperBound...]
+            before = String(before[..<now.lowerBound])
+        }
+        if explicit == nil, after.range(of: #"\b(?:to|now)\b"#, options: [.regularExpression, .caseInsensitive]) == nil
+        {
+            return nil
+        }
+        if clocks(after).isEmpty {
+            guard !writtenDays(after, base: base, calendar: calendar).isEmpty, clocks(before).count < 2 else {
+                return nil
+            }
+        }
+        return (before, after)
+    }
+
+    private typealias ClockSpan = (range: NSRange, clock: Clock)
+
+    private static func starts(_ times: [ClockSpan], in text: String) -> [ClockSpan] {
+        guard times.count > 1 else { return times }
+        let source = text as NSString
+        var result = [ClockSpan]()
+        for time in times {
+            if let last = result.last {
+                let from = NSMaxRange(last.range)
+                let link = source.substring(with: NSRange(location: from, length: time.range.location - from))
+                    .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let interval =
+                    ["~", "〜", "～", "–", "-", "부터", "until", "till"].contains(link)
+                    || (link == "에서"
+                        && source.substring(from: NSMaxRange(time.range)).drop(while: \.isWhitespace).hasPrefix("사이"))
+                let newRange =
+                    link == "to"
+                    && source.substring(to: last.range.location).range(
+                        of: #"\b(?:to|now|new\s+time|new\s+hours)\s*[:：]?\s*(?:from\s*)?$"#,
+                        options: [.regularExpression, .caseInsensitive]) != nil
+                if interval || newRange {
+                    result[result.count - 1].range = NSUnionRange(last.range, time.range)
+                    continue
+                }
+            }
+            result.append(time)
+        }
+        return result
+    }
+
+    private static func isDestination(_ day: DayWord, in text: NSString) -> Bool {
+        let after = text.substring(from: NSMaxRange(day.range))
+        let particle = #"^\s*(?:으)?로"#
+        if after.range(of: particle, options: .regularExpression) != nil
+            || text.substring(to: day.range.location).range(
+                of: #"(?:\bto\b|→|->)\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+        {
+            return true
+        }
+        guard after.contains("로") else { return false }
+        guard let time = starts(readClocks(after).spans, in: after).first,
+            (after as NSString).substring(to: time.range.location).allSatisfy(\.isWhitespace)
+        else { return false }
+        return (after as NSString).substring(from: NSMaxRange(time.range)).range(
+            of: particle, options: .regularExpression) != nil
+    }
+
+    public static func originalSchedule(
+        _ text: String, base: Date, calendar: Calendar, changing: Bool, named title: String = ""
+    )
+        -> (days: [Date], clock: Clock?, keepsTime: Bool)
+    {
+        func slot(_ days: [Date], _ clock: Clock?, _ keepsTime: Bool) -> ([Date], Clock?, Bool) {
+            if let clock, clock.nextDay {
+                let local = clock.calendar(in: calendar)
+                return (
+                    days.compactMap { clock.occurrence(on: $0, base: base, keeping: nil, calendar: local) }, clock,
+                    keepsTime
+                )
+            }
+            return (days, clock, keepsTime)
+        }
+        if changing, let previous = previousSlot(text, base: base, calendar: calendar) {
+            let clock = readClocks(previous.before, calendar: calendar, base: base).spans.first?.clock
+            let days = writtenDays(previous.before, base: base, calendar: clock?.calendar(in: calendar) ?? calendar)
+            return slot(days, clock, clocks(previous.after).isEmpty)
+        }
+        let spans = readClocks(text, calendar: calendar, base: base, links: changing ? rangeWithinChange : rangeLink)
+            .spans
+        let days = dayWords(text, base: base, calendar: spans.first?.clock.calendar(in: calendar) ?? calendar)
+        guard changing else { return slot(days.compactMap(\.date), spans.first?.clock, false) }
+        let source = text as NSString
+        let times = starts(spans, in: text)
+        var original = days.compactMap(\.replaced)
+        let marked = text.range(of: priorMarker, options: [.regularExpression, .caseInsensitive]).map {
+            NSRange($0, in: text)
+        }
+        let prior = marked.flatMap { marker in
+            beginsWithSlot(source.substring(from: NSMaxRange(marker)), base: base, calendar: calendar)
+                ? times.first { NSMaxRange($0.range) > NSMaxRange(marker) }?.clock : nil
+        }
+        var clock =
+            times.first(where: { $0.clock.passedOver })?.clock ?? (times.count > 1 ? prior ?? times.first?.clock : nil)
+        if original.isEmpty, days.count > 1 {
+            original = days.filter { !isDestination($0, in: source) }.compactMap(\.date)
+        } else if original.isEmpty, let first = days.first, !isDestination(first, in: source) {
+            let after = source.substring(from: NSMaxRange(first.range))
+            let before = source.substring(to: first.range.location)
+            let named =
+                times.first.map { time in
+                    let start = NSMaxRange(first.range)
+                    guard start < time.range.location else { return false }
+                    let between = source.substring(with: NSRange(location: start, length: time.range.location - start))
+                    let words = title.split(whereSeparator: \.isWhitespace).map(String.init).filter { $0.count > 1 }
+                    if between.range(of: #"^[가-힣\s]*[가-힣]{2}[가-힣\s]*$"#, options: .regularExpression) != nil,
+                        between.range(of: #"[을를이가은는](?:\s|$)"#, options: .regularExpression) == nil,
+                        words.contains(where: { before.localizedCaseInsensitiveContains($0) }),
+                        !words.contains(where: { between.localizedCaseInsensitiveContains($0) })
+                    {
+                        return false
+                    }
+                    return between.range(
+                        of: #"[가-힣]{2}|\b(?:moved|rescheduled|changed|postponed|shifted)\b"#,
+                        options: [.regularExpression, .caseInsensitive]) != nil
+                } ?? false
+            if named
+                || after.range(
+                    of: #"^\s*(?:에서|에\s*있|예정|['’]s\b|(?:is\s+|was\s+)?(?:moved|rescheduled|changed)\b)"#,
+                    options: [.regularExpression, .caseInsensitive]) != nil
+                || before.range(of: #"\bfrom\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+                || (times.count > 1 && first.range.location < times[0].range.location)
+            {
+                original = days.compactMap(\.date)
+            }
+        }
+        if let first = times.first, times.count == 1, let last = days.last,
+            NSMaxRange(first.range) <= last.range.location
+        {
+            let start = NSMaxRange(first.range)
+            let between = source.substring(with: NSRange(location: start, length: last.range.location - start))
+            if days.count > 1
+                || between.range(
+                    of: #"에서|(?:을|를|이|가|은|는)\s*$|\b(?:to|moved|rescheduled)\b"#,
+                    options: [.regularExpression, .caseInsensitive]) != nil
+            {
+                clock = first.clock
+            }
+        }
+        let sameTime =
+            text.range(of: #"시간(?:은|을)?\s*그대로|\bsame\s+time\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+        return slot(original, clock, sameTime || (clock != nil && times.count == 1))
     }
 
     public static func replacedDays(_ text: String, base: Date, calendar: Calendar = .current) -> [Date] {
@@ -451,8 +776,33 @@ public struct DoppWhen: Equatable, Sendable {
         fileprivate var guessed = false
         fileprivate var nextDay = false
         fileprivate var passedOver = false
+        fileprivate var zone: TimeZone?
+
+        fileprivate func occurrence(on day: Date?, base: Date, keeping: Date?, calendar cal: Calendar) -> Date? {
+            func at(_ day: Date) -> Date? { cal.date(bySettingHour: hour, minute: minute, second: 0, of: day) }
+            let date = day ?? cal.startOfDay(for: keeping ?? base)
+            guard var when = at(date) else { return nil }
+            let isTomorrow: Bool
+            if nextDay {
+                let isTonight = when > base && cal.isDate(when, inSameDayAs: base)
+                let keepsNight = day == nil && keeping.map { cal.component(.hour, from: $0) <= 4 } == true
+                isTomorrow = !isTonight && !keepsNight
+            } else {
+                isTomorrow = day == nil && keeping == nil && explicit && base.timeIntervalSince(when) >= 12 * 3600
+            }
+            if isTomorrow, let after = cal.date(byAdding: .day, value: 1, to: date).flatMap(at) { when = after }
+            return when
+        }
+
+        public func calendar(in local: Calendar) -> Calendar {
+            guard let zone else { return local }
+            var calendar = local
+            calendar.timeZone = zone
+            return calendar
+        }
 
         public func matches(_ date: Date, calendar: Calendar = .current) -> Bool {
+            let calendar = self.calendar(in: calendar)
             let h = calendar.component(.hour, from: date)
             let m = calendar.component(.minute, from: date)
             return m == minute && (h == hour || (!explicit && (hour + 12) % 24 == h))
@@ -468,27 +818,87 @@ public struct DoppWhen: Equatable, Sendable {
     ]
     private static let hourNames = "열한|열두|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열"
 
-    public static let digitClockPattern = #"(?<!\d)(\d{1,2})(?::| : )(\d{2})(?!\d)"#
+    private static let koreanTens = "[이삼사오육칠팔구]?십[일이삼사오육칠팔구]?"
+    private static let koreanMinutes = #"(?:\#(koreanTens)|[일삼사오육칠팔]|구(?=\s))"#
+    private static let koreanHours = #"(?:\#(koreanTens)|(?:열|스물)(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉)|스무|\#(hourNames))"#
+    private static let englishHours = "one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
+    private static let englishCount =
+        #"(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[\s-]+(?:one|two|three|four|five|six|seven|eight|nine)\b)?|"#
+        + #"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|\#(englishHours))"#
+    private static let halfHour = #"(?:a\s+)?half(?:\s+an?)?"#
+    private static let couple = #"a\s+couple(?:\s+of)?"#
+
+    private static func written(_ text: String) -> Double? {
+        let text = text.lowercased().trimmingCharacters(in: .whitespaces)
+        if let number = Double(text) { return number }
+        if let number = hourNumbers[text] { return Double(number) }
+        if text.contains("couple") { return 2 }
+        if text == "스무" { return 20 }
+        for (name, tens) in [("스물", 20), ("열", 10)] where text.hasPrefix(name) {
+            return hourNumbers[String(text.dropFirst(name.count))].map { Double(tens + $0) }
+        }
+        let digits: [Character] = ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"]
+        if let ten = text.firstIndex(of: "십") {
+            let left = text[..<ten]
+            let right = text[text.index(after: ten)...]
+            let tens = left.first.flatMap(digits.firstIndex) ?? 1
+            let ones = right.first.flatMap(digits.firstIndex) ?? 0
+            return Double(tens * 10 + ones)
+        }
+        if text.count == 1, let digit = text.first.flatMap(digits.firstIndex) { return Double(digit) }
+        let words = [
+            "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+            "thirteen", "fourteen",
+            "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+        ]
+        let tens = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+        let parts = text.split { $0.isWhitespace || $0 == "-" }.map(String.init)
+        let values = parts.compactMap { part in
+            words.firstIndex(of: part).map { $0 + 1 } ?? tens.firstIndex(of: part).map { ($0 + 2) * 10 }
+        }
+        return values.isEmpty || values.count != parts.count ? nil : Double(values.reduce(0, +))
+    }
+
+    public static let digitClockPattern = #"(?<![\d+])(\d{1,2})(?::| : )(\d{2})(?!\d)"#
 
     public static let koreanHourPattern =
         #"(?<!\d)(?!한시(?:적|름|바삐|라도)|열시미|24\s*시[ \t]*+(?!까지|에|부터|전|후|이전|이후|마감|종료|입니다|이에요|[^ \t가-힣]|$))"#
         + #"(\d{1,2}|\#(hourNames))"#
         + #"(?:(?<=\d|(?:^|[^가-힣]|오전|오후|새벽|아침|점심|낮|저녁|밤|에|내일|오늘|요일)(?:\#(hourNames)))시(?!간|험|즌|리즈)"#
         + #"|\s*시(?=$|[^가-힣]|에|엔|부터|까지|쯤|경|께|반|정각|정도|이|인데|인가|인지|니까|였|랑|로|은|는|도|가|면|만|입니다|예요|전|후|넘|즈음|야|요|래|라|다|마다|보다))"#
-        + #"(?:\s*(\d{1,2})\s*분|\s*(반))?"#
+        + #"(?:\s*(\d{1,2}|\#(koreanMinutes))\s*분|\s*(반)(?!\#(notHalf)))?"#
 
-    public static let bareHourPattern =
-        #"\bat\s+([01]?\d|2[0-3])(?=\s*(?:$|[.?!,](?!\d)|(?:today|tomorrow|tmrw?|tonight|at\s+night|on|this|next|in\s+the|o'?clock|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b))"#
+    private static let notHalf =
+        #"(?:납|품|드시|려|찬(?!양|송)|팔|죽|짝|응(?!원)|숙(?!소)|값|포|얀|갑|도체|상회|창고|바지|올림|신욕|나절|석역|가[워운움]|환(?!영|승)|박(?!물|람)|항(?!공|구)|복(?!싱|귀)|월(?!요)|달(?!리|라|성)|"#
+        + #"장(?!소|보|례)|출(?!발|근|석|국|장|연|시)|입(?!니|구|장|학|실|금|사|주)|송(?!년|별)|차(?!로|량|타)|영(?!화|어|업|상)|성(?!당|남)|지(?!하철|각|인|금)|말(?!고)|대(?!로|구|전|학))"#
+
+    private static let bareTail =
+        #"(?=\s*(?:$|[.?!,](?!\d)|[+-]\d\d:[0-5]\d|(?:utc|gmt|today|tomorrow|tmrw?|tonight|at\s+night|on|this|next|in\s+the|o'?clock|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b))"#
+    public static let bareHourPattern = #"\bat\s+([01]?\d|2[0-3])"# + bareTail
+
+    private static let spokenMinutes = #"twenty[\s-]five|forty[\s-]five|fifteen|twenty|thirty|forty|fifty|ten|five"#
+    private static let pastHourPattern =
+        #"\b(?:(?:a\s+)?(half|quarter)\s+(past|to)|(\#(spokenMinutes)|[1-5]?\d)(?:\s+min(?:ute)?s?)?\s+past"#
+        + #"(?=\s+(?:(?:\#(englishHours)|noon|midnight)\b|(?:1[0-2]|[1-9])(?:\s*[ap]\.?m\b|\#(bareTail)))))\s+"#
+        + #"(\#(englishHours)|noon|midnight|1[0-2]|[1-9])(?=\b|[ap]\.?m)(?![:.]?\d)(?:\s*\#(meridiem))?"#
+    private static let spokenHourPattern =
+        #"\b(?!(?<!\bat\s)one\s+am\b)(?:(\#(englishHours))(?:[\s-]+(\#(spokenMinutes)))?\s*\#(meridiem)|"#
+        + #"(\#(englishHours)|1[0-2]|[1-9])\s*o['’]?\s?clock\b(?:\s*\#(meridiem))?|"#
+        + #"at\s+(\#(englishHours))(?!\s*o['’]?\s?clock)(?:[\s-]+(\#(spokenMinutes))(?=\s+to\b|\#(bareTail))|\#(bareTail)))"#
 
     public static let relativePattern: String = {
-        let minutes = #"\d{1,3}\s*(?:minutes?|mins?)"#
+        let hours = #"\d{1,3}(?:\.\d{1,2})?"#
+        let minutes = #"(?:\d{1,3}|\#(couple)|\#(englishCount))\s*(?:minutes?|mins?)"#
         let english =
-            #"(?:(?:\d{1,3}|half\s+an|an?)\s*(?:hours?|hrs?)(?:\s+(?:(?:and\s+)?\#(minutes)|and\s+a\s+half))?|\#(minutes))"#
+            #"(?:(?:\#(halfHour)|(?:\#(hours)|\#(couple)|\#(englishCount)|an?)(?:\s+and\s+a\s+half)?)\s*(?:hours?|hrs?)(?:\s+(?:(?:and\s+)?\#(minutes)|and\s+a\s+half))?|\#(minutes))"#
+        let korean =
+            #"(?:(?:\#(hours)|(?<![가-힣])\#(koreanHours))\s*시간\s*(?:(?:\d{1,3}|\#(koreanMinutes))\s*분|반)?|"#
+            + #"(?:\d{1,3}|(?<![가-힣])\#(koreanMinutes))\s*분|(?<![가-힣])반\s*시간|하루|이틀)"#
         return
-            #"(?<!\d)(?:(?:\d{1,3}|(?<![가-힣])(?:\#(hourNames)))\s*시간\s*(?:\d{1,3}\s*분|반)?|\d{1,3}\s*분)\s*(?:쯤|정도)?\s*(?:뒤|후|있다가|이따가?)에?|\b(?:in\s+\#(english)|\#(english)\s+later)\b"#
+            #"(?<![\d./,])(?:\#(korean)\s*(?:쯤|정도)?\s*(?:뒤|후|전(?!송|화|달|시)|있다가|이따가?)에?|\b(?:in\s+\#(english)|\#(english)\s+(?:later|after(?:\s+now)?|from\s+now|before)|(?:the|a|one)\s+day\s+(?:before|after(?!\s+tomorrow)))\b)"#
     }()
 
-    private enum ClockForm { case digits, hour, meridiem, named, bare }
+    private enum ClockForm { case digits, hour, past, meridiem, named, bare, spoken }
 
     private static let clockForms: [(ClockForm, NSRegularExpression)] = {
         let boundary = #"(?:(?<![가-힣])|(?<=오늘|내일|모레|이따|금일|요일|\d일))"#
@@ -496,11 +906,13 @@ public struct DoppWhen: Equatable, Sendable {
         return compiled([
             (.digits, part + digitClockPattern + #"(?:\s*\#(meridiem))?"#),
             (.hour, part + koreanHourPattern),
+            (.past, pastHourPattern),
             (.meridiem, meridiemHourPattern),
             (
                 .named,
                 #"\#(boundary)(?:자정|정오)(?=$|[^가-힣]|에|엔|까지|부터|쯤|경|께|무렵|즈음|전|후|이|가|은|는|을|를|도|으로|로|넘)|\bmidnight\b|\bnoon\b"#
             ),
+            (.spoken, spokenHourPattern),
             (.bare, bareHourPattern),
         ])
     }()
@@ -518,6 +930,16 @@ public struct DoppWhen: Equatable, Sendable {
         return found?[1].lowercased()
     }
 
+    private static func pastMinute(_ fields: [String]) -> Int? {
+        switch (fields[1].lowercased(), fields[2].lowercased()) {
+        case ("half", "past"): 30
+        case ("quarter", "past"): 15
+        case ("quarter", "to"): 45
+        case ("", _): written(fields[3]).map { Int($0) }
+        default: nil
+        }
+    }
+
     private static func startsTheDay(after clock: NSRange, in text: NSString) -> Bool {
         text.substring(from: NSMaxRange(clock)).range(
             of: #"^\s*(?:까지|에|엔|쯤)?\s*(?:등교|등원|출근|기상|일어나|조식)"#, options: .regularExpression) != nil
@@ -525,34 +947,96 @@ public struct DoppWhen: Equatable, Sendable {
 
     public static func clocks(_ text: String) -> [Clock] { readClocks(text).spans.map(\.clock) }
 
-    public static func rangeEnd(_ text: String, start: Date, calendar cal: Calendar = .current) -> Date? {
-        let spans = readClocks(text).spans
+    private static let rangeWithinChange = #"(?:부터|[~〜～–-]|to\b|until\b|till\b)"#
+    private static let rangeLink = #"(?:에서|\#(rangeWithinChange))"#
+    private static let placeNumber =
+        #"(?:\b(?:room|suite|floor|gate|platform|table|unit|building|store|level|hall|studio|caf[eé]|shop|desk|terminal|block|screen|lab|court|seat|track|zone|no\.?)|실|호|층|관|(?<=\d)[동반]|점|홀|매장|시장|경기장|카페|스튜디오|데스크|구역|코트|게이트|#)\s*$"#
+    private static let shortStart = try! NSRegularExpression(
+        pattern:
+            #"(?:(?<![\p{L}\d.:/+\-\p{Sc}])|(?<=오늘|내일|모레|이따|금일|요일|\d일))((?:(오전|오후|새벽|아침|저녁|밤|낮)\s*)?(\d{1,2}|(?:\#(englishHours))(?=\s+(?:to|until|till)\b)))\s*(\#(rangeLink))\s*$"#,
+        options: .caseInsensitive)
+
+    private static let shortMinute = try! NSRegularExpression(
+        pattern: #"^\s*(\d{2})\s*\#(rangeLink)\s*$"#, options: .caseInsensitive)
+
+    public static func rangeEnd(_ text: String, start: Date, calendar cal: Calendar = .current, base: Date? = nil)
+        -> Date?
+    {
+        rangeEnd(
+            text, spans: readClocks(text, calendar: cal, base: base ?? start).spans, start: start, calendar: cal,
+            base: base)
+    }
+
+    private static func rangeEnd(_ text: String, spans: [ClockSpan], start: Date, calendar cal: Calendar, base: Date?)
+        -> Date?
+    {
         guard let first = spans.firstIndex(where: { $0.clock.matches(start, calendar: cal) }), first + 1 < spans.count
         else { return nil }
         let from = NSMaxRange(spans[first].range)
         let end = spans[first + 1]
         let gap = (text as NSString).substring(with: NSRange(location: from, length: max(0, end.range.location - from)))
-        guard
-            gap.range(of: #"^\s*(?:부터|에서|[~〜～–-]|to|until|till)\s*$"#, options: [.regularExpression, .caseInsensitive])
-                != nil
-        else { return nil }
-        let hours = end.clock.explicit ? [end.clock.hour] : [end.clock.hour % 12, end.clock.hour % 12 + 12]
+        guard let link = gap.range(of: #"^\s*\#(rangeLink)\s*"#, options: [.regularExpression, .caseInsensitive]) else {
+            return nil
+        }
+        let rest = String(gap[link.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let cal = end.clock.calendar(in: cal)
         let day = cal.startOfDay(for: start)
-        let ends = [0, 1].flatMap { offset in
-            hours.compactMap { hour in
-                cal.date(byAdding: .day, value: offset, to: day).flatMap {
-                    cal.date(bySettingHour: hour, minute: end.clock.minute, second: 0, of: $0)
+        let tomorrow = cal.date(byAdding: .day, value: 1, to: day)
+        let days: [Date]
+        if rest.isEmpty {
+            days = [day, tomorrow].compactMap { $0 }
+        } else if rest.range(
+            of: #"^(?:다음\s*날|이튿날|(?:the\s+)?next\s+day(?:\s+at)?)$"#, options: [.regularExpression, .caseInsensitive])
+            != nil
+        {
+            days = [tomorrow].compactMap { $0 }
+        } else {
+            guard let date = writtenDay(rest, base: base ?? start, calendar: cal) else { return nil }
+            days = [date]
+        }
+        let hours = end.clock.explicit ? [end.clock.hour] : [end.clock.hour % 12, end.clock.hour % 12 + 12]
+        for date in days {
+            for hour in hours {
+                if let end = cal.date(bySettingHour: hour, minute: end.clock.minute, second: 0, of: date), end > start {
+                    return end
                 }
             }
         }
-        return ends.first { $0 > start }
+        return nil
     }
 
-    private static func readClocks(_ text: String) -> (spans: [(range: NSRange, clock: Clock)], unread: Bool) {
+    private static let zonePattern = try! NSRegularExpression(
+        pattern:
+            #"(?<![a-z])(?:UTC|GMT)(?![a-z])(?:\s*([+-])(\d{1,2})(?::?([0-5]\d))?)?(?!\d|:\d|\s*[+-]\d)|(?<=T\d\d:\d\d(?::\d\d)?)(?:Z(?![a-z\d])|([+-])(\d\d):?([0-5]\d)(?!\d))|(?<=\d:\d\d|\d[시분]|\d\s?[ap]m)(\+)(\d\d):([0-5]\d)(?!\d)"#,
+        options: .caseInsensitive)
+
+    private static func zones(_ text: String) -> [(range: NSRange, zone: TimeZone)] {
+        let source = text as NSString
+        return zonePattern.matches(in: text, range: NSRange(location: 0, length: source.length)).compactMap { match in
+            let start = [4, 7].first { match.range(at: $0).location != NSNotFound } ?? 1
+            func part(_ i: Int) -> String {
+                let range = match.range(at: start + i)
+                return range.location == NSNotFound ? "" : source.substring(with: range)
+            }
+            let minutes = (Int(part(1)) ?? 0) * 60 + (Int(part(2)) ?? 0)
+            guard minutes <= 14 * 60, let zone = TimeZone(secondsFromGMT: minutes * (part(0) == "-" ? -60 : 60)) else {
+                return nil
+            }
+            return (match.range, zone)
+        }
+    }
+
+    private static func readClocks(
+        _ text: String, calendar: Calendar = .current, base: Date? = nil,
+        links: String = rangeLink
+    ) -> (spans: [ClockSpan], unread: Bool) {
         let late = ["오후", "저녁", "밤", "낮", "점심", "afternoon", "evening", "night", "tonight"]
         let early = ["오전", "새벽", "morning"]
         let night = ["밤", "night", "tonight"]
-        let found = matches(clockForms, in: text)
+        let zones = zones(text)
+        let found = matches(clockForms, in: text).filter { match in
+            !zones.contains { NSIntersectionRange($0.range, match.range).length > 0 }
+        }
         let wholeDay = found.contains {
             $0.form == .digits && ($0.fields[2].hasPrefix("0") || (Int($0.fields[2]) ?? 0) > 12)
         }
@@ -571,14 +1055,38 @@ public struct DoppWhen: Equatable, Sendable {
                         nextDay: hour <= 4 && night.contains(englishHalf(range, in: text as NSString) ?? ""))
                 )
             }
-            let suffix = form == .digits ? g[4].lowercased().replacingOccurrences(of: ".", with: "") : ""
-            let digits = form == .bare ? g[1] : g[2]
-            let named = form == .bare ? "" : g[1]
+            let english = form == .past || form == .spoken
+            let suffix = (form == .digits ? g[4] : form == .past ? g[5] : form == .spoken ? g[3] + g[5] : "")
+                .lowercased().replacingOccurrences(of: ".", with: "")
+            let digits = form == .bare ? g[1] : form == .past ? g[4] : form == .spoken ? g[1] + g[4] + g[6] : g[2]
+            let named = form == .bare || english ? "" : g[1]
             let half = named.isEmpty ? englishHalf(range, in: text as NSString) ?? "" : named
             let period = suffix.isEmpty ? half : named
-            guard var hour = Int(digits) ?? hourNumbers[digits], hour <= (period == "오전" || suffix == "am" ? 12 : 24)
+            if form == .past, ["noon", "midnight"].contains(digits.lowercased()) {
+                let noon = digits.lowercased() == "noon"
+                guard let minute = pastMinute(g) else { return nil }
+                if g[2].lowercased() == "to" {
+                    return (range, Clock(hour: noon ? 11 : 23, minute: minute, explicit: true))
+                }
+                return (range, Clock(hour: noon ? 12 : 0, minute: minute, explicit: true, nextDay: !noon))
+            }
+            guard var hour = written(digits).map({ Int($0) }), hour <= (period == "오전" || suffix == "am" ? 12 : 24)
             else { return nil }
-            let minute = form == .bare ? 0 : Int(g[3]) ?? (g[4].isEmpty ? 0 : 30)
+            let minute: Int
+            switch form {
+            case .bare: minute = 0
+            case .past:
+                guard let past = pastMinute(g) else { return nil }
+                minute = past
+                if g[2].lowercased() == "to" {
+                    if hour == 12 && !suffix.isEmpty {
+                        return (range, Clock(hour: suffix == "am" ? 23 : 11, minute: minute, explicit: true))
+                    }
+                    hour = hour == 1 ? 12 : hour - 1
+                }
+            case .spoken: minute = written(g[2] + g[7]).map { Int($0) } ?? 0
+            default: minute = written(g[3]).map { Int($0) } ?? (g[4].isEmpty ? 0 : 30)
+            }
             guard minute < 60 else { return nil }
             if hour == 24 {
                 return (
@@ -607,7 +1115,122 @@ public struct DoppWhen: Equatable, Sendable {
                     nextDay: next)
             )
         }
-        for i in spans.indices { spans[i].clock.passedOver = isPassedOver(spans[i].range, in: text as NSString) }
+        let source = text as NSString
+        lazy var dates = matches(dayForms, in: text)
+        for i in spans.indices.reversed() {
+            let end = spans[i]
+            let start = i > 0 ? NSMaxRange(spans[i - 1].range) : 0
+            if i > 0, spans[i - 1].clock.minute == 0, source.substring(with: spans[i - 1].range).hasSuffix("시"),
+                let m = shortMinute.firstMatch(
+                    in: text, range: NSRange(location: start, length: end.range.location - start)),
+                let minute = Int(source.substring(with: m.range(at: 1))), (13..<60).contains(minute)
+            {
+                spans[i - 1].clock.minute = minute
+                spans[i - 1].range = NSUnionRange(spans[i - 1].range, m.range(at: 1))
+                continue
+            }
+            guard
+                let m = shortStart.firstMatch(
+                    in: text, range: NSRange(location: start, length: end.range.location - start)),
+                let number = written(source.substring(with: m.range(at: 3))).map({ Int($0) })
+            else { continue }
+            let period = m.range(at: 2).location == NSNotFound ? "" : source.substring(with: m.range(at: 2))
+            if period.isEmpty {
+                let link = source.substring(with: m.range(at: 4))
+                if link == "에서" { continue }
+                if link == "-" || link == "–" {
+                    let prefix = source.substring(to: m.range(at: 3).location)
+                    if dates.contains(where: { NSIntersectionRange($0.range, m.range(at: 3)).length > 0 })
+                        || prefix.range(of: placeNumber, options: [.regularExpression, .caseInsensitive]) != nil
+                    {
+                        continue
+                    }
+                    if number > 23, NSMaxRange(m.range(at: 3)) < m.range(at: 4).location { continue }
+                }
+            }
+            if !period.isEmpty || number > 23 {
+                guard let clock = clocks("\(period) \(number)시").first else {
+                    spans.remove(at: i)
+                    continue
+                }
+                spans.insert((m.range(at: 1), clock), at: i)
+                continue
+            }
+            var hour = number
+            if (1...12).contains(number) {
+                hour = number % 12 + (end.clock.hour < 12 ? 0 : 12)
+                if hour >= end.clock.hour { hour = (hour + 12) % 24 }
+            }
+            let explicit = end.clock.explicit || number > 12 || number == 0
+            spans.insert((m.range(at: 1), Clock(hour: hour, minute: 0, explicit: explicit, guessed: !explicit)), at: i)
+        }
+        func gap(_ left: NSRange, _ right: NSRange) -> String {
+            let start = NSMaxRange(left)
+            return source.substring(with: NSRange(location: start, length: right.location - start))
+        }
+        for i in spans.indices.dropFirst() where spans[i - 1].clock.guessed && spans[i].clock.explicit {
+            let between = gap(spans[i - 1].range, spans[i].range)
+            guard between.range(of: #"^\s*\#(links)\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+            else { continue }
+            let end = spans[i].clock
+            var from = spans[i - 1].clock
+            from.hour = from.hour % 12 + (end.hour < 12 ? 0 : 12)
+            if from.hour > end.hour || (from.hour == end.hour && from.minute >= end.minute) {
+                from.hour = (from.hour + 12) % 24
+            }
+            from.explicit = true
+            from.guessed = false
+            spans[i - 1].clock = from
+        }
+        if !zones.isEmpty {
+            func leadsClock(_ interval: String) -> Bool {
+                let link = #"^\s*[:：]?\s*(?:기준|시각|시간|at|on)?\s*$"#
+                if interval.range(of: link, options: [.regularExpression, .caseInsensitive]) != nil { return true }
+                guard let day = matches(dayForms, in: interval).first else { return false }
+                let text = interval as NSString
+                return text.substring(to: day.range.location).range(
+                    of: link, options: [.regularExpression, .caseInsensitive]) != nil
+                    && text.substring(from: NSMaxRange(day.range)).range(
+                        of: #"^\s*(?:에|at|T)?\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+            }
+            for (zoneRange, zone) in zones {
+                if let i = spans.lastIndex(where: { NSMaxRange($0.range) <= zoneRange.location }),
+                    gap(spans[i].range, zoneRange).range(of: #"^(?::[0-5]\d)?\s*\(?$"#, options: .regularExpression)
+                        != nil
+                {
+                    spans[i].clock.zone = zone
+                    var range = NSUnionRange(spans[i].range, zoneRange)
+                    if gap(spans[i].range, zoneRange).hasSuffix("("),
+                        source.substring(from: NSMaxRange(range)).hasPrefix(")")
+                    {
+                        range.length += 1
+                    }
+                    spans[i].range = range
+                } else if let i = spans.firstIndex(where: { $0.range.location >= NSMaxRange(zoneRange) }),
+                    leadsClock(gap(zoneRange, spans[i].range))
+                {
+                    spans[i].clock.zone = zone
+                    spans[i].range = NSUnionRange(zoneRange, spans[i].range)
+                }
+            }
+            for i in spans.indices.dropFirst() {
+                let between = gap(spans[i - 1].range, spans[i].range)
+                guard
+                    between.range(of: #"^\s*\#(rangeLink)\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+                else { continue }
+                let zone = spans[i].clock.zone ?? spans[i - 1].clock.zone
+                if spans[i].clock.zone == nil { spans[i].clock.zone = zone }
+                if spans[i - 1].clock.zone == nil { spans[i - 1].clock.zone = zone }
+            }
+            let localOffset = calendar.timeZone.secondsFromGMT(for: base ?? Date())
+            for i in spans.indices where spans[i].clock.zone != nil {
+                if spans[i].clock.zone?.secondsFromGMT() == localOffset { continue }
+                if spans[i].clock.guessed { spans[i].clock.hour %= 12 }
+                spans[i].clock.explicit = true
+                spans[i].clock.guessed = false
+            }
+        }
+        for i in spans.indices { spans[i].clock.passedOver = isPassedOver(spans[i].range, in: source) }
         let invalid = found.contains { $0.form != .digits || !$0.fields[1].isEmpty || !$0.fields[4].isEmpty }
         let incomplete =
             spans.isEmpty && text.contains(":")
@@ -630,7 +1253,7 @@ public struct DoppWhen: Equatable, Sendable {
         return (name, rest)
     }
 
-    public static func parts(_ text: String) -> [String] {
+    public static func parts(_ text: String, splitCommas: Bool = true) -> [String] {
         var out = [String]()
         for line in text.components(separatedBy: "\n") {
             var cur = ""
@@ -653,6 +1276,7 @@ public struct DoppWhen: Equatable, Sendable {
                     {
                         continue
                     }
+                    if word == "a.m" || word == "p.m", ["utc", "gmt"].contains(next) { continue }
                     if word == "a.m" || word == "p.m", !["and", "then", "but"].contains(next),
                         chars[(i + 1)...].first(where: { !$0.isWhitespace })?.isLowercase == true
                             || weekdayNames.contains(String(next.prefix(3)))
@@ -664,7 +1288,7 @@ public struct DoppWhen: Equatable, Sendable {
                 if ("!?~".contains(ch) || (ch == "." && !digit)) && end {
                     out.append(cur)
                     cur = ""
-                } else if ch == "," && end && cur.count > 8 {
+                } else if splitCommas && ch == "," && end && cur.count > 8 {
                     out.append(cur)
                     cur = ""
                 }
@@ -689,6 +1313,31 @@ public struct DoppWhen: Equatable, Sendable {
         return !groups(pattern.head, head).isEmpty && !groups(pattern.rest, rest).isEmpty
     }
 
+    public static func excerpt(_ text: String, limit: Int, around part: String? = nil) -> String {
+        guard let end = text.index(text.startIndex, offsetBy: limit, limitedBy: text.endIndex), end < text.endIndex
+        else { return text }
+        let day = matches(dayForms, in: text).last { ![.greeting, .past, .period, .away, .dayName].contains($0.form) }
+        guard
+            let range = part.flatMap({ text.range(of: $0) })
+                ?? (day?.range ?? matches(clockForms, in: text).last?.range).flatMap({ Range($0, in: text) })
+        else { return String(text[..<end]) }
+        let head = limit >= 400 ? limit / 5 : 0
+        let whole = limit
+        let limit = head > 0 ? limit - head - 1 : limit
+        let before = text[..<range.lowerBound]
+        let after = text[range.lowerBound...]
+        let left = before.reversed().prefix { !".!?\n".contains($0) }.count
+        let right = after.prefix { !".!?\n".contains($0) }.count
+        let lead = left + right <= limit ? min(max(limit / 2, left), limit - right) : limit / 2
+        let start = max(0, min(before.count - lead, text.count - limit))
+        if start <= whole - limit { return String(text.dropFirst(head > 0 ? 0 : start).prefix(whole)) }
+        return (head > 0 ? text.prefix(head) + "\n" : "") + text.dropFirst(start).prefix(limit)
+    }
+
+    private static func marksDeadline(_ text: String) -> Bool {
+        text.range(of: #"까지|\b(?:due|by|until|till|before)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     public static func datedParts(_ text: String, base: Date, calendar: Calendar = .current) -> [String] {
         var dated = [String]()
         var day: String?
@@ -698,47 +1347,91 @@ public struct DoppWhen: Equatable, Sendable {
             if !words.isEmpty {
                 let known = words.contains { $0.date != nil }
                 let elsewhere =
-                    known
-                    && (words.contains { $0.date == calendar.startOfDay(for: base) }
-                        || part.range(
-                            of: #"까지|\b(?:due|by|until|till|before)\b"#,
-                            options: [.regularExpression, .caseInsensitive]) != nil)
+                    known && (words.contains { $0.date == calendar.startOfDay(for: base) } || marksDeadline(part))
                 day = timed || elsewhere ? nil : part
             }
-            if words.isEmpty, timed, let day {
+            if !dated.isEmpty, timed || !words.isEmpty,
+                let marker = part.range(
+                    of: #"^[(]?\s*\#(priorMarker)"#, options: [.regularExpression, .caseInsensitive]),
+                beginsWithSlot(String(part[marker.upperBound...]), base: base, calendar: calendar)
+            {
+                dated[dated.count - 1] += " " + part
+            } else if words.isEmpty, timed, let day {
                 if dated.last == day { dated.removeLast() }
                 dated.append(day + " " + part)
             } else if timed || words.contains(where: { $0.date != nil }) {
                 dated.append(part)
             }
         }
-        return dated.count > 1 ? Array(dated.prefix(4)) : []
+        return dated.count > 1 ? dated : []
+    }
+
+    public static func deadline(_ text: String, base: Date, calendar: Calendar = .current) -> DoppWhen? {
+        let focus = deadlineFocus(text)
+        if !clocks(focus).isEmpty, text.range(of: rangeLink, options: [.regularExpression, .caseInsensitive]) != nil {
+            let spans = readClocks(text, calendar: calendar, base: base).spans
+            if spans.count == 2, let start = resolve(text, base: base, calendar: calendar), start.hasTime,
+                let end = rangeEnd(text, spans: spans, start: start.date, calendar: calendar, base: base)
+            {
+                return DoppWhen(date: end, hasTime: true, guessed: start.guessed && spans[1].clock.guessed)
+            }
+        }
+        return resolve(focus, base: base, calendar: calendar)
     }
 
     public static func deadlineFocus(_ text: String) -> String {
         let whole = text as NSString
         let days = dayWords(text, base: Date(), calendar: .current).map(\.range)
+        let times = readClocks(text).spans.map(\.range)
+        func focusing(_ clock: NSRange) -> String {
+            let result = NSMutableString(string: text)
+            for time in times.reversed() where time.location < clock.location {
+                result.replaceCharacters(in: time, with: " ")
+            }
+            return result as String
+        }
         let until = whole.range(of: "까지")
         if until.location != NSNotFound {
             let named = days.filter { NSMaxRange($0) <= until.location }
-            return named.count > 1 ? whole.substring(from: named[named.count - 1].location) : text
+            if named.count > 1 { return whole.substring(from: named[named.count - 1].location) }
+            if let time = times.last(where: { NSMaxRange($0) <= until.location }) { return focusing(time) }
+            return named.count == 1 && days.contains { $0.location > until.location }
+                ? whole.substring(to: NSMaxRange(until)) : text
         }
-        guard let first = days.first,
+        guard
             let regex = try? NSRegularExpression(
                 pattern: #"\b(?:due|by|until|till|before)\b"#, options: [.caseInsensitive])
         else { return text }
-        for m in regex.matches(in: text, range: NSRange(location: 0, length: whole.length))
-        where NSMaxRange(first) <= m.range.location && days.contains(where: { $0.location >= m.range.location }) {
-            return whole.substring(from: m.range.location)
+        for m in regex.matches(in: text, range: NSRange(location: 0, length: whole.length)) {
+            if let first = days.first,
+                NSMaxRange(first) <= m.range.location && days.contains(where: { $0.location >= m.range.location })
+            {
+                return whole.substring(from: m.range.location)
+            }
+            let clock = times.first { $0.location >= NSMaxRange(m.range) }
+            if let named = days.first(where: { $0.location >= NSMaxRange(m.range) }),
+                let next = days.first(where: { $0.location >= NSMaxRange(named) }),
+                clock.map({ $0.location >= next.location }) ?? true
+            {
+                return whole.substring(
+                    with: NSRange(location: m.range.location, length: next.location - m.range.location))
+            }
+            if let clock { return focusing(clock) }
         }
         return text
     }
 
-    public static func isOwnPromise(_ text: String) -> Bool {
-        let promise = groups(#"([가-힣])게(?:요\b|(?=[ \t]*(?:$|[^가-힣 \t\d])))|[을를할쓸갈올낼줄릴울]게\b"#, text).contains { match in
+    public static func isOwnPromise(_ message: String, base: Date = Date(), calendar: Calendar = .current) -> Bool {
+        let dated = parts(message).filter {
+            writtenDay($0, base: base, calendar: calendar) != nil || !clocks($0).isEmpty
+        }
+        let clause = dated.first(where: marksDeadline) ?? dated.first ?? message
+        let promise = groups(#"([가-힣])게(?:요\b|(?=[ \t]*(?:$|[^가-힣 \t\d])))|[을를할쓸갈올낼줄릴울]게\b"#, clause).contains {
+            match in
             guard let syllable = match[1].unicodeScalars.first else { return true }
             return match[1] != "실" && (syllable.value - 0xAC00) % 28 == 8
         }
+        let text = parts(message, splitCommas: false).first { $0.contains(clause) } ?? clause
         return promise
             || (!groups(
                 #"^\s*(?:(?:ok(?:ay)?|sure|yes|yeah|thanks|thank you)[,.!]?\s+)*(?:I['’]ll|I will|I['’]m going to|let me(?!\s+know))\b"#,

@@ -64,7 +64,7 @@ final class GuardReleasePower {
                 if (bytes.size() + count > 65_536) return null;
                 bytes.write(buffer, 0, count);
             }
-            if (!process.waitFor(100, TimeUnit.MILLISECONDS) || expired.get() || process.exitValue() != 0) return null;
+            if (process.waitFor() != 0 || expired.get()) return null;
             return new String(bytes.toByteArray(), StandardCharsets.UTF_8);
         } catch (java.io.IOException failure) {
             if (expired.get()) return null;

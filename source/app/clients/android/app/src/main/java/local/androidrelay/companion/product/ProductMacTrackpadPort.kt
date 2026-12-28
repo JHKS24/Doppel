@@ -79,8 +79,9 @@ internal class ProductMacTrackpadPort(
         sendInput(MacTrackpadInput(token, "begin")) reply@{ reply ->
             if (closed || token != expectedToken || connection != expectedConnection) return@reply
             acquiring = false
-            inputFailure = if (reply?.ok == true) null else reason(reply?.error)
-            state = state.copy(active = reply?.ok == true, reasonKey = if (reply?.ok == true) null else reason(reply?.error))
+            val failure = if (reply?.ok == true) null else reason(reply?.error)
+            inputFailure = if (reply == null || reply.error == MacControlRemoteError.STALE) null else failure
+            state = state.copy(active = failure == null, reasonKey = failure)
             publish()
             cancelHeartbeat?.invoke(); cancelHeartbeat = null
             if (state.active) cancelHeartbeat = schedule(1000, ::heartbeat)

@@ -10,8 +10,7 @@ struct APIConversation: View {
     @State private var memory = false
     @State private var usage: AIConnection?
     @State private var plan: DoppPlan?
-    @State private var receipt: (text: String, id: UUID?)?
-    @State private var submittingReminder = false
+    @State private var feedback: String?
     let settings: () -> Void
     private var root: ProductRoot? { APIManagerWindow.shared.root }
 
@@ -30,7 +29,7 @@ struct APIConversation: View {
                 }
                 Button {
                     if accounts.clearChat() {
-                        receipt = nil
+                        feedback = nil
                         focused = true
                     }
                 } label: {
@@ -64,9 +63,12 @@ struct APIConversation: View {
                     Label(issue, systemImage: "exclamationmark.triangle.fill").font(.callout)
                         .foregroundStyle(RelayStatusColor.danger).padding(.horizontal, RelayMetrics.Spacing.xxl)
                 }
-                if let receipt {
-                    DoppReminderReceipt(text: receipt.text, undo: receipt.id.map { id in { undoReminder(id) } })
-                        .padding(.horizontal, RelayMetrics.Spacing.xxl)
+                if let receipt = accounts.reminderReceipt {
+                    DoppReminderReceipt(
+                        text: receipt.text, undo: receipt.id.map { id in { undoReminder(id, device: receipt.device) } }
+                    ).padding(.horizontal, RelayMetrics.Spacing.xxl)
+                } else if let feedback {
+                    DoppReminderReceipt(text: feedback, undo: nil).padding(.horizontal, RelayMetrics.Spacing.xxl)
                 }
                 composer(item).padding(RelayMetrics.Spacing.xl)
             } else {
@@ -76,7 +78,8 @@ struct APIConversation: View {
         .frame(minWidth: 406, idealWidth: 540, minHeight: 414, idealHeight: 620)
         .sheet(item: $plan) { draft in
             DoppPlanReview(plan: draft) { added in
-                receipt = (added.isEvent ? L10n.render("캘린더에 추가됨") : L10n.render("미리 알림에 추가됨"), nil)
+                accounts.reminderReceipt = nil
+                feedback = added.isEvent ? L10n.render("캘린더에 추가됨") : L10n.render("미리 알림에 추가됨")
             }
         }
         .sheet(item: $usage) { item in DoppUsagePanel(account: item, accounts: accounts) }
@@ -86,9 +89,10 @@ struct APIConversation: View {
             }
         }
         .onChange(of: accounts.selectedID) { _, _ in
-            receipt = nil
+            feedback = nil
             focused = true
         }
+        .onChange(of: accounts.reminderRequest) { _, _ in feedback = nil }
         .onChange(of: accounts.running, initial: true) { _, busy in if !busy { focused = true } }
     }
 
@@ -111,7 +115,8 @@ struct APIConversation: View {
                                     Task {
                                         let copied = await ClipboardPrivacy.writeReceivedText(
                                             line.text, oneTimeSensitive: true)
-                                        receipt = (copied ? L10n.render("복사했어요.") : L10n.render("복사하지 못했어요."), nil)
+                                        accounts.reminderReceipt = nil
+                                        feedback = copied ? L10n.render("복사했어요.") : L10n.render("복사하지 못했어요.")
                                     }
                                 }
                                 Button(L10n.render("일정 추가"), systemImage: "plus") {
@@ -228,7 +233,7 @@ struct APIConversation: View {
                     }.buttonStyle(RelayActionButtonStyle(prominent: true)).buttonBorderShape(.circle)
                         .disabled(
                             !accounts.running
-                                && (submittingReminder
+                                && (accounts.reminderRequest != nil
                                     || accounts.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         )
                 }
@@ -238,31 +243,23 @@ struct APIConversation: View {
     }
 
     private func submit() {
-        guard !submittingReminder, !accounts.running,
+        guard accounts.reminderRequest == nil, !accounts.running,
             !accounts.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return }
-        receipt = nil
-        accounts.dismissNotice()
+        feedback = nil
         let draft = accounts.draft
-        let chat = accounts.conversationID
         if let root, let request = DoppChatShortcut.request(draft) {
-            submittingReminder = true
-            Task {
-                defer { submittingReminder = false }
-                let (line, id, done) = await DoppChatShortcut.add(request, agent: root.doppAgent)
-                guard accounts.conversationID == chat else { return }
-                if done, accounts.draft == draft { accounts.draft = "" }
-                receipt = (line, id)
-            }
+            accounts.addReminder(request, agent: root.doppAgent, for: root.doppAgent.selected, sent: draft)
             return
         }
+        accounts.reminderReceipt = nil
         accounts.send(extra: attached.isEmpty ? nil : attached.joined(separator: "\n"))
     }
 
-    private func undoReminder(_ id: UUID) {
+    private func undoReminder(_ id: UUID, device: String?) {
         Task {
-            let result = await DoppChatShortcut.undo(id, agent: root?.doppAgent)
-            if receipt?.id == id { receipt = result }
+            let result = await DoppChatShortcut.undo(id, agent: root?.doppAgent, for: device)
+            if accounts.reminderReceipt?.id == id { accounts.reminderReceipt = result }
         }
     }
 

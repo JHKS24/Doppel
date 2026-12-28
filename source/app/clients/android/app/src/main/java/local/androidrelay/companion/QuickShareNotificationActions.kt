@@ -8,6 +8,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
+import android.util.Log
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
@@ -19,6 +21,8 @@ import local.androidrelay.companion.product.ProductConnectionActions
 import local.androidrelay.companion.product.ProductRuntime
 import local.androidrelay.companion.product.ProductSettings
 import local.androidrelay.companion.product.ProductType
+import local.androidrelay.companion.bridge.NativeLANNetwork
+import local.androidrelay.companion.bridge.NativeLANRuntime
 import local.androidrelay.companion.relay.PathManager
 import local.androidrelay.companion.relay.RelayPhoneSessions
 
@@ -56,9 +60,15 @@ object QuickShareNotificationActions {
         Mode.ACTIVE -> ""
     }
 
-    fun route(): String? = when (RelayPhoneSessions.current()?.paths?.kind) {
+    fun route(): String? {
+        val paths = RelayPhoneSessions.current()?.paths ?: return null
+        val kind = paths.kind
+        return route(kind, if (kind == PathManager.Kind.LAN) NativeLANRuntime.networkFor(paths.current) else NativeLANNetwork.NETWORK)
+    }
+
+    internal fun route(kind: PathManager.Kind?, network: NativeLANNetwork): String? = when (kind) {
         PathManager.Kind.USB -> UiText.text("USB로 연결됨")
-        PathManager.Kind.LAN -> UiText.text("같은 Wi-Fi로 연결됨")
+        PathManager.Kind.LAN -> UiText.text(network.connected)
         PathManager.Kind.WIRELESS_ADB -> UiText.text("무선 디버깅으로 연결됨")
         PathManager.Kind.RELAY_DIRECT, PathManager.Kind.RELAY_WSS -> UiText.text("인터넷으로 연결됨")
         null -> null
@@ -77,7 +87,45 @@ object QuickShareNotificationActions {
     }
 
     fun stateKey(context: Context, status: Status, mode: Mode = mode(context)): String =
-        "${status.text}|$mode|${ConnectionDebugging.fingerprint(context)}"
+        stateKey(status, mode, ConnectionDebugging.fingerprint(context),
+            context.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+
+    internal fun stateKey(status: Status, mode: Mode, controls: String, enabled: Boolean): String =
+        if (!enabled) "" else "${status.text}|$mode|$controls" + if (ConnectionBarUpdate.basic) "|basic" else ""
+
+    private fun connectButton(mode: Mode) = when (mode) {
+        Mode.DISCONNECTED -> UiText.text("연결하기", "접은 알림")
+        Mode.PAUSED -> UiText.text("다시 연결", "접은 알림")
+        else -> connectLabel(mode)
+    }
+
+    internal fun bar(context: Context, channel: String, status: Status, openApp: PendingIntent,
+                     mode: Mode = mode(context)): Notification.Builder {
+        val basic = ConnectionBarUpdate.basic
+        val builder = ConnectionBarUpdate.builder(context, channel, basic).setContentTitle(status.text).setContentIntent(openApp)
+        if (!basic) return builder
+            .setStyle(Notification.DecoratedCustomViewStyle())
+            .setCustomContentView(content(context, status, openApp, mode))
+            .setCustomBigContentView(content(context, status, openApp, mode, big = true))
+        builder.basicText()
+        fun add(label: String, intent: PendingIntent) {
+            builder.addAction(Notification.Action.Builder(null, label, intent).build())
+        }
+        if (mode == Mode.ACTIVE) {
+            add(UiText.text("보내기"), sendIntent(context))
+            add(UiText.text("받기", "접은 알림"), receiveIntent(context))
+        } else {
+            add(connectButton(mode), if (mode == Mode.OFF) turnOnIntent(context) else connectionIntent(context, false))
+            add(UiText.text("열기"), openApp)
+        }
+        if (mode != Mode.OFF) add(UiText.text("끄기", "접은 알림"), offIntent(context))
+        return builder
+    }
+
+    private fun Notification.Builder.basicText(first: String = ""): Notification.Builder {
+        val text = "$first ${UiText.text("새로 설치한 뒤라 잠시 간단한 모양으로 보여요.")}".trim()
+        return setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
+    }
 
     fun content(context: Context, status: Status, openApp: PendingIntent, mode: Mode = mode(context), big: Boolean = false): RemoteViews =
         RemoteViews(context.packageName, if (big) R.layout.notification_quick_share_big else R.layout.notification_quick_share).apply {
@@ -95,20 +143,21 @@ object QuickShareNotificationActions {
                 if (big) UiText.text("클립보드 보내기").replaceFirst(' ', '\n') else UiText.text("보내기"),
                 UiText.text("폰 클립보드를 Mac으로 보내기"), sendIntent(context), mode == Mode.ACTIVE)
             action(ink, R.id.notification_receive, R.id.notification_receive_label, R.drawable.ic_notification_receive,
-                if (big) UiText.text("클립보드 받기").replaceFirst(' ', '\n') else UiText.text("받기", "클립보드"),
+                if (big) UiText.text("클립보드 받기").replaceFirst(' ', '\n') else UiText.text("받기", "접은 알림"),
                 UiText.text("Mac 클립보드를 폰으로 받기"), receiveIntent(context), mode == Mode.ACTIVE)
             val turnOn = mode == Mode.OFF
             val connectIcon = if (turnOn) R.drawable.ic_notification_power else R.drawable.ic_notification_connect
             setImageViewResource(R.id.notification_connect_icon, connectIcon)
             val connect = if (turnOn && big) UiText.text("앱 켜기") else connectLabel(mode)
+            val label = if (big) connect else connectButton(mode)
             action(ink, R.id.notification_connect, R.id.notification_connect_label, connectIcon,
-                connect, connect,
+                label, connect,
                 if (turnOn) turnOnIntent(context) else connectionIntent(context, false), mode != Mode.ACTIVE)
             action(ink, R.id.notification_open, R.id.notification_open_label, R.drawable.ic_notification_open,
                 UiText.text("열기"),
                 UiText.format("{0} 열기", local.androidrelay.companion.product.ProductName.app), openApp, true)
             action(ink, R.id.notification_off, R.id.notification_off_label, R.drawable.ic_notification_power,
-                UiText.text(if (big) "앱 끄기" else "끄기"),
+                if (big) UiText.text("앱 끄기") else UiText.text("끄기", "접은 알림"),
                 UiText.format("{0} 끄기", local.androidrelay.companion.product.ProductName.app), offIntent(context), mode != Mode.OFF)
         }
 
@@ -133,7 +182,7 @@ object QuickShareNotificationActions {
         val name = UiText.text(toggle.fullName)
         val asset = if (on) toggle.iconOn else toggle.iconOff
         setImageViewResource(toggle.icon, asset)
-        val label = if (ink.big) UiText.text(if (on) "켜짐" else "꺼짐") else UiText.text(toggle.shortName)
+        val label = if (ink.big) UiText.text(if (on) "켜짐" else "꺼짐") else UiText.text(toggle.shortName, "접은 알림")
         setTextViewText(toggle.labelOn, label); setTextViewText(toggle.labelOff, label)
         setViewVisibility(toggle.labelOn, if (on) View.VISIBLE else View.GONE)
         setViewVisibility(toggle.labelOff, if (on) View.GONE else View.VISIBLE)
@@ -166,9 +215,17 @@ object QuickShareNotificationActions {
             .setAutoCancel(false).build())
     }
 
-    fun refreshStandalone(context: Context) {
+    fun refreshStandalone(context: Context, restoring: Boolean = false) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        if (runCatching { manager.activeNotifications.none { it.id == CONTROL_NOTIFICATION_ID } }.getOrDefault(true)) return
+        val current = runCatching { manager.activeNotifications.firstOrNull { it.id == CONTROL_NOTIFICATION_ID }?.notification }
+            .onFailure { Log.w("ConnectionBar", "Cannot read current controls", it) }.getOrNull() ?: return
+        if (restoring) {
+            if (current.smallIcon?.type != Icon.TYPE_BITMAP) return
+            if (current.flags and Notification.FLAG_AUTO_CANCEL != 0) {
+                PhoneOff.showTurnOnNotice(context)
+                return
+            }
+        }
         val settings = ProductSettings(context)
         if (settings.off) PhoneOff.showNotice(context) else showDisconnected(context, pauseExpired = settings.connected)
     }
@@ -184,21 +241,19 @@ object QuickShareNotificationActions {
         })
         val openApp = PendingIntent.getActivity(context, 735, Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return Notification.Builder(context, CONTROL_CHANNEL)
-            .setSmallIcon(R.drawable.product_notification)
-            .setContentTitle(status.text)
-            .setContentText(text)
-            .setContentIntent(openApp)
-            .setStyle(Notification.DecoratedCustomViewStyle())
-            .setCustomContentView(content(context, status, openApp, mode))
-            .setCustomBigContentView(content(context, status, openApp, mode, big = true))
+        val basic = ConnectionBarUpdate.basic
+        return bar(context, CONTROL_CHANNEL, status, openApp, mode)
+            .apply { if (basic) basicText(if (text == status.detail) "" else "$text.") else setContentText(text) }
             .setShowWhen(false)
             .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
     }
 
     internal fun postStandalone(context: Context, notification: Notification) {
-        runCatching { context.getSystemService(NotificationManager::class.java).notify(CONTROL_NOTIFICATION_ID, notification) }
+        runCatching {
+            context.getSystemService(NotificationManager::class.java).notify(CONTROL_NOTIFICATION_ID, notification)
+            ConnectionBarUpdate.keepStandalone(context)
+        }.onFailure { Log.e("ConnectionBar", "Cannot post or restore controls", it) }
     }
 
     internal fun connectionIntent(context: Context, connectionEnabled: Boolean): PendingIntent =

@@ -187,9 +187,9 @@ internal class HelperPeerInferenceClient(private val rules:HelperRules,private v
         }
         return Fitted(envelope,attachments)
     }
-    suspend fun preview(q:HelperQuestion,history:List<Any>,webSearchEnabled:Boolean):JSONObject {
+    suspend fun preview(q:HelperQuestion,history:List<Any>,webSearchEnabled:Boolean,replay:HelperReplay=HelperReplay()):JSONObject {
         val peer=sync.currentPeer() ?: throw HelperFailure(HelperError.PEER_ROUTE_UNAVAILABLE)
-        return fit(q,history,peer,false,null,HelperReplay(),null,webSearchEnabled).preview()
+        return fit(q,history,peer,false,null,replay,null,webSearchEnabled).preview()
     }
     suspend fun perform(q:HelperQuestion,history:List<Any>,finalOnly:Boolean,outputCeiling:Long?=null,replay:HelperReplay=HelperReplay(),requestBudget:JSONObject?=null,settleAttempts:suspend (Long)->Unit={}):HelperPeerInferenceResult {
         var sent=false;var attemptsUsed:Long?=null
@@ -234,7 +234,7 @@ internal class HelperPeerInferenceClient(private val rules:HelperRules,private v
             val local=e as? HelperFailure
             val peerData=e is org.json.JSONException || e is IllegalArgumentException || e is ClassCastException
             val code=local?.code ?: if(peerData) HelperError.PROVIDER_DATA_UNREADABLE else HelperError.UNEXPECTED_LOCAL_FAILURE
-            val mapped=if(code==HelperError.TOO_LARGE) HelperError.RESPONSE_TOO_LARGE else if(code in setOf(HelperError.UNAVAILABLE,HelperError.WRONG_PEER,HelperError.OFFLINE)) HelperError.PEER_ROUTE_LOST else code
+            val mapped=if(code==HelperError.TOO_LARGE) HelperError.RESPONSE_TOO_LARGE else if(code==HelperError.WRONG_PEER) HelperError.PEER_ROUTE_LOST else code
             if(requestBudget!=null && attemptsUsed!=null) require(attemptsUsed!! in 0..requestBudget.getLong("attemptAllowance"))
             val safe=if(local==null) helperFailureDetail("peer.inference",e,"$.body.result").apply {attemptsUsed?.let {put("attemptsUsed",it)}}
                 else peerFailureDetail(mapped,detail,attemptsUsed)

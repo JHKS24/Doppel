@@ -16,10 +16,13 @@ import java.security.MessageDigest
 class DownloadPublisher(private val context: Context) {
     private val resolver get() = context.contentResolver
     fun checkDestination(manifest: FileManifest) {
-        val folder = manifest.folderToken?.let { local.androidrelay.companion.sharing.PhoneFolder(context, it) }
-        folder?.requireAvailableName(manifest.name)
-        val copies = if (folder == null && Environment.isExternalStorageEmulated()) 2 else 1
+        val copies = if (checkFolder(manifest)) 2 else 1
         if (manifest.size > context.filesDir.usableSpace / copies) throw TransferFailure("space")
+    }
+
+    internal fun checkFolder(manifest: FileManifest): Boolean {
+        val folder = manifest.folderToken?.let { local.androidrelay.companion.sharing.PhoneFolder(context, it) }
+        return (folder == null || folder.onPrimaryStorage) && Environment.isExternalStorageEmulated()
     }
 
     fun publish(manifest: FileManifest, source: File): String {
@@ -58,10 +61,10 @@ class DownloadPublisher(private val context: Context) {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + ProductStorage.receiveFolder(context))
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }) ?: throw UnpublishedFile("space")).toString()
-        override fun isPublished(uri: String): Boolean = queryPending(Uri.parse(uri),
+        override fun publishedUri(uri: String, name: String): String? = queryPending(Uri.parse(uri),
             arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null).use {
                 if (!it.moveToFirst()) throw TransferFailure("not_found")
-                it.getInt(0) == 0
+                if (it.getInt(0) == 0) uri else null
             }
         override fun writeAndVerify(uri: String, manifest: FileManifest, source: File) {
             val fd = resolver.openFileDescriptor(Uri.parse(uri), "rwt") ?: throw TransferFailure("space")
@@ -84,11 +87,12 @@ class DownloadPublisher(private val context: Context) {
             } ?: throw TransferFailure("not_found")
             if (count != manifest.size || digest.digest().joinToString("") { "%02x".format(it) } != manifest.sha256) throw TransferFailure("corrupt")
         }
-        override fun publish(uri: String, manifest: FileManifest) {
+        override fun publish(uri: String, manifest: FileManifest, rememberName: (String) -> Unit): String {
             if (resolver.update(Uri.parse(uri), ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, manifest.name)
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }, null, null) != 1) throw UnpublishedFile("space")
+            return uri
         }
     }
 }

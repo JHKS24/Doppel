@@ -90,6 +90,9 @@ actor BulkFileTransferWorker {
             {
                 try FileManager.default.removeItem(at: staging)
             }
+            if checkpoint.phase == .cancelled, checkpoint.stagingURL != nil {
+                journal.retireOtherDownloads(checkpoint, keeping: saved.key)
+            }
             await state(id, checkpoint.phase)
             return checkpoint.phase
         } catch {
@@ -140,17 +143,35 @@ actor BulkFileTransferWorker {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let transferName = try SharingContract.transferName(url.lastPathComponent)
-        let properties = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard properties.isRegularFile == true, properties.isSymbolicLink != true else {
-            throw TransferContractError.notRegularFile
-        }
-        await state(id, .preparing)
-        let digest = try FileDigest.read(url)
-        if var previous, previous.sha256 != digest.sha256 || previous.size != digest.byteCount {
-            previous.phase = .failed
-            try journal.save(previous, key: key)
-            await state(id, .failed)
-            throw BulkTransferError.sourceChanged
+        let digest: FileDigest
+        do {
+            let properties = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard properties.isRegularFile == true, properties.isSymbolicLink != true else {
+                throw TransferContractError.notRegularFile
+            }
+            await state(id, .preparing)
+            digest = try FileDigest.read(url)
+            if let previous, previous.sha256 != digest.sha256 || previous.size != digest.byteCount {
+                throw BulkTransferError.sourceChanged
+            }
+        } catch {
+            if var previous, [.preparing, .transferring, .paused].contains(previous.phase),
+                !(error is CancellationError)
+            {
+                guard error as? BulkTransferError == .sourceChanged else {
+                    if previous.phase == .transferring {
+                        previous.phase = .paused
+                        try journal.save(previous, key: key)
+                    }
+                    await state(id, .paused)
+                    throw error
+                }
+                previous.phase = .failed
+                try journal.save(previous, key: key)
+                await state(id, .failed)
+                _ = try? await connection.status(V2TransferCancel(transferID: id))
+            }
+            throw error
         }
         var checkpoint =
             previous
@@ -276,7 +297,7 @@ actor BulkFileTransferWorker {
                     try Task.checkCancellation()
                     let count = Int(min(32768, end - sent))
                     let bytes = try handle.read(upToCount: count) ?? Data()
-                    guard bytes.count == count else { throw BulkTransferError.sourceChanged }
+                    guard bytes.count == count else { throw CocoaError(.fileReadUnknown) }
                     let header = try V2BulkHeader(
                         transferID: id, offset: UInt64(sent), length: UInt32(count),
                         sha256: Data(SHA256.hash(data: bytes)))
@@ -406,10 +427,9 @@ actor BulkFileTransferWorker {
         recoverOnce()
         let writer = try journal.access.begin(device)
         defer { journal.access.end(device, token: writer) }
-        guard
-            feature == .files
-                || (feature == .photos && (file.mime.hasPrefix("image/") || file.mime.hasPrefix("video/")))
-        else { throw BulkTransferError.remote(.permission) }
+        guard feature == .files || (feature == .photos && file.mime.isPhotoOrVideoMIMEType) else {
+            throw BulkTransferError.remote(.permission)
+        }
         let key = journal.key(device: device, source: file.id + directory.standardizedFileURL.path)
         let saved = try journal.load(key, allowExpiredTerminal: true)
         let previous = saved?.phase == .failed ? nil : saved
@@ -432,6 +452,7 @@ actor BulkFileTransferWorker {
             ?? FileTransferCheckpoint(
                 id: file.id, device: device, source: file.id,
                 name: file.name, size: file.size, sha256: file.sha256, mime: file.mime, feature: feature)
+        checkpoint.origin = FileTransferOrigin.current ?? checkpoint.origin
         let staging = directory.appendingPathComponent(".android-relay-" + key, isDirectory: true)
         var metrics = DirectFileTransferMetrics()
         func receiveRemaining(_ bound: V2TransferStatus, binding: String, handle: FileHandle?) async throws {
@@ -535,6 +556,7 @@ actor BulkFileTransferWorker {
             } catch BulkTransferError.remote(.not_found) { cleanupPending = false } catch { cleanupPending = true }
             checkpoint.cleanupPending = cleanupPending
             try journal.save(checkpoint, key: key)
+            journal.retireOtherDownloads(checkpoint, keeping: key)
             await state(file.id, .completed)
             return DirectFileReceiveResult(savedURL: saved, metrics: metrics, cleanupPending: cleanupPending)
         }
@@ -546,21 +568,40 @@ actor BulkFileTransferWorker {
         }
         let scope = directory.startAccessingSecurityScopedResource()
         defer { if scope { directory.stopAccessingSecurityScopedResource() } }
-        try ReceivedFileCommit.preflight(directory: directory)
         guard active.insert(key).inserted else { throw BulkTransferError.remote(.busy) }
         defer { active.remove(key) }
         guard checkpoint.effectiveFeature == feature else { throw BulkTransferError.sourceChanged }
         checkpoint.feature = feature
         checkpoint.stagingURL = staging
         checkpoint.transport = connection.transport
+        checkpoint.updated = Date()
         let partial = staging.appendingPathComponent("body.part")
         if checkpoint.offset > 0, checkpoint.savedURL == nil {
             let size = (try? partial.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             if size < checkpoint.offset { checkpoint.offset = 0 }
         }
-        try journal.admitDownload(checkpoint, key: key)
-        try FileManager.default.createDirectory(
-            at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        func recordStorageStop(_ current: FileTransferCheckpoint) async throws {
+            var checkpoint = current
+            checkpoint.phase = checkpoint.offset > 0 ? .paused : .failed
+            await state(file.id, checkpoint.phase)
+            if checkpoint.phase == .failed, FileManager.default.fileExists(atPath: staging.path) {
+                try FileManager.default.removeItem(at: staging)
+            }
+            try journal.save(checkpoint, key: key)
+        }
+        do {
+            try ReceivedFileCommit.preflight(directory: directory)
+            try journal.admitDownload(checkpoint, key: key)
+            try FileManager.default.createDirectory(
+                at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } catch {
+            if previous != nil, checkpoint.savedURL == nil,
+                FileTransferIssue.classify(error, direction: .receive) == .macStorage
+            {
+                try await recordStorageStop(checkpoint)
+            }
+            throw error
+        }
         do {
             await state(file.id, .preparing)
             if checkpoint.savedURL == nil {
@@ -629,7 +670,7 @@ actor BulkFileTransferWorker {
             checkpoint.savedURL = saved
             checkpoint.phase = .completed
             checkpoint.cleanupPending = true
-            try journal.save(checkpoint, key: key)
+            try? journal.save(checkpoint, key: key)
             await state(file.id, .completed)
             var cleanupPending = true
             do {
@@ -637,7 +678,10 @@ actor BulkFileTransferWorker {
                 if result.state == .completed { cleanupPending = false }
             } catch {}
             checkpoint.cleanupPending = cleanupPending
-            try journal.save(checkpoint, key: key)
+            try? journal.save(checkpoint, key: key)
+            if previous != nil || remote.state != .offered || restarting {
+                journal.retireOtherDownloads(checkpoint, keeping: key)
+            }
             return DirectFileReceiveResult(savedURL: saved, metrics: metrics, cleanupPending: cleanupPending)
         } catch {
             if error is CancellationError || Task.isCancelled {
@@ -655,18 +699,25 @@ actor BulkFileTransferWorker {
                 checkpoint.phase = .failed
             } else if (error as? CocoaError)?.code == .fileWriteFileExists {
                 checkpoint.phase = .failed
+            } else if checkpoint.savedURL == nil, FileTransferIssue.classify(error, direction: .receive) == .macStorage
+            {
+                try await recordStorageStop(checkpoint)
+                throw error
             } else if case BulkTransferError.remote(let code) = error, ![.unavailable, .busy].contains(code) {
                 checkpoint.phase = .failed
             } else if ![.cancelling, .cancelled].contains(checkpoint.phase) {
                 checkpoint.phase = .paused
             }
+            if checkpoint.phase == .failed, FileManager.default.fileExists(atPath: staging.path) {
+                try? FileManager.default.removeItem(at: staging)
+            }
             try journal.save(checkpoint, key: key)
             await state(file.id, checkpoint.phase)
-            if checkpoint.phase == .failed, FileManager.default.fileExists(atPath: staging.path) {
-                try FileManager.default.removeItem(at: staging)
-            }
             if checkpoint.phase == .cancelling { throw BulkTransferError.cancellationPending(file.id) }
-            if checkpoint.phase == .cancelled { throw BulkTransferError.cancelled }
+            if checkpoint.phase == .cancelled {
+                journal.retireOtherDownloads(checkpoint, keeping: key)
+                throw BulkTransferError.cancelled
+            }
             throw error
         }
     }

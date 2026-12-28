@@ -228,6 +228,12 @@ public struct HelperMacADBTarget: Equatable, Sendable {
             .map { String(format: "%02x", $0) }.joined()
     }
 
+    public var standingBinding: String {
+        let fields = [installationID, pairingID, deviceID, appPackage, appUserID, remoteShellUID]
+        return SHA256.hash(data: Data(("doppel-helper-adb-standing-v1\n" + fields.joined(separator: "\n")).utf8))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
     func validate() throws {
         let values = [
             installationID, pairingID, deviceID, serial, transport,

@@ -1,4 +1,5 @@
 import AndroidRelayCore
+import AppKit
 import SwiftUI
 
 struct NewMessageSheet: View {
@@ -9,6 +10,7 @@ struct NewMessageSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.externalPhoneLinks) private var links
     @State private var query = ""
+    @State private var releasedNumber: String?
     private var recipient: String? { model.newMessageRecipient.isEmpty ? nil : model.newMessageRecipient }
     @State private var chosenName: (number: String, name: String?)?
     private var recipientName: String? { chosenName?.number == recipient ? chosenName?.name : nil }
@@ -19,12 +21,13 @@ struct NewMessageSheet: View {
         MessageContactsNotice.resolve(
             loadState: model.contactsLoadState,
             contactsReady: connection.visible.contactsReady, callsAllowed: connection.visible.callsAllowed,
-            pagingAvailable: model.messagePagingAvailable, capabilitiesKnown: model.threadsLoadState == .loaded,
+            pagingAvailable: model.messageContactsAvailable, capabilitiesKnown: model.threadsLoadState == .loaded,
             connected: connection.visible.access.connected)
     }
     private func updateCandidates(_ contacts: [ProductContact]? = nil) {
         let selected = contacts != nil && candidates.indices.contains(candidateIndex) ? candidates[candidateIndex] : nil
-        candidates = MessageRecipientSuggestions.candidates(contacts ?? model.contacts, query: query)
+        candidates = MessageRecipientSuggestions.candidates(
+            contacts ?? model.contacts, query: query, country: model.phoneNumberCountryISO)
         if let selected {
             candidateIndex = candidates.firstIndex { $0.id == selected.id && $0.number == selected.number } ?? -1
         }
@@ -42,6 +45,7 @@ struct NewMessageSheet: View {
                             Text(recipient).monospacedDigit().textSelection(.enabled)
                         }.help(recipient)
                         Button {
+                            releasedNumber = recipient
                             query = recipient
                             clearRecipient()
                         } label: {
@@ -54,41 +58,28 @@ struct NewMessageSheet: View {
                 } else {
                     TextField(L10n.render("이름 또는 번호"), text: $query)
                         .textFieldStyle(.roundedBorder).onSubmit { chooseCandidate() }
-                        .onMoveCommand { direction in
-                            if direction == .down {
-                                candidateIndex = min(max(0, candidates.count - 1), candidateIndex + 1)
-                            }
-                            if direction == .up { candidateIndex = max(0, candidateIndex - 1) }
-                            if candidates.indices.contains(candidateIndex) {
-                                announceGuide(candidates[candidateIndex].title)
-                            }
+                        .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+                            let editor = NSApp.currentEvent?.window?.firstResponder as? NSTextView
+                            guard !candidates.isEmpty, editor?.hasMarkedText() != true,
+                                key.modifiers.isDisjoint(with: [.command, .control, .option, .shift])
+                            else { return .ignored }
+                            candidateIndex = min(
+                                candidates.count - 1, max(0, candidateIndex + (key.key == .downArrow ? 1 : -1)))
+                            announceGuide(candidates[candidateIndex].title)
+                            return .handled
                         }
                 }
             }
-            if recipient == nil {
-                VStack(spacing: RelayMetrics.Spacing.xxs) {
-                    ForEach(Array(candidates.enumerated()), id: \.element.id) { index, candidate in
-                        Button {
-                            choose(number: candidate.number, name: candidate.contact?.name)
-                        } label: {
-                            HStack {
-                                if let contact = candidate.contact {
-                                    ContactAvatar(name: contact.name, size: RelayMetrics.Size.compactRow)
-                                }
-                                Text(candidate.title)
-                                Spacer()
-                                if let contact = candidate.contact {
-                                    Text(
-                                        RecentGroup.displayNumber(contact.number, country: model.phoneNumberCountryISO)
-                                    ).foregroundStyle(.secondary)
-                                }
-                            }.padding(RelayMetrics.Spacing.m).contentShape(Rectangle())
-                                .background(
-                                    index == candidateIndex ? Color.accentColor.opacity(0.1) : .clear,
-                                    in: RoundedRectangle(cornerRadius: RelayMetrics.Radius.small))
-                        }.buttonStyle(.plain).accessibilityAddTraits(index == candidateIndex ? .isSelected : [])
+            if recipient == nil, !candidates.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    candidateRows
+                    ScrollViewReader { scroll in
+                        ScrollView { candidateRows }.id(query)
+                            .onChange(of: candidateIndex) { _, index in
+                                if candidates.indices.contains(index) { scroll.scrollTo(candidates[index].id) }
+                            }
                     }
-                }
+                }.frame(maxHeight: RelayMetrics.Size.messageSheetHeight).layoutPriority(1)
             }
             if invalid || model.messageSendFailure == .identity {
                 Text(invalid ? L10n.render("이름을 선택하거나 올바른 전화번호를 입력해 주세요.") : L10n.render("번호를 확인하지 못해 보내지 않았어요."))
@@ -120,11 +111,14 @@ struct NewMessageSheet: View {
                 }
             }
             Spacer(minLength: RelayMetrics.Spacing.l)
-            MessageComposer(model: model, isNewMessage: true, recipientReady: recipient != nil) {
+            let typed = MessageRecipientSuggestions.singleTypedRecipient(
+                candidates, query: query, released: releasedNumber)
+            MessageComposer(model: model, isNewMessage: true, recipientReady: recipient != nil || typed != nil) {
+                if recipient == nil, let typed { choose(number: typed.number, name: typed.contact?.name) }
                 guard let recipient else { return }
                 let subscription = model.newMessageSubscriptionID
                 let pending = links?.pendingMessage
-                Task {
+                model.onSamePhone {
                     guard await model.sendNewMessage(to: recipient), model.newMessageRecipient == recipient,
                         model.newMessageSubscriptionID == subscription, model.newMessageDraft.isEmpty,
                         model.newMessageAttachments.fileURL == nil
@@ -150,7 +144,8 @@ struct NewMessageSheet: View {
             minWidth: RelayMetrics.Size.messageSheetMinimum, idealWidth: RelayMetrics.Size.messageSheetIdeal,
             minHeight: RelayMetrics.Size.messageSheetHeight
         )
-        .onChange(of: query) { _, _ in
+        .onChange(of: query) { _, query in
+            if query != releasedNumber { releasedNumber = nil }
             candidateIndex = 0
             invalid = false
             updateCandidates()
@@ -163,12 +158,37 @@ struct NewMessageSheet: View {
             applyInitialRecipient(number)
         }
         .onReceive(model.$contacts) { updateCandidates($0) }
+        .onChange(of: model.phoneNumberCountryISO) { _, _ in updateCandidates() }
         .staysWhenChanged(query)
-        .task(id: model.messagePagingAvailable) { await model.refreshContacts() }
+        .task(id: model.messageContactsAvailable) { await model.refreshContacts() }
         .onDisappear {
             model.composeNumber = nil
             links?.discardRejectedMessage()
             model.writeTypedDrafts()
+        }
+    }
+    private var candidateRows: some View {
+        LazyVStack(spacing: RelayMetrics.Spacing.xxs) {
+            ForEach(Array(candidates.enumerated()), id: \.element.id) { index, candidate in
+                Button {
+                    choose(number: candidate.number, name: candidate.contact?.name)
+                } label: {
+                    HStack {
+                        if let contact = candidate.contact {
+                            ContactAvatar(name: contact.name, size: RelayMetrics.Size.compactRow)
+                        }
+                        Text(candidate.title)
+                        Spacer()
+                        if let contact = candidate.contact {
+                            Text(RecentGroup.displayNumber(contact.number, country: model.phoneNumberCountryISO))
+                                .foregroundStyle(.secondary)
+                        }
+                    }.padding(RelayMetrics.Spacing.m).contentShape(Rectangle())
+                        .background(
+                            index == candidateIndex ? Color.accentColor.opacity(0.1) : .clear,
+                            in: RoundedRectangle(cornerRadius: RelayMetrics.Radius.small))
+                }.buttonStyle(.plain).accessibilityAddTraits(index == candidateIndex ? .isSelected : [])
+            }
         }
     }
     private func applyInitialRecipient(_ input: String) {

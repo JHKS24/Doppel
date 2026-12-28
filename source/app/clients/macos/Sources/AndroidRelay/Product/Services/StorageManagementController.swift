@@ -97,33 +97,41 @@ enum StorageCachePolicy {
             }
         }
         do {
-            let next = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
-            }
-            guard !Task.isCancelled, revision == scanRevision, !isBusy else { return }
+            let next = try await task.value
+            guard revision == scanRevision, !isBusy else { return }
             if snapshot != next { snapshot = next }
             sampledAt = uptime()
         } catch is CancellationError {
+            return
         } catch {
-            if revision == scanRevision, !Task.isCancelled {
+            if revision == scanRevision {
                 usageFailure = L10n.render("저장소 작업을 완료하지 못했어요")
             }
         }
+    }
+    private func invalidateUsage() {
+        scanRevision += 1
+        sampledAt = nil
+        scanTask?.cancel()
+    }
+    private func refreshAfterChange() async {
+        if scanTask != nil { refreshAfterScan = true } else { await refresh() }
+    }
+    func clearHistory(_ monitor: ResourceMonitorController) async {
+        await monitor.clearHistory()
+        invalidateUsage()
+        await refreshAfterChange()
     }
     private func run(_ work: () async throws -> Void) async {
         guard !isBusy else { return }
         isBusy = true
         failure = nil
-        scanRevision += 1
-        sampledAt = nil
-        scanTask?.cancel()
+        invalidateUsage()
         do { try await work() } catch PreviewDiskCache.Failure.occupied {
             failure = L10n.render("이미 미리보기 캐시가 있어요. 다른 폴더를 선택해 주세요.")
         } catch { failure = L10n.render("저장소 작업을 완료하지 못했어요") }
         isBusy = false
-        if scanTask != nil { refreshAfterScan = true } else { await refresh() }
+        await refreshAfterChange()
     }
     private func configure(limit: Int, automatic: Bool, days: Int) async {
         await run {

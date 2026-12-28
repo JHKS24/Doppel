@@ -4,9 +4,10 @@ import Combine
 import Foundation
 
 struct ConversationDraft<Attachment> {
+    var recipient: String?
     var text = ""
     var attachment: Attachment?
-    var subscriptionID = ""
+    var subscriptionID: String?
 }
 
 struct ConversationDraftStore<Attachment> {
@@ -45,9 +46,17 @@ struct PhoneSeenState: Codable, Equatable {
         }
         return thread.updatedAtEpochMilliseconds > marker.timestamp ? .uncertain : .seen
     }
-    mutating func markSeen(_ thread: AndroidMessageThread, device: String) {
-        threads[device, default: [:]][thread.id] = Thread(
-            timestamp: thread.updatedAtEpochMilliseconds, unread: thread.unreadCount)
+    @discardableResult mutating func markSeen(
+        _ thread: AndroidMessageThread, device: String, through time: Int64? = nil
+    ) -> Bool {
+        let marker = Thread(timestamp: time ?? thread.updatedAtEpochMilliseconds, unread: thread.unreadCount)
+        if let seen = threads[device]?[thread.id],
+            seen.timestamp > marker.timestamp || (seen.timestamp == marker.timestamp && seen.unread >= marker.unread)
+        {
+            return false
+        }
+        threads[device, default: [:]][thread.id] = marker
+        return true
     }
     mutating func reconcile(_ snapshots: [AndroidMessageThread], device: String, complete: Bool = false) {
         if complete, let previous = threads[device] {
@@ -55,7 +64,9 @@ struct PhoneSeenState: Codable, Equatable {
             threads[device] = previous.filter { present.contains($0.key) }
         }
         for thread in snapshots {
-            if var seen = threads[device]?[thread.id], thread.unreadCount < seen.unread {
+            if var seen = threads[device]?[thread.id], thread.updatedAtEpochMilliseconds >= seen.timestamp,
+                thread.unreadCount < seen.unread
+            {
                 seen.unread = thread.unreadCount
                 threads[device]?[thread.id] = seen
             }
@@ -105,13 +116,15 @@ enum PhoneRecipient {
         value.filter { $0.isASCII && ($0.isNumber || $0 == "+" || $0 == "*" || $0 == "#") }
     }
     static func validated(_ value: String, forMessage: Bool = true) -> String? {
-        let allowed = CharacterSet(charactersIn: forMessage ? "+0123456789" : "+0123456789*#")
+        let allowed = CharacterSet(charactersIn: forMessage ? "+#0123456789" : "+0123456789*#")
         let trimmed = PhoneNumberFormatting.withoutDisplayFormatting(
             value.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !trimmed.isEmpty, trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
         let number = normalized(trimmed)
         let digits = number.filter(\.isNumber).count
-        guard (3...20).contains(digits), !number.dropFirst().contains("+") else { return nil }
+        guard (3...20).contains(digits), !number.dropFirst().contains("+"),
+            !forMessage || !number.dropFirst().contains("#")
+        else { return nil }
         return number
     }
     static func searchNumber(_ query: String) -> String {
@@ -143,4 +156,5 @@ struct LocalOutgoingMessage: Identifiable, Equatable {
     let attachmentName: String?
     var state: State = .sending
     var providerID: String?
+    var providerPresent: Bool?
 }

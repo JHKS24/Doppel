@@ -42,10 +42,9 @@ struct FileTransferRestoration {
             issue: row.recoveryFailure == .unknownTransport
                 ? .missingRoute : issue(row.failure, direction: value.direction))
         value.state = FileReceiveTransfer.state(value.status)
-        if case .refused(let reason) = row.recoveryFailure { value.failure = reason.message(value.direction) }
-        if row.recoveryFailure == .changedDevice {
-            value.failure = FileTransferIssue.connectionChanged.message(value.direction)
-        }
+        if case .refused(let reason) = row.recoveryFailure { value.recoveryIssue = reason }
+        if row.recoveryFailure == .changedDevice { value.recoveryIssue = .connectionChanged }
+        if row.recoveryFailure == .unavailable { value.recoveryIssue = .stalled }
         value.savedURL = row.result ?? checkpoint.savedURL
         value.resumable = checkpoint.transport != nil
         value.running = row.displayedPhase == .transferring
@@ -189,10 +188,15 @@ extension ProductRoot {
                 }, state: { _, _ in })
         }
         try validateOwner()
-        if let url = result.url, checkpoint.mime.hasPrefix("image/") || checkpoint.mime.hasPrefix("video/") {
+        if let url = result.url, checkpoint.mime.isPhotoOrVideoMIMEType {
             result.registration = await savedPhotos.recordAndWait(url, mime: checkpoint.mime, deviceID: row.deviceID)
         }
         try validateOwner()
+        if !checkpoint.needsRemoteCleanup, let url = result.url, let origin = checkpoint.origin {
+            recentContent.receiveQueue.receipts.recorded(
+                FileReceiptKey(deviceID: row.deviceID, itemID: origin.item),
+                revision: origin.revision, sha256: checkpoint.sha256, url: url)
+        }
         if !plan.receiving, result.phase == .completed { recentContent.fileWasSent(plan.source, device: row.deviceID) }
         return result
     }

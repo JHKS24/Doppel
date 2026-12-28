@@ -134,7 +134,7 @@ enum ClipboardReceiveResult: Equatable, Sendable {
         case .directionOff: L10n.render("폰 → Mac 공유가 꺼져 있어요")
         case .sharingOff: L10n.render("폰에서 클립보드 공유를 켜 주세요")
         case .disconnected: L10n.render("폰이 연결되면 가져올 수 있어요")
-        case .nothingToReceive: L10n.render("폰에 가져올 복사 내용이 없어요")
+        case .nothingToReceive: L10n.render("새 내용을 받지 못했어요")
         case .changedOnMac: L10n.render("가져오는 사이 Mac에서 새로 복사해 덮어쓰지 않았어요")
         case .timeout: L10n.render("폰이 응답하지 않아 가져오지 못했어요")
         case .failed: L10n.render("폰 클립보드를 가져오지 못했어요")
@@ -179,6 +179,7 @@ struct ClipboardReceiveTracker: Equatable, Sendable {
         return id
     }
     mutating func reset() { phase = .idle }
+    func tracks(_ request: UUID) -> Bool { isActive && requestID == request }
 
     mutating func started(_ start: ClipboardReceiveStart) -> String? {
         guard phase != .idle else { return nil }
@@ -194,7 +195,7 @@ struct ClipboardReceiveTracker: Equatable, Sendable {
     }
 
     mutating func finished(_ completion: ClipboardReceiveCompletion, request: UUID) -> String? {
-        guard phase != .idle, request == requestID else { return nil }
+        guard tracks(request) else { return nil }
         phase = .idle
         return ClipboardReceiveResult(completion)?.text
     }

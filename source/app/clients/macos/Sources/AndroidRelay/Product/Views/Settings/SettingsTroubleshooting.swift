@@ -62,12 +62,14 @@ struct SettingsTroubleshooting: View {
 
     private func openScene(motion: Bool) {
         guard !openingScene, service.isConnected, let device = service.status?.deviceID else { return }
+        let epoch = service.identityEpoch
         let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let requestID = UUID().uuidString.lowercased()
         openingScene = true
         sceneSummary = L10n.render("폰 진단 화면 여는 중")
         Task { @MainActor in
             defer { openingScene = false }
+            let opened: LatencyProbeStartReply?
             do {
                 let reply: LatencyProbeStartReply = try await service.request(
                     "latencyProbeStart",
@@ -75,10 +77,12 @@ struct SettingsTroubleshooting: View {
                     target: device, requestID: requestID)
                 try reply.validate(deviceID: device, nonce: nonce, motion: motion)
                 guard service.isConnected, service.status?.deviceID == device else { throw ProductError.changedDevice }
-                sceneSummary = LatencyProbeOpenPresentation.summary(visible: reply.visible)
+                opened = reply
             } catch {
-                sceneSummary = L10n.render("측정 화면을 열지 못했어요. 연결과 화면 권한을 확인해 주세요.")
+                opened = nil
             }
+            sceneSummary = LatencyProbeOpenPresentation.summary(
+                opened, requestedEpoch: epoch, currentEpoch: service.identityEpoch)
         }
     }
 }
@@ -113,6 +117,12 @@ private struct DiagnosticRoutes: View {
 }
 
 enum LatencyProbeOpenPresentation {
+    static func summary(_ reply: LatencyProbeStartReply?, requestedEpoch: Int, currentEpoch: Int) -> String {
+        guard requestedEpoch == currentEpoch else { return "" }
+        guard let reply else { return L10n.render("측정 화면을 열지 못했어요. 연결과 화면 권한을 확인해 주세요.") }
+        return summary(visible: reply.visible)
+    }
+
     static func summary(visible: Bool?) -> String {
         switch visible {
         case true?: L10n.render("진단 화면이 열렸어요. 5분 뒤 자동으로 닫혀요.")
@@ -178,10 +188,14 @@ struct SettingsClipboardCaptureSection: View {
 
     var body: some View {
         if service.isConnected, let background = service.status?.clipboardBackground,
-            let state = background.captureState
+            let title = service.clipboardDetection?.title
+                ?? background.captureState.map(ClipboardCaptureStatePresentation.title)
         {
             Section(L10n.render("폰 복사 감지")) {
-                LabeledContent(L10n.render("상태"), value: ClipboardCaptureStatePresentation.title(state))
+                LabeledContent(L10n.render("상태"), value: title)
+                if let guidance = service.clipboardDetection?.guidance {
+                    Text(guidance).font(.callout).foregroundStyle(RelayStatusColor.supporting)
+                }
                 if let last = ClipboardCaptureStatePresentation.lastSuccess(background, now: Date()) {
                     LabeledContent(L10n.render("마지막 감지"), value: last)
                 }

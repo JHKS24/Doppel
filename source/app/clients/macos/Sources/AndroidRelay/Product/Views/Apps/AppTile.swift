@@ -19,6 +19,7 @@ struct AppTile: View {
     let showsError: Bool
     let canLaunch: Bool
     let developer: Bool
+    var isConnected = true
     var failureDetail: String? = nil
     var progressDetail: String? = nil
     let select: () -> Void
@@ -27,7 +28,7 @@ struct AppTile: View {
 
     var body: some View {
         VStack(spacing: RelayMetrics.Spacing.m) {
-            AppTileIcon(app: app, deviceID: deviceID, collection: collection)
+            AppTileIcon(app: app, deviceID: deviceID, isConnected: isConnected, collection: collection)
                 .overlay {
                     if isOpening {
                         RoundedRectangle(cornerRadius: RelayMetrics.Radius.card).fill(.regularMaterial)
@@ -101,6 +102,7 @@ private struct AppIconIdentity: Hashable {
     let deviceID: String?
     let package: String
     let revision: String?
+    let isConnected: Bool
 }
 
 struct AppIconPublication: Equatable {
@@ -124,6 +126,7 @@ struct AppIconPublication: Equatable {
 private struct AppTileIcon: View {
     let app: AndroidApplication
     let deviceID: String?
+    let isConnected: Bool
     let collection: ProductCollections
     @State private var icon: NSImage?
     @State private var visible = false
@@ -146,11 +149,14 @@ private struct AppTileIcon: View {
             publication = next
             if visible { icon = next.retainedImage(previous: icon) }
         }
-        .task(id: AppIconIdentity(deviceID: deviceID, package: app.packageName, revision: app.iconRevision)) {
+        .task(
+            id: AppIconIdentity(
+                deviceID: deviceID, package: app.packageName, revision: app.iconRevision, isConnected: isConnected)
+        ) {
             visible = true
             icon = collection.icons[app.packageName]
             guard deviceID != nil else { return }
-            await collection.loadIcon(app.packageName)
+            await collection.loadVisibleAppIcon(app.packageName)
         }
         .onDisappear {
             visible = false

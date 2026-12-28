@@ -129,7 +129,14 @@ internal class BoundedRelayWebSocket private constructor(
     }
     override fun onReadMessage(text: String) { listener.onMessage(this,text) }
     override fun onReadMessage(bytes: ByteString) { listener.onMessage(this,bytes) }
-    override fun onReadPing(payload: ByteString) { offer(Outbound(10,payload)) }
+    override fun onReadPing(payload: ByteString) {
+        synchronized(lock) {
+            if (retired || closing || remoteClose != null) return
+            queue.filter { it.opcode == 10 }.forEach { queue.remove(it); queuedBytes -= it.bytes.size; queuedFrames-- }
+            queue.addFirst(Outbound(10,payload)); queuedBytes += payload.size; queuedFrames++
+            drain()
+        }
+    }
     override fun onReadPong(payload: ByteString) {}
     override fun onReadClose(code: Int, reason: String) {
         val replyCode = if (code == 1005) 1000 else code

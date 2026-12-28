@@ -5,12 +5,19 @@ import Foundation
 import SwiftUI
 
 extension ProductRoot {
+    var willMoveIncomingCallAudio: Bool {
+        phone.overlayPreferences.listenOnMac && pairings.main?.bluetoothID != nil
+    }
+
     func answerOnMac() async {
         let epoch = mainEpoch
         let identity = phone.callState.identity
         let session = phone.callSessionID
-        guard phone.callState.isRinging, service.allows(.calls), !connectedExternalPhoneHeadset,
-            await phone.answerUsingPhoneControl(), phone.overlayPreferences.listenOnMac, mainEpoch == epoch,
+        let headset = connectedExternalPhoneHeadset
+        guard phone.callState.isRinging, service.allows(.calls),
+            await phone.answerUsingPhoneControl(), !headset, !connectedExternalPhoneHeadset,
+            isPhone ? phone.overlayPreferences.listenOnMac : willMoveIncomingCallAudio,
+            mainEpoch == epoch,
             phone.callState.identity == identity, phone.callSessionID == session
         else { return }
         await moveCallAudioToMac()
@@ -108,14 +115,10 @@ extension ProductRoot {
                 }
                 await RelayUserNotifications.shared.postIncomingCall(
                     caller: contactName ?? number, sessionID: session,
-                    control: .current(state: phone.callState, capabilities: service.status?.callCapabilities),
-                    phoneHeadset: connectedExternalPhoneHeadset)
+                    control: .current(state: phone.callState, capabilities: service.status?.callCapabilities))
             }
         }
-        if newlyRinging, phone.overlayPreferences.listenOnMac, service.allows(.calls), pairings.main?.bluetoothID != nil
-        {
-            prepareBluetooth().refresh()
-        }
+        if newlyRinging, willMoveIncomingCallAudio, service.allows(.calls) { prepareBluetooth().refresh() }
         guard state.isRinging, service.allows(.calls) else {
             if !incomingCallPanel.isPreview { incomingCallPanel.dismiss() }
             incomingProfileKey = nil
@@ -155,7 +158,7 @@ extension ProductRoot {
             ? .phoneHeadset : (bluetooth?.panelUsesMacAudio == true ? .mac : .phone)
         let presentation = IncomingCallPresentation(
             route: route, callsAllowed: service.allows(.calls),
-            controlReady: state.controlReady, listenOnMac: phone.overlayPreferences.listenOnMac,
+            controlReady: state.controlReady, listenOnMac: willMoveIncomingCallAudio,
             preparingAudio: phone.preparingMacAudio,
             actionPending: phone.callActionPending,
             control: CallControlAvailability.current(state: state, capabilities: service.status?.callCapabilities),
@@ -183,16 +186,29 @@ extension ProductRoot {
     }
 
     private var freshPhoneAudio: ProductBluetoothAudio? {
-        if let audio = phone.callState.bluetoothAudio, audio.fieldsV2?.isFresh == true { return audio }
-        guard let audio = service.status?.bluetoothAudio, audio.fieldsV2?.isFresh == true else { return nil }
-        return audio
+        Self.freshPhoneAudio(call: phone.callState.bluetoothAudio, status: service.status?.bluetoothAudio)
+    }
+
+    static func freshPhoneAudio(call: ProductBluetoothAudio?, status: ProductBluetoothAudio?) -> ProductBluetoothAudio?
+    {
+        let current = call?.fieldsV2
+        let device = status?.fieldsV2
+        if let current, let device, current.sourceEpoch == device.sourceEpoch,
+            let read = Int64(current.revision), let reported = Int64(device.revision), read != reported
+        {
+            return read > reported ? (current.confirms("hfp") ? call : nil) : (device.confirms("hfp") ? status : nil)
+        }
+        return current?.confirms("hfp") == true ? call : device?.confirms("hfp") == true ? status : nil
     }
 
     var connectedExternalPhoneHeadset: Bool {
         let own = bluetooth?.localAdapterAddress.map(HandsFreeConnectionPolicy.normalizedAddress)
-        return freshPhoneAudio?.devices.contains {
+        let audio = freshPhoneAudio
+        return audio?.devices.contains {
             HandsFreeConnectionPolicy.normalizedAddress($0.address) != own
-                && ($0.profiles.contains("hfp") || $0.profiles.contains("le_audio"))
+                && $0.profiles.contains {
+                    ["hfp", "le_audio"].contains($0) && audio?.fieldsV2?.confirms($0) == true
+                }
         } == true
     }
 
@@ -239,7 +255,10 @@ extension ProductRoot {
         controller.onMainBluetoothSelected = { [weak self] address in
             guard let self, let id = pairings.main?.id else { return }
             Task {
-                do { try await pairings.update { $0.setBluetooth(address, for: id) } } catch { service.report(error) }
+                do {
+                    try await pairings.update { $0.setBluetooth(address, for: id) }
+                    bluetooth?.setAutomaticConnectionEnabled(callAudioAllowed)
+                } catch { service.report(error) }
             }
         }
         controller.$audioState.removeDuplicates().sink { [weak self] state in
@@ -248,10 +267,19 @@ extension ProductRoot {
         controller.$failure.removeDuplicates().sink { [weak self] failure in
             self?.phone.callAudioFailure = failure
         }.store(in: &subscriptions)
-        controller.requestPhoneAnswer = { [weak phone] in Task { await phone?.answerIncomingCall() } }
-        controller.requestPhoneEnd = { [weak phone] in Task { await phone?.endCall() } }
+        controller.requestPhoneAnswer = { [weak phone] in
+            phone?.onSamePhone { [weak phone] in await phone?.answerIncomingCall() }
+        }
+        controller.requestPhoneEnd = { [weak phone] in phone?.onSamePhone { [weak phone] in await phone?.endCall() } }
         bluetooth = controller
+        controller.setAutomaticConnectionEnabled(callAudioAllowed)
         return controller
+    }
+
+    private var callAudioAllowed: Bool {
+        let policy = preferences.policy
+        return willMoveIncomingCallAudio && policy.connectionPermitted && policy.permits(.calls)
+            && service.status?.policy["calls"] != false
     }
 
     func updateBluetoothLifecycle(createIfEnabled: Bool = false) {
@@ -259,11 +287,7 @@ extension ProductRoot {
             guard let self else { return }
             reconcileIncomingCall(phone.callState)
         }
-        let policy = preferences.policy
-        let enabled =
-            phone.overlayPreferences.listenOnMac && pairings.main?.bluetoothID != nil && policy.connectionPermitted
-            && policy.permits(.calls)
-            && service.status?.policy["calls"] != false
+        let enabled = callAudioAllowed
         if !isPhone { installCallAudioOwner() }
         if enabled, createIfEnabled, !isPhone {
             prepareBluetooth().setAutomaticConnectionEnabled(true)

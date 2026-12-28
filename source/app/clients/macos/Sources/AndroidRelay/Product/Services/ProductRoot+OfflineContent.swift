@@ -2,6 +2,12 @@ import AndroidRelayCore
 import Combine
 import Foundation
 
+extension ContentSyncSettingsCoordinator {
+    func disconnectedContentLine(fallback: Bool) -> LocalizedContent {
+        displayedValue(.automaticContentSync, fallback: fallback) ? "연결되면 업데이트" : "자동 업데이트 꺼짐"
+    }
+}
+
 extension ProductRoot {
     var contentDownloadDecision: ContentDownloadPolicy.Decision {
         var effective = preferences.policy
@@ -91,10 +97,7 @@ extension ProductRoot {
                 guard current(), !Task.isCancelled else { return }
                 self.offlineContentHydratedDevice = device
                 self.offlineContentStorageError = self.pendingOfflineWrites[device] == nil ? nil : "콘텐츠를 저장하지 못했어요."
-                let histories = self.phone.completedOfflineHistories()
-                if snapshot?.phone.histories != histories {
-                    self.phone.emitOfflineContent(.init(histories: histories), device: device)
-                }
+                self.phone.persistRestoredMessages(snapshot?.phone, device: device)
             }, failed: { [weak self] in self?.offlineContentStorageError = "저장한 콘텐츠를 읽지 못했어요." })
         if current() {
             if restoredSnapshot { reconcileOfflineContent() } else { scheduleOfflineContentWake() }
@@ -139,6 +142,7 @@ extension ProductRoot {
         guard pairings.main?.deviceID == device, pairings.main?.cleanupPending != true else { return }
         var phone = phone
         if offlineContentHydratedDevice != device, phone?.threads?.isEmpty != true {
+            if phone?.threads != nil, self.phone.hasPartialPagedThreads { return }
             phone?.historiesAreAuthoritative = false
         }
         pendingOfflineWrites[device, default: .init()].append(.init(phone: phone, recent: recent))
@@ -171,11 +175,14 @@ extension ProductRoot {
             }
         }
     }
+    private static let contentUpdateFailure: LocalizedContent = "일부 콘텐츠를 업데이트하지 못했어요."
+
     private var automaticContentLine: LocalizedContent {
         switch contentDownloadDecision {
         case .allowed: "자동 업데이트 켜짐"
         case .disabled: "자동 업데이트 꺼짐"
-        case .disconnected: "연결되면 업데이트"
+        case .disconnected:
+            contentSyncSettings.disconnectedContentLine(fallback: preferences.policy.automaticContentSync)
         case .cellular: "폰 데이터에서 자동 업데이트 대기"
         case .metered: "데이터 제한 네트워크에서 자동 업데이트 대기"
         case .unknown: "네트워크 확인 중"
@@ -202,7 +209,11 @@ extension ProductRoot {
             return
         }
         let line = automaticContentLine
-        if offlineContentActivity.key != line.key { offlineContentActivity = line }
+        if offlineContentActivity.key != line.key,
+            !service.isConnected || offlineContentActivity.key != Self.contentUpdateFailure.key
+        {
+            offlineContentActivity = line
+        }
         guard allowed, let status, pairings.main?.deviceID == status.deviceID else {
             offlineContentSyncKey = nil
             return
@@ -254,7 +265,7 @@ extension ProductRoot {
                         guard service.allows(kind == .photos ? .photos : .files),
                             offlineContentRecovery.catalogIsDue(kind.rawValue, userInitiated: userInitiated)
                         else { continue }
-                        await recentContent.refresh(kind, keepingLoaded: true)
+                        await recentContent.refresh(kind, keepingLoaded: true, everyLoadedPage: userInitiated)
                         if epoch == offlineContentEpoch, !Task.isCancelled, recentContent.loadErrors[kind] == nil {
                             offlineContentRecovery.catalogSucceeded(kind.rawValue)
                         }
@@ -285,11 +296,9 @@ extension ProductRoot {
             offlineContentRetryAfter = offlineContentRecovery.now().addingTimeInterval(30)
         }
         offlineContentActivity =
-            !service.isConnected
-            ? "연결되면 업데이트"
-            : Task.isCancelled
-                ? automaticContentLine
-                : failed ? "일부 콘텐츠를 업데이트하지 못했어요." : ""
+            !service.isConnected || Task.isCancelled
+            ? automaticContentLine
+            : failed ? Self.contentUpdateFailure : ""
         scheduleOfflineContentWake()
         if offlineContentManualPending {
             offlineContentManualPending = false

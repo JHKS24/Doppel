@@ -24,6 +24,7 @@ internal class LocalAdbDiscovery(context: Context, private val type: String,
     private var resolving = false
     private var selectedName: String? = null
     private val queue = ArrayDeque<NsdServiceInfo>()
+    private val failures = mutableMapOf<String, Int>()
     private val listener = object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(value: String) {}
         override fun onDiscoveryStopped(value: String) {}
@@ -32,7 +33,7 @@ internal class LocalAdbDiscovery(context: Context, private val type: String,
         }
         override fun onStopDiscoveryFailed(value: String, error: Int) {}
         override fun onServiceLost(service: NsdServiceInfo) { handler.post {
-            queue.removeAll { it.serviceName == service.serviceName }
+            queue.removeAll { it.serviceName == service.serviceName }; failures.remove(service.serviceName)
             if (!closed && selectedName == service.serviceName) {
                 selectedName = null; result = 0; onPortChanged?.invoke(0)
             }
@@ -44,12 +45,19 @@ internal class LocalAdbDiscovery(context: Context, private val type: String,
     @Suppress("DEPRECATION") private fun resolveNext() {
         if (closed || resolving || queue.isEmpty()) return
         resolving = true
-        try { nsd.resolveService(queue.removeFirst(), object : NsdManager.ResolveListener {
+        val next = queue.removeFirst()
+        try { nsd.resolveService(next, object : NsdManager.ResolveListener {
             override fun onResolveFailed(service: NsdServiceInfo, error: Int) { handler.post {
                 resolving = false; resolveNext()
+                val tries = (failures[next.serviceName] ?: 0) + 1; failures[next.serviceName] = tries
+                if (tries < 5) handler.postDelayed({
+                    if (!closed && failures[next.serviceName] == tries && queue.none { it.serviceName == next.serviceName }) {
+                        queue.add(next); resolveNext()
+                    }
+                }, 1_000L)
             } }
             override fun onServiceResolved(service: NsdServiceInfo) { handler.post {
-                resolving = false
+                resolving = false; failures.remove(next.serviceName)
                 val host = service.host
                 val own = host != null && (host.isLoopbackAddress || runCatching {
                     NetworkInterface.getNetworkInterfaces().toList().any { network ->

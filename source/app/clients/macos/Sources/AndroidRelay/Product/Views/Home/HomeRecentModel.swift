@@ -42,8 +42,33 @@ import Foundation
     convenience init(
         collections: ProductCollections, phone: ProductPhoneModel, history: AnyPublisher<ClipboardHistoryStore, Never>
     ) {
+        let archived = collections.$archivedNotificationRows.combineLatest(collections.$deliveryPolicy).map {
+            rows, policy in
+            let available = rows.lazy.compactMap { row in
+                (try? row.snapshot()).map { (id: row.id, source: $0) }
+            }.filter { policy.allows(packageName: $0.source.packageName) }
+            return HomeRecentSelection.latestNotifications(
+                available, time: { $0.source.postedAtEpochMilliseconds }, id: { $0.id })
+        }.combineLatest(collections.$notificationRevision).map {
+            [weak collections] rows, _ -> [AndroidNotificationSnapshot] in
+            guard let collections else { return [] }
+            return rows.map { id, source in
+                let shown = ArchivedNotificationPresentation.projected(
+                    source, customization: collections.customization(for: source),
+                    policy: collections.previewPolicy(for: source.packageName))
+                return AndroidNotificationSnapshot(
+                    id: id, packageName: shown.packageName, appName: shown.appName,
+                    title: shown.title, body: shown.body, postedAtEpochMilliseconds: shown.postedAtEpochMilliseconds,
+                    isClearable: false,
+                    sourceProfileID: shown.sourceProfileID, sourceIsCurrentProfile: shown.sourceIsCurrentProfile,
+                    sourceProfileKind: shown.sourceProfileKind,
+                    ownReply: shown.ownReply)
+            }
+        }.removeDuplicates()
         self.init(
-            notifications: collections.$notifications.eraseToAnyPublisher(),
+            notifications: collections.$notifications.combineLatest(archived) { live, saved in
+                saved.isEmpty ? live : live + saved
+            }.eraseToAnyPublisher(),
             calls: phone.$calls.eraseToAnyPublisher(), clipboard: Self.activeHistory(history) { $0.$items },
             canDial: phone.$callState.combineLatest(phone.$callActionPending)
                 .map { $0.canDial && !$1 }.eraseToAnyPublisher(),

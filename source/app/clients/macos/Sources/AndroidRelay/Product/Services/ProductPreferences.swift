@@ -6,7 +6,7 @@ enum DeveloperScreenMode: String, Codable, CaseIterable, Sendable { case automat
 
 @MainActor final class ProductPreferences: ObservableObject {
     struct EffectiveScreenTransport: Equatable {
-        enum Source: Equatable { case policy, network }
+        enum Source: Equatable { case policy, network, connection }
         let transport: MobileScreenTransport
         let source: Source
     }
@@ -257,7 +257,6 @@ enum DeveloperScreenMode: String, Codable, CaseIterable, Sendable { case automat
     func setScreenTransport(_ transport: MobileScreenTransport, for network: String) {
         guard canEdit, !screenNetworkChoicesUnavailable, Self.isNetworkKey(network) else { return }
         var saved = defaults.dictionary(forKey: "connection.screenNetworkChoices.v2") as? [String: String] ?? [:]
-        if saved.count >= 32, saved[network] == nil { saved.removeValue(forKey: saved.keys.sorted().first!) }
         saved[network] = transport.rawValue
         defaults.set(saved, forKey: "connection.screenNetworkChoices.v2")
         screenNetworkChoices = saved.compactMapValues(MobileScreenTransport.init(rawValue:))
@@ -399,16 +398,13 @@ enum DeveloperScreenMode: String, Codable, CaseIterable, Sendable { case automat
                     guard let transport = MobileScreenTransport(rawValue: v["transport"].string ?? "") else {
                         throw HelperError.invalid
                     }
-                    guard screenNetworkChoices[subject] != nil || screenNetworkChoices.count < 32 else {
-                        throw HelperError.conflict
-                    }
                     setScreenTransport(transport, for: subject)
                 } else {
                     clearScreenTransport(for: subject)
                 }
             } else {
                 guard let transport = MobileScreenTransport(rawValue: v["transport"].string ?? ""),
-                    let choices = v["choices"].array, choices.count <= 32
+                    let choices = v["choices"].array
                 else { throw HelperError.invalid }
                 var map = [String: MobileScreenTransport]()
                 for row in choices {
@@ -480,7 +476,7 @@ enum DeveloperScreenMode: String, Codable, CaseIterable, Sendable { case automat
             nextLoadState = .invalid
         }
         if let raw = defaults.object(forKey: "connection.screenNetworkChoices.v2") {
-            if let choices = raw as? [String: String], choices.count <= 32,
+            if let choices = raw as? [String: String],
                 choices.values.allSatisfy({ MobileScreenTransport(rawValue: $0) != nil }),
                 choices.keys.allSatisfy(Self.isNetworkKey)
             {

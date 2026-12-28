@@ -42,8 +42,9 @@ extension DiagnosticTopic {
             case 8, 44, 80: return .expiry
             case 9, 43, 84: return .busy
             case 33, 50, 71...74, 92, 98, 99: return .update
-            case 34, 82: return .stale
-            case 36: return .command
+            case 10, 34, 82: return .stale
+            case 23...25, 36: return .command
+            case 39: return .clipboard
             case 37, 47, 53, 58, 78: return .timeout
             case 41, 42, 89: return .permission
             case 51, 52, 54...57, 83, 86, 87: return .file
@@ -60,6 +61,9 @@ extension DiagnosticTopic {
             case 10: return .screen
             default: if category == nil { return .link }
             }
+        case 9_750_001: return .notifications
+        case 9_750_002: return .storage
+        case 9_750_003: return .screen
         case 9_201_000...9_206_999, 930_000_000...931_036_099: return .format
         case 9_400_000...9_417_125:
             let kind = (code - 9_400_000) / 1_000
@@ -237,6 +241,37 @@ extension DiagnosticTopic {
         case 957_000_002: "폰에서 클립보드 확인 불가"
         case 957_000_003: "폰에서 확인한 복사 내용이 다름"
         case 957_000_004: "클립보드 오류 당시 폰이 잠겨 있었음"
+        case 9_750_001: "Mac 알림 표시 실패"
+        case 9_750_002: "임시 파일을 지우지 못함"
+        case 9_750_003: "화면 연결이 오래 끊겨 종료됨"
+        case 9_100_222: "중계 서버와의 연결이 닫힘"
+        case 9_100_100...9_100_899, 9_101_000...9_101_099: connectionDetail(code % 100)
+        default: nil
+        }
+    }
+
+    private static func connectionDetail(_ detail: Int64) -> LocalizedContent? {
+        switch detail {
+        case 8, 44, 80: "요청 기한이 지남"
+        case 9, 43, 84: "다른 요청을 처리하는 중이었음"
+        case 10: "그 사이 폰의 상태가 바뀌어 적용하지 않음"
+        case 22, 35, 38: "폰과 연결되어 있지 않음"
+        case 23: "ADB 명령 실패"
+        case 24: "ADB 명령을 시작하지 못함"
+        case 25: "ADB 명령의 응답이 너무 큼"
+        case 26: "작업 중 다른 기기로 바뀜"
+        case 27: "기기의 등록 정보를 찾지 못함"
+        case 28: "Mac의 네트워크 오류"
+        case 34: "요청에 사용한 기기 정보가 오래됨"
+        case 36: "ADB 명령 시간 초과"
+        case 37, 47, 53, 58, 78: "응답 시간 초과"
+        case 39: "폰 클립보드에 적용됐는지 확인하지 못함"
+        case 40: "폰이 요청을 처리하지 못함"
+        case 41, 89: "폰의 권한이 꺼져 있음"
+        case 42: "꺼진 기능을 요청함"
+        case 45, 87: "요청한 항목이 폰에 없음"
+        case 46, 93: "폰에서 처리할 수 없는 상태였음"
+        case 50, 92: "폰에서 지원하지 않는 기능"
         default: nil
         }
     }

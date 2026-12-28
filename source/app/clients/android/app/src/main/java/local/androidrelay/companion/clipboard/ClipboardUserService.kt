@@ -26,6 +26,7 @@ class ClipboardUserService : IClipboardService.Stub() {
     private var catchUpAfter = Long.MIN_VALUE
     private data class ImageOffer(val uri: android.net.Uri, val timestamp: Long, val generation: Long)
     private val generation = java.util.concurrent.atomic.AtomicLong()
+    private val writeSignal = ClipboardWriteSignal()
     private val pendingImage = java.util.concurrent.atomic.AtomicReference<ImageOffer?>()
     private val imageRunning = java.util.concurrent.atomic.AtomicBoolean()
     private val imageWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -37,6 +38,7 @@ class ClipboardUserService : IClipboardService.Stub() {
             }
             if (code != IBinder.FIRST_CALL_TRANSACTION) return super.onTransact(code, data, reply, flags)
             data.enforceInterface("android.content.IOnPrimaryClipChangedListener")
+            writeSignal.changed()
             changed()
             return true
         }
@@ -186,13 +188,15 @@ class ClipboardUserService : IClipboardService.Stub() {
         suppressDigest = local.androidrelay.companion.bridge.ClipboardOriginFingerprint.digest(text)
         suppressUntil = android.os.SystemClock.elapsedRealtime() + 5_000
         val offered = ClipData.newPlainText(local.androidrelay.companion.RelayIdentity.displayName, text)
-        invoke("setPrimaryClip", if (sensitive) ClipboardPrivacy.markSensitive(offered) else offered)
-        val clip = invoke("getPrimaryClip") as? ClipData
-        check(clip?.itemCount == 1 && clip.getItemAt(0).text?.toString() == text) { "clipboard_write_failed" }
+        val clip = write(offered, sensitive) ?: run { suppressTimestamp = 0; return 0 }
+        check(clip.itemCount == 1 && clip.getItemAt(0).text?.toString() == text) { "clipboard_write_failed" }
         check(!sensitive || ClipboardPrivacy.isSensitive(clip.description)) { "clipboard_write_failed" }
         suppressTimestamp = clip.description.timestamp
         return suppressTimestamp
     }
+    private fun write(offered: ClipData, sensitive: Boolean): ClipData? = writeSignal.readBack(
+        write = { invoke("setPrimaryClip", if (sensitive) ClipboardPrivacy.markSensitive(offered) else offered) },
+        read = { invoke("getPrimaryClip") as? ClipData })
     @Synchronized override fun setImage(uri: String): Long = setImage(uri, sensitive = false)
     @Synchronized override fun setSensitiveImage(uri: String): Long = setImage(uri, sensitive = true)
     private fun setImage(uri: String, sensitive: Boolean): Long {
@@ -203,9 +207,8 @@ class ClipboardUserService : IClipboardService.Stub() {
         local.androidrelay.companion.product.SafeTransferStore.validID(requireNotNull(parsed.lastPathSegment))
         generation.incrementAndGet(); pendingImage.set(null)
         val offered = ClipData(local.androidrelay.companion.RelayIdentity.displayName, arrayOf("image/png"), ClipData.Item(parsed))
-        invoke("setPrimaryClip", if (sensitive) ClipboardPrivacy.markSensitive(offered) else offered)
-        val clip = invoke("getPrimaryClip") as? ClipData
-        check(clip?.itemCount == 1 && clip.getItemAt(0).uri == parsed) { "clipboard_write_failed" }
+        val clip = write(offered, sensitive) ?: return 0
+        check(clip.itemCount == 1 && clip.getItemAt(0).uri == parsed) { "clipboard_write_failed" }
         check(!sensitive || ClipboardPrivacy.isSensitive(clip.description)) { "clipboard_write_failed" }
         return clip.description.timestamp
     }

@@ -408,7 +408,6 @@ private final class MacMediaOutputMonitor: @unchecked Sendable {
                 }
             }
         }
-        let previousVolume = volumeState?.volume
         var errorReason: MacMediaVolumeFailure?
         do { _ = try await volumeHardware.setVolume(value, muted: muted, for: device) } catch {
             errorReason = Self.volumeFailure(for: error)
@@ -427,15 +426,7 @@ private final class MacMediaOutputMonitor: @unchecked Sendable {
             guard revision == expected, selectedDevice == device else { return }
             volumeState = state
             volumeCapabilities = capabilities
-            let volumeConfirmed =
-                value.map { target in
-                    let distance = abs(state.volume - target)
-                    return distance <= 0.005
-                        || (distance <= 0.03125
-                            && previousVolume.map {
-                                state.volume != $0 && distance < abs($0 - target)
-                            } == true)
-                } ?? true
+            let volumeConfirmed = value.map { abs(state.volume - $0) <= 0.03125 } ?? true
             let confirmed = volumeConfirmed && (muted == nil || state.muted == muted)
             volumeFailure = errorReason ?? (confirmed ? nil : .notApplied)
         } catch {

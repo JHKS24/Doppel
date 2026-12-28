@@ -55,7 +55,9 @@ public struct RelayShellCommands: Commands {
             Button(screenPresentation.commandTitle) {
                 root.performShellScreenAction(toggling: true)
             }.keyboardShortcut(.return, modifiers: .command).disabled(!screenPresentation.isEnabled)
-            Button(L10n.render("폰 화면 켜기")) { Task { await root.wakePhoneScreen() } }.disabled(!visible.screenAllowed)
+            Button(L10n.render("폰 화면 켜기")) {
+                onSamePhone({ root.service.mainDeviceID }) { await root.wakePhoneScreen() }
+            }.disabled(!visible.screenAllowed)
             if let command = visible.reconnect {
                 if command == .lift {
                     Button(PhoneHoldPresentation.title(command)) {
@@ -75,10 +77,10 @@ public struct RelayShellCommands: Commands {
             Button(L10n.render("연결 끊기")) { service.disconnect() }.disabled(visible.phase == .disconnected)
             if visible.developer {
                 Button(service.debuggingIsOn(.wireless) == true ? L10n.render("무선 디버깅 끄기") : L10n.render("무선 디버깅 켜기")) {
-                    Task { await service.switchDebugging(.wireless) }
+                    onSamePhone({ service.mainDeviceID }) { await service.switchDebugging(.wireless) }
                 }.disabled(!service.canSwitchDebugging(.wireless))
                 Button(service.debuggingIsOn(.usb) == true ? L10n.render("USB 디버깅 끄기") : L10n.render("USB 디버깅 켜기")) {
-                    Task { await service.switchDebugging(.usb) }
+                    onSamePhone({ service.mainDeviceID }) { await service.switchDebugging(.usb) }
                 }.disabled(!service.canSwitchDebugging(.usb))
             }
             Divider()
@@ -173,90 +175,9 @@ struct ShellKeyboardShortcuts: View {
     var body: some View {
         VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xl) {
             Text(L10n.render("키보드 단축키")).font(.title2.bold())
-            Grid(
-                alignment: .leading, horizontalSpacing: RelayMetrics.Spacing.xxxl,
-                verticalSpacing: RelayMetrics.Spacing.m
-            ) {
-                GridRow { Text(L10n.render("어느 앱에서나")).font(.headline).gridCellColumns(2) }
-                ForEach(ShellScreenShortcuts.everywhere, id: \.keys) { row in
-                    GridRow {
-                        Text(row.title)
-                        Text(row.keys).foregroundStyle(.secondary)
-                    }
-                }
-                GridRow {
-                    Text(ProductName.app).font(.headline).gridCellColumns(2).padding(.top, RelayMetrics.Spacing.m)
-                }
-                ForEach(ShellSection.allCases) { section in
-                    GridRow {
-                        Text(section.title)
-                        Text("⌘" + section.shortcut).foregroundStyle(.secondary)
-                    }
-                }
-                GridRow {
-                    Text(L10n.render("Dopp 알림"))
-                    Text(DoppActivityWindow.shortcutDisplay).foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text(L10n.render("폰 화면 열기/닫기"))
-                    Text("⌘Return").foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text(L10n.render("사이드바 보기/숨기기"))
-                    Text(ShellSidebarShortcut.display).foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text(L10n.render("검색"))
-                    Text("⌘F").foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text(L10n.render("설정"))
-                    Text("⌘,").foregroundStyle(.secondary)
-                }
-                let screen = ShellScreenShortcuts.rows(for: section)
-                if !screen.isEmpty {
-                    GridRow {
-                        Text(L10n.render("이 화면에서")).font(.headline).gridCellColumns(2).padding(
-                            .top, RelayMetrics.Spacing.m)
-                    }
-                    ForEach(screen, id: \.keys) { row in
-                        GridRow {
-                            Text(row.title)
-                            Text(row.keys).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                GridRow {
-                    Text(L10n.render("폰 화면 창")).font(.headline).gridCellColumns(2).padding(.top, RelayMetrics.Spacing.m)
-                }
-                GridRow {
-                    Text(L10n.render("홈"))
-                    Text("⌥⌘1").foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text(L10n.render("최근 앱"))
-                    Text("⌥⌘2").foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text(L10n.render("폰 화면 돌리기"))
-                    Text("⌥⌘3").foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text(L10n.render("폰 화면 가리기"))
-                    Text("⌥⌘4").foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text(L10n.render("곁 서랍"))
-                    Text("⌥⌘5").foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text(L10n.render("더 보기"))
-                    Text("⌥⌘0").foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text(L10n.render("뒤로"))
-                    Text("Esc").foregroundStyle(.secondary)
-                }
+            ViewThatFits(in: .vertical) {
+                shortcuts
+                ScrollView { shortcuts.frame(maxWidth: .infinity, alignment: .leading) }
             }
             HStack {
                 Spacer()
@@ -264,6 +185,91 @@ struct ShellKeyboardShortcuts: View {
                 Button(L10n.render("완료")) { dismiss() }.relayDefaultAction()
             }
         }.padding(RelayMetrics.Spacing.xxxl).frame(
-            minWidth: RelayMetrics.Size.shellShortcutSheet, idealWidth: RelayMetrics.Size.shellShortcutSheet)
+            minWidth: RelayMetrics.Size.shellShortcutSheet, idealWidth: RelayMetrics.Size.shellShortcutSheet
+        )
+        .frame(maxHeight: RelayShellWindowLayout.defaultHeight)
+    }
+
+    private var shortcuts: some View {
+        Grid(alignment: .leading, horizontalSpacing: RelayMetrics.Spacing.xxxl, verticalSpacing: RelayMetrics.Spacing.m)
+        {
+            GridRow { Text(L10n.render("어느 앱에서나")).font(.headline).gridCellColumns(2) }
+            ForEach(ShellScreenShortcuts.everywhere, id: \.keys) { row in
+                GridRow {
+                    Text(row.title)
+                    Text(row.keys).foregroundStyle(.secondary)
+                }
+            }
+            GridRow { Text(ProductName.app).font(.headline).gridCellColumns(2).padding(.top, RelayMetrics.Spacing.m) }
+            ForEach(ShellSection.allCases) { section in
+                GridRow {
+                    Text(section.title)
+                    Text("⌘" + section.shortcut).foregroundStyle(.secondary)
+                }
+            }
+            GridRow {
+                Text(L10n.render("Dopp 알림"))
+                Text(DoppActivityWindow.shortcutDisplay).foregroundStyle(.secondary)
+            }
+            GridRow {
+                Text(L10n.render("폰 화면 열기/닫기"))
+                Text("⌘Return").foregroundStyle(.secondary)
+            }
+            GridRow {
+                Text(L10n.render("사이드바 보기/숨기기"))
+                Text(ShellSidebarShortcut.display).foregroundStyle(.secondary)
+            }
+            GridRow {
+                Text(L10n.render("검색"))
+                Text("⌘F").foregroundStyle(.secondary)
+            }
+            GridRow {
+                Text(L10n.render("설정"))
+                Text("⌘,").foregroundStyle(.secondary)
+            }
+            let screen = ShellScreenShortcuts.rows(for: section)
+            if !screen.isEmpty {
+                GridRow {
+                    Text(L10n.render("이 화면에서")).font(.headline).gridCellColumns(2).padding(.top, RelayMetrics.Spacing.m)
+                }
+                ForEach(screen, id: \.keys) { row in
+                    GridRow {
+                        Text(row.title)
+                        Text(row.keys).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            GridRow {
+                Text(L10n.render("폰 화면 창")).font(.headline).gridCellColumns(2).padding(.top, RelayMetrics.Spacing.m)
+            }
+            GridRow {
+                Text(L10n.render("홈"))
+                Text("⌥⌘1").foregroundStyle(.secondary)
+            }
+            GridRow {
+                Text(L10n.render("최근 앱"))
+                Text("⌥⌘2").foregroundStyle(.secondary)
+            }
+            GridRow {
+                Text(L10n.render("폰 화면 돌리기"))
+                Text("⌥⌘3").foregroundStyle(.secondary)
+            }
+            GridRow {
+                Text(L10n.render("폰 화면 가리기"))
+                Text("⌥⌘4").foregroundStyle(.secondary)
+            }
+            GridRow {
+                Text(L10n.render("곁 서랍"))
+                Text("⌥⌘5").foregroundStyle(.secondary)
+            }
+            GridRow {
+                Text(L10n.render("더 보기"))
+                Text("⌥⌘0").foregroundStyle(.secondary)
+            }
+            GridRow {
+                Text(L10n.render("뒤로"))
+                Text("Esc").foregroundStyle(.secondary)
+            }
+        }
     }
 }

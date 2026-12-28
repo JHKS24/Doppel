@@ -12,6 +12,7 @@ import java.io.File
 
 object MmsTransferStore {
     private var owner: SafeTransferStore? = null
+    private val reading = MmsCopiesInUse()
     @Synchronized private fun store(context: Context): SafeTransferStore = owner
         ?: SafeTransferStore(File(context.filesDir, "mms-transfers.v1")).also {
             MmsStagingHygiene.reconcile(it.root, System.currentTimeMillis(), ProductMMS.activeAttachments(context))
@@ -24,16 +25,22 @@ object MmsTransferStore {
     }
     @Synchronized fun prepare(context: Context, source: String): JSONObject {
         check(ProductDevice.granted(context, Manifest.permission.READ_SMS)) { "permission" }
-        val (bytes, name, mime) = MmsStoreReader.attachment(context, source)
         val store = store(context)
-        val staged = store.stage(name, mime, bytes.inputStream())
-        MmsStagingHygiene.reconcile(store.root, System.currentTimeMillis(), ProductMMS.activeAttachments(context) + staged.id)
+        val staged = if (source.startsWith(ChatStoreReader.FILE_ID)) ChatStoreReader.stageAttachment(context, source, store)
+        else {
+            val (bytes, name, mime) = MmsStoreReader.attachment(context, source)
+            store.stage(name, mime, bytes.inputStream())
+        }
+        reading.touch(staged.id)
+        MmsStagingHygiene.reconcile(store.root, System.currentTimeMillis(), ProductMMS.activeAttachments(context) + reading.ids())
         return ProductRuntime.json(staged)
     }
     fun read(context: Context, p: JSONObject): JSONObject {
         check(ProductDevice.granted(context, Manifest.permission.READ_SMS)) { "permission" }
         val offset = p.getString("offset").toLong()
-        val bytes = store(context).read(p.getString("id"), offset, p.getString("length").toInt())
+        val id = p.getString("id")
+        val bytes = store(context).read(id, offset, p.getString("length").toInt())
+        reading.touch(id)
         return JSONObject().put("offset", offset).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
             .put("sha256", SafeTransferStore.hash(bytes))
     }
@@ -43,7 +50,7 @@ object MmsTransferStore {
         check(file.size in 1..MAX_BYTES.toLong()) { "size" }
         check(file.mime.length in 1..128 && file.mime.all { it.code in 33..126 }) { "unsupported" }
         val root = store(context).root
-        MmsStagingHygiene.reconcile(root, System.currentTimeMillis(), ProductMMS.activeAttachments(context))
+        MmsStagingHygiene.reconcile(root, System.currentTimeMillis(), ProductMMS.activeAttachments(context) + reading.ids())
         return ProductRuntime.json(store(context).offer(file) { check(MmsStagingHygiene.hasUploadSlot(root)) { "space" } })
     }
     fun append(context: Context, p: JSONObject): JSONObject = ProductRuntime.json(store(context).append(
@@ -67,7 +74,19 @@ object MmsTransferStore {
         SafeTransferStore.validID(id)
         check(id !in ProductMMS.activeAttachments(context)) { "busy" }
         MmsStagingHygiene.discard(store(context).root, id)
+        reading.done(id)
         return JSONObject().put("id", id).put("offset", 0).put("state", "cancelled")
     }
     const val MAX_BYTES = 5 * 1024 * 1024
+}
+
+internal class MmsCopiesInUse(private val now: () -> Long = System::currentTimeMillis) {
+    private val last = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    fun touch(id: String) { last[id] = now() }
+    fun done(id: String) { last.remove(id) }
+    fun ids(): Set<String> {
+        last.values.removeIf { now() - it >= QUIET_MS }
+        return HashSet(last.keys)
+    }
+    private companion object { const val QUIET_MS = 10 * 60_000L }
 }

@@ -107,7 +107,7 @@ struct MenuBarNotificationPreview: Equatable {
         _ item: AndroidNotificationSnapshot, policy: NotificationPreviewPolicy,
         customization: NotificationCustomization = NotificationCustomization()
     ) {
-        let shown = item.preview(customization.hideContent ? .hideContent : policy).applying(customization)
+        let shown = item.preview(policy, customization: customization)
         appName = shown.appName
         title = shown.title.isEmpty || shown.title == shown.appName || shown.title == item.appName ? nil : shown.title
         body = shown.body.isEmpty ? nil : shown.body

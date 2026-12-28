@@ -8,7 +8,6 @@ import android.os.Handler
 import android.os.Looper
 import java.io.File
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import local.androidrelay.companion.product.ProductSignals
 import local.androidrelay.companion.product.v4.V4PhotoBatches
@@ -101,9 +100,21 @@ internal object Sending : SentPhotos {
 
     override fun unwatch(changed: () -> Unit) { watchers -= changed }
 
+    fun stage(given: Boolean, cancellation: CancellationSignal, proceed: () -> Unit,
+        copy: (() -> Unit, CancellationSignal) -> Long): Long =
+        if (!given) copy(proceed, cancellation)
+        else ShareConfirmedWork.wait(60_000, ::later, readers) { gate ->
+            copy({ proceed(); gate() }, gate.cancellation)
+        }
+
+    private fun later(delay: Long, work: () -> Unit): () -> Unit {
+        val timer = Runnable { work() }
+        main.postDelayed(timer, delay)
+        return { main.removeCallbacks(timer) }
+    }
+
     private class Phone(private val app: Context) : SendLine.Phone {
         private val store by lazy { OutgoingFileStore(app) }
-        private val silent = HashSet<String>()
 
         override fun target(order: SendOrder): SendLine.Target {
             val gate = if (store.permits(order.feature)) SendLine.Gate.OPEN else SendLine.Gate.CLOSED
@@ -120,19 +131,9 @@ internal object Sending : SentPhotos {
         override fun room() = store.room()
 
         override fun stage(order: SendOrder, index: Int, id: String, to: String, cancellation: CancellationSignal, proceed: () -> Unit, room: (Long) -> Unit, progress: (Float) -> Unit) =
-            if (!order.given) store.stagePicked(order, index, id, to, proceed, room, progress, cancellation)
-            else if (order.id in silent) throw TimeoutException("share_expired")
-            else try {
-                ShareConfirmedWork.wait(60_000, ::later, readers) { gate ->
-                    store.stagePicked(order, index, id, to, { proceed(); gate() }, room, progress, gate.cancellation)
-                }
-            } catch (error: TimeoutException) { silent += order.id; throw error }
-
-        private fun later(delay: Long, work: () -> Unit): () -> Unit {
-            val timer = Runnable { work() }
-            main.postDelayed(timer, delay)
-            return { main.removeCallbacks(timer) }
-        }
+            Sending.stage(order.given, cancellation, proceed) { check, signal ->
+                store.stagePicked(order, index, id, to, check, room, progress, signal)
+            }
 
         override fun withdraw(id: String) = store.withdraw(id)
 

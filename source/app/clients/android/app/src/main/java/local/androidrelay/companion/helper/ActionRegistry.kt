@@ -1,5 +1,6 @@
 package local.androidrelay.companion.helper
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -24,6 +25,9 @@ internal class ActionRegistry(private val store: HelperStore, private val rules:
         val id = row.getString("operationID"); val deadline = cooldownUntil.getOrPut(id) { clock.monotonic() + (1_800_000 - (clock.utc() - row.uint("startedAtUtcMs"))).coerceIn(0, 1_800_000) }
         return clock.monotonic() < deadline
     }
+    private val apartGroups=setOf("phone.debugging")
+    private fun unchanged(row:JSONObject)=
+        row.optString("state") in setOf("failed","conflict") && !row.isNull("before") && same(row.get("before"),row.opt("observedAfter"))
     @Volatile private var recovered = false
     var changed: suspend (JSONObject) -> Unit = {}
     var peerStateExpectation:suspend (HelperTarget)->JSONObject={throw HelperFailure(HelperError.UNAVAILABLE)}
@@ -75,13 +79,17 @@ internal class ActionRegistry(private val store: HelperStore, private val rules:
                 if(peerAdmission!=null) store.checkPeerAdmission(peerAdmission,origin,p.change.target.peerBinding,checkNotNull(peerEpochs),checkNotNull(recovery).timeoutMs)
             }
             val noOp = current != null && same(current.json(), intended?.json())
-            val now = clock.utc(); val changes = store.changes()
+            val now = clock.utc()
             val suppression = digest(obj("target" to p.change.target.peerBinding, "groups" to JSONArray(groups), "value" to (intended?.values ?: p.change.value)))
             var autoSlot: Int? = null
             if (intent == "auto" && !noOp) {
+                val changes=store.changes()
+                val apart=apartGroups.containsAll(groups)
+                val ordinary=if(fullAuthority || !apart) emptySet() else store.changes(excludingFullAuthority=true).map {it.getString("operationID")}.toSet()
                 if (changes.any { it.getString("conversationID") == p.conversationID && it.getString("mode") == "undo" && it.getString("suppression") == suppression }) throw HelperFailure(HelperError.USER_UNDONE)
-                if (changes.any { row -> row.getString("mode") == "auto" && !row.isNull("startedAtUtcMs") && row.getString("targetInstallationID") == p.change.target.installation &&
-                    row.getJSONArray("canonicalGroups").values().any { it in groups } && cooling(row) }) throw HelperFailure(HelperError.COOLDOWN)
+                if (!fullAuthority && changes.any { row -> row.getString("mode") == "auto" && !row.isNull("startedAtUtcMs") && row.getString("targetInstallationID") == p.change.target.installation &&
+                    row.getJSONArray("canonicalGroups").values().any { it in groups } &&
+                    (!apart || row.getString("actionID")==id || (row.getString("operationID") in ordinary && !unchanged(row))) && cooling(row) }) throw HelperFailure(HelperError.COOLDOWN)
                 if(run==null && !fullAuthority) {
                     val used = changes.filter { it.getString("operationID") != operationID && it.getString("answerID") == p.answerID && it.getString("originInstallationID") == origin }.mapNotNull { it.longOrNull("autoSlot")?.toInt() }.toSet()
                     autoSlot = slot ?: (0..2).firstOrNull { it !in used }
@@ -99,24 +107,6 @@ internal class ActionRegistry(private val store: HelperStore, private val rules:
             suspend fun recordBeforeStart() {
                 if(peerAdmission!=null) store.preparePeerChange(checkNotNull(peerEpochs),peerAdmission,row) else store.recordChange(row)
             }
-            recordBeforeStart()
-            if (noOp) {
-                row.put("state", "noOp").put("completion", "confirmed").put("observedAfter", current!!.json())
-                if(peerAdmission==null) {
-                    store.recordChange(row)
-                    if(run!=null) store.recordRunNoOp(run,operationID,receipt(row))
-                }
-                if(fullAuthority) {
-                    val observation=ownerObservation(id,p.change.target,obj("observedAfter" to backend.snapshot(current.groupID,p.change.target).json()),clock)
-                    if(run!=null) store.recordRunObservation(run,observation)
-                    row.put("observationIDs",JSONArray(listOf(observation.observationID))).put("peerFinished",true).put("resultAtUtcMs",clock.utc().toString());recordBeforeStart()
-                }
-                return@withLock if(fullAuthority) loopReceipt(row) else receipt(row)
-            }
-            if (intent == "auto" && !fullAuthority && action.getString("rollback") == "connectionLoss" && live.live && live.intended) row.put("rollback", obj(
-                "eligible" to true, "connectedBefore" to true, "peerBinding" to live.binding, "deadlineUtcMs" to (now + 45000).toString(),
-                "bootID" to clock.bootId(), "monotonicDeadlineMs" to (clock.monotonic() + 45000).toString(), "state" to "armed"))
-            row.put("state", "prepared"); recordBeforeStart()
             val caller=CoroutineScope(currentCoroutineContext())
             var started:Deferred<JSONObject>?=null
             suspend fun finishMutation():JSONObject {
@@ -152,6 +142,24 @@ internal class ActionRegistry(private val store: HelperStore, private val rules:
             }
             }
             try {
+                recordBeforeStart()
+                if (noOp) {
+                    row.put("state", "noOp").put("completion", "confirmed").put("observedAfter", current!!.json())
+                    if(peerAdmission==null) {
+                        store.recordChange(row)
+                        if(run!=null) store.recordRunNoOp(run,operationID,receipt(row))
+                    }
+                    if(fullAuthority) {
+                        val observation=ownerObservation(id,p.change.target,obj("observedAfter" to backend.snapshot(current.groupID,p.change.target).json()),clock)
+                        if(run!=null) store.recordRunObservation(run,observation)
+                        row.put("observationIDs",JSONArray(listOf(observation.observationID))).put("peerFinished",true).put("resultAtUtcMs",clock.utc().toString());recordBeforeStart()
+                    }
+                    return@withLock if(fullAuthority) loopReceipt(row) else receipt(row)
+                }
+                if (intent == "auto" && !fullAuthority && action.getString("rollback") == "connectionLoss" && live.live && live.intended) row.put("rollback", obj(
+                    "eligible" to true, "connectedBefore" to true, "peerBinding" to live.binding, "deadlineUtcMs" to (now + 45000).toString(),
+                    "bootID" to clock.bootId(), "monotonicDeadlineMs" to (clock.monotonic() + 45000).toString(), "state" to "armed"))
+                row.put("state", "prepared"); recordBeforeStart()
                 if(run!=null) store.prepareRunOperation(run,"mutation",operationID)
                 currentCoroutineContext().ensureActive()
                 row.put("state", "applying").put("startedAtUtcMs", clock.utc().toString())
@@ -163,19 +171,25 @@ internal class ActionRegistry(private val store: HelperStore, private val rules:
                 else store.commitRunOperation(run,operationID,change=row) {started=caller.async(NonCancellable,start=CoroutineStart.UNDISPATCHED) {finishMutation()}}
             } catch(e:Exception) {
                 if(started==null) {
-                    if(run!=null) withContext(NonCancellable) {
-                        if(store.run(run).operations.any {it.operationID==operationID && it.state=="ready"}) store.cancelRunOperation(run,operationID,"cancelled")
-                        if(fullAuthority && store.run(run).operations.firstOrNull {it.operationID==operationID}?.startedAtUtcMs==null) {
-                            row.put("state","failed").put("completion","confirmed").put("startedAtUtcMs",JSONObject.NULL)
-                                .put("resultAtUtcMs",clock.utc().toString()).put("errorCode",ownerError(e).wireCode)
-                            store.recordChange(row)
-                        }
+                    withContext(NonCancellable) {
+                        if(!accepted) failBeforeStart(operationID,e)
+                        if(run!=null && store.run(run).operations.any {it.operationID==operationID && it.state=="ready"}) store.cancelRunOperation(run,operationID,"cancelled")
                     }
                     throw e
                 }
             }
             withContext(NonCancellable) {checkNotNull(started).await()}
         }
+    }
+    private suspend fun failBeforeStart(id:String,error:Exception) {
+        val row=store.change(id) ?: return
+        if(row.getString("state") !in setOf("accepted","prepared")) return
+        val code=if(error is CancellationException) HelperError.CANCELLED else ownerError(error)
+        row.put("state","failed").put("completion","confirmed").put("startedAtUtcMs",JSONObject.NULL)
+            .put("autoSlot",JSONObject.NULL).put("rollback",JSONObject.NULL)
+            .put("resultAtUtcMs",clock.utc().toString()).put("errorCode",code.wireCode)
+        store.recordChange(row)
+        changed(receipt(row))
     }
     private fun authorityValue(id:String,bundle:SettingBundle?):Any = when {
         bundle==null -> JSONObject.NULL
@@ -270,14 +284,14 @@ internal class ActionRegistry(private val store: HelperStore, private val rules:
         val current = backend.snapshot(before.groupID, target)
         if (!current.matches(expected) || !same(current.json(), original.get("observedAfter"))) throw HelperFailure(HelperError.CONFLICT)
         val operation = operationID
-        store.change(operation)?.takeIf { it.getString("state") != "accepted" }?.let { require(it.getString("undoOf") == id); return@withLock receipt(it) }
+        val accepted=store.change(operation)
+        accepted?.takeIf { it.getString("state") != "accepted" }?.let { require(it.getString("undoOf") == id); return@withLock receipt(it) }
         val row = original.copy().put("operationID", operation).put("mode", if (automatic) "autoUndo" else "undo").put("undoOf", id)
             .put("autoSlot", JSONObject.NULL).put("before", current.json()).put("intendedAfter", before.json()).put("rollback", JSONObject.NULL)
             .put("acceptedAtUtcMs", clock.utc().toString()).put("state", "prepared")
             .put("observedAfter", JSONObject.NULL).put("completion", JSONObject.NULL).put("verification", "notRequested").put("appliedAtUtcMs", JSONObject.NULL).put("resultAtUtcMs", JSONObject.NULL).put("errorCode", JSONObject.NULL)
         independentUndoRecord(row)
-        store.change(operation)?.let { row.put("request", it.get("request")); row.put("wireRequest", it.opt("wireRequest") ?: JSONObject.NULL) }
-        store.recordChange(row); row.put("state", "applying").put("startedAtUtcMs", clock.utc().toString())
+        accepted?.let { row.put("request", it.get("request")); row.put("wireRequest", it.opt("wireRequest") ?: JSONObject.NULL) }
         val caller=CoroutineScope(currentCoroutineContext());var started:Deferred<JSONObject>?=null
         suspend fun finishRestore():JSONObject {
         try {
@@ -290,10 +304,17 @@ internal class ActionRegistry(private val store: HelperStore, private val rules:
         }
         return receipt(row).also { changed(it) }
         }
-        currentCoroutineContext().ensureActive()
         try {
+            store.recordChange(row.put("startedAtUtcMs",JSONObject.NULL))
+            currentCoroutineContext().ensureActive()
+            row.put("state", "applying").put("startedAtUtcMs", clock.utc().toString())
             store.commitLocalMutation(if(automatic) null else epochs,false,row) {started=caller.async(NonCancellable,start=CoroutineStart.UNDISPATCHED) {finishRestore()}}
-        } catch(e:Exception) {if(started==null) throw e}
+        } catch(e:Exception) {
+            if(started==null) {
+                if(accepted==null) withContext(NonCancellable) {failBeforeStart(operation,e)}
+                throw e
+            }
+        }
         withContext(NonCancellable) {checkNotNull(started).await()}
     } }
     private fun independentUndoRecord(row:JSONObject) {

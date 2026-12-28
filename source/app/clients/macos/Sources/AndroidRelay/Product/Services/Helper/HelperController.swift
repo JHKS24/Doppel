@@ -243,13 +243,10 @@ struct HelperPeerLink: Equatable, Sendable {
             source: try MacHelperShellExecutionSource(root: root), runAllowances: runAllowances)
         await engine.connectShell(service: shellService, approvals: approvals)
         let peerInference = HelperPeerInference(store: store, rules: rules, inference: engine.inference)
-        await sync.setInference(running: { await peerInference.isRunning() }) { kind, body, sender, minor, authorized in
+        await sync.setInference(task: { await peerInference.currentTask() }) { kind, body, sender, minor, authorized in
             try await peerInference.receive(
                 kind: kind, body: body, sender: sender, minor: minor, authorized: authorized)
         }
-        await engine.connect(
-            sync: { await sync.exchange() }, apply: { try await sync.apply($0, intent: $1) },
-            undo: { try await sync.undo($0, expected: $1) }, peer: sync)
         let controller = HelperController(
             root: root, engine: engine, store: store, catalog: catalog, sync: sync, actions: actions, backend: backend,
             target: target,
@@ -262,6 +259,10 @@ struct HelperPeerLink: Equatable, Sendable {
                     )
                 }
             }, keys: keyStore, keyHTTP: http, planProvider: planStore, attachmentStore: attachmentStore)
+        await engine.connect(
+            sync: { [weak controller] in await controller?.exchange() ?? false },
+            apply: { try await sync.apply($0, intent: $1) }, undo: { try await sync.undo($0, expected: $1) }, peer: sync
+        )
         controller.conversationID = try await store.conversationID()
         await approvals.setChanged { [weak controller] in await controller?.reload() }
         await runAllowances.setChanged { [weak controller] in await controller?.reload() }
@@ -279,7 +280,7 @@ struct HelperPeerLink: Equatable, Sendable {
         let receiveStatus: (String, String) -> Void = { [weak controller] installation, binding in
             Task {
                 guard (try? await sync.learnPeer(installation: installation, binding: binding)) == true else { return }
-                _ = await sync.exchange()
+                _ = await controller?.exchange()
                 await controller?.reload()
             }
         }
@@ -376,7 +377,7 @@ struct HelperPeerLink: Equatable, Sendable {
                         key, checkedAtUtcMs: count == nil ? nil : String(Int64(Date().timeIntervalSince1970 * 1000)),
                         modelCount: count, work: work)
                     try work.check()
-                    if count != nil { do { try await refreshModels() } catch { try work.check() } }
+                    if count != nil { do { try await catalog.refreshAfterKeyChange() } catch { try work.check() } }
                     try work.check()
                     await reload()
                     try work.check()
@@ -457,6 +458,10 @@ struct HelperPeerLink: Equatable, Sendable {
             result = await planProvider?.signOutChatGPT() ?? .unconfirmed
         }
         await reload()
+        Task {
+            await sync.settleExchange()
+            await reconnected()
+        }
         if authorityFailed { phase = .blocked(.storeError) }
         return result
     }
@@ -465,13 +470,13 @@ struct HelperPeerLink: Equatable, Sendable {
         screenID: String, trigger: String, errorCode: String? = nil, newConversation: Bool = false,
         conversationID: String? = nil
     ) async {
-        guard phase != .collecting, phase != .working else {
-            await reload()
-            return
-        }
         let opening = Opening(
             screenID: screenID, trigger: trigger, errorCode: errorCode, newConversation: newConversation,
             conversationID: conversationID)
+        if phase == .collecting || phase == .working {
+            if !newConversation, conversationID == nil { pendingOpen = opening }
+            return
+        }
         if consumer != nil || starting != nil {
             pendingOpen = opening
             await reload()
@@ -525,6 +530,7 @@ struct HelperPeerLink: Equatable, Sendable {
             preparedQuestion = nil
         }
         invocation = next
+        if opening.conversationID == nil, consumer != nil || starting != nil { return }
         if let saved = try await store.conversation(self.conversationID) {
             if saved["terminal"]["reason"].string == HelperHostedWebSearch.rejectionReason {
                 answer = .null
@@ -580,15 +586,21 @@ struct HelperPeerLink: Equatable, Sendable {
     func noteUserAction(_ stableID: String) {
         backend.noteAction(stableID, at: Int64(Date().timeIntervalSince1970 * 1000))
     }
-    private func makeQuestion() async throws -> HelperQuestion {
-        guard let invocation, HelperQuestion.purposes.contains(purpose) else { throw HelperError.invalid }
+    private func makeQuestion(preview: Bool = false, asked: HelperInvocation? = nil) async throws -> HelperQuestion {
+        guard let current = invocation, HelperQuestion.purposes.contains(purpose) else { throw HelperError.invalid }
+        let invocation =
+            asked.map {
+                HelperInvocation(
+                    screenID: $0.screenID, trigger: $0.trigger, errorCode: $0.errorCode, atUtcMs: $0.atUtcMs,
+                    target: current.target)
+            } ?? current
         let defaults = await store.setting("defaultModelEffort")
         let cap = await store.setting("perQuestionCap").string ?? "0"
         return HelperQuestion(
             conversationID: conversationID, purpose: purpose, text: draft,
             model: selectedModel ?? defaults["model"].string!, effort: selectedEffort ?? defaults["effort"].string!,
             invocation: invocation, capNanoUSD: questionCap ?? cap, excludedContext: excludedContext.sorted(),
-            attachmentIDs: attachments.map(\.id))
+            attachmentIDs: preview && attachmentTurnID == lastSentAttachmentTurnID ? [] : attachments.map(\.id))
     }
     func startAttachmentTurn() async throws {
         try await discardAttachmentTurn()
@@ -642,8 +654,10 @@ struct HelperPeerLink: Equatable, Sendable {
         preparedQuestion = nil
     }
     func preparePreview() async -> HelperJSON? {
+        if phase == .answered { await consumer?.value }
+        guard !Task.isCancelled else { return nil }
         do {
-            let q = try await makeQuestion()
+            let q = try await makeQuestion(preview: true)
             let value = try await engine.preview(q, shared: budgetSummary["budgetMode"].string == "shared")
             guard !Task.isCancelled else { return nil }
             preparedQuestion = (q, value)
@@ -678,8 +692,10 @@ struct HelperPeerLink: Equatable, Sendable {
                     try await applyOpening(opening)
                 }
                 try Task.checkCancellation()
+                var asked: HelperInvocation?
                 switch intent {
                 case .retry:
+                    if let question, question.text == draft { asked = question.invocation }
                     question = nil
                     preparedQuestion = nil
                 case .followup(let text):
@@ -689,7 +705,7 @@ struct HelperPeerLink: Equatable, Sendable {
                     preparedQuestion = nil
                 default: break
                 }
-                let candidate = try await makeQuestion()
+                let candidate = try await makeQuestion(asked: asked)
                 try Task.checkCancellation()
                 let reuse: Bool
                 let q: HelperQuestion
@@ -835,12 +851,6 @@ struct HelperPeerLink: Equatable, Sendable {
     func undo(_ operationID: String, reviewedCurrent: SettingBundle) async throws -> OperationReceipt {
         let receipt = try await engine.revert(operationID, expectedCurrent: reviewedCurrent)
         updateOperation(receipt)
-        if ["accepted", "prepared", "applying"].contains(receipt["state"].string ?? ""),
-            let id = receipt["operationID"].string
-        {
-            await observeOperation(id)
-            return operations.first(where: { $0["operationID"].string == id }) ?? receipt
-        }
         await reload()
         return receipt
     }
@@ -868,29 +878,17 @@ struct HelperPeerLink: Equatable, Sendable {
         await reload()
         return .init(questionID: questionID, items: items)
     }
-    func observeOperation(_ id: String) async {
-        let end = Date().addingTimeInterval(30)
-        repeat {
-            do {
-                let receipt = try await sync.refreshOperation(id)
-                updateOperation(receipt)
-                if !["accepted", "prepared", "applying"].contains(receipt["state"].string ?? "") { break }
-            } catch { break }
-            do { try await Task.sleep(for: .seconds(1)) } catch { break }
-        } while Date() < end
-        await reload()
-    }
     func editSetting(_ name: String, value: HelperJSON) async throws {
         try await store.editSetting(name, value: value)
         await reload()
-        _ = await sync.exchange()
+        _ = await exchange()
         await reload()
     }
     func defaultModelEffort() async -> HelperJSON { await store.setting("defaultModelEffort") }
     func chooseModel(model: String, effort: String, account: HelperBilling?) async throws {
         try await store.setDefaultModel(model: model, effort: effort, account: account)
         await reload()
-        _ = await sync.exchange()
+        _ = await exchange()
         await reload()
     }
     func models(for account: HelperBilling) async throws -> [HelperJSON] { try await catalog.models(for: account) }
@@ -906,7 +904,7 @@ struct HelperPeerLink: Equatable, Sendable {
             throw error
         }
         await engine.authorityChanged()
-        if mode != .fullAuthority { _ = await sync.exchange() }
+        if mode != .fullAuthority { _ = await exchange() }
         await reload()
     }
     func acknowledgeAuthorityReset() async {
@@ -924,10 +922,7 @@ struct HelperPeerLink: Equatable, Sendable {
         await reload()
     }
     func setJudge(model: String?, effort: String?) async throws {
-        if let model {
-            let value = try await catalog.model(model)
-            if let effort, !value.efforts.contains(effort) { throw HelperError.modelUnavailable }
-        }
+        if let model { try await catalog.validateJudge(model, effort: effort) }
         try await store.setJudge(model: model, effort: effort)
         await engine.authorityChanged()
         await reload()
@@ -976,14 +971,24 @@ struct HelperPeerLink: Equatable, Sendable {
         try await catalog.accept(id)
         await reload()
     }
+    private func exchange() async -> Bool {
+        await sync.exchange { [weak self] in await self?.reload() }
+    }
     func reconnected() async {
-        _ = await sync.exchange()
+        _ = await exchange()
         await reload()
     }
-    private func reconcilePairing() async {
-        do { try await engine.pairingChanged(target().peerBinding) } catch {
-            phase = .blocked(error as? HelperError ?? .unavailable)
-        }
+    func reconcilePairing() async {
+        do {
+            let current = try await target()
+            if let origin = invocation, origin.target != current {
+                preparedQuestion = nil
+                invocation = .init(
+                    screenID: origin.screenID, trigger: origin.trigger, errorCode: origin.errorCode,
+                    atUtcMs: origin.atUtcMs, target: current)
+            }
+            try await engine.pairingChanged(current.peerBinding)
+        } catch { phase = .blocked(error as? HelperError ?? .unavailable) }
     }
     func recoverAfterWake() async {
         try? await actions.reconcileWatches()

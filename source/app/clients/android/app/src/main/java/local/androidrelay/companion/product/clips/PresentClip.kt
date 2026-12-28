@@ -3,8 +3,9 @@ package local.androidrelay.companion.product.clips
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import java.nio.ByteBuffer
 import local.androidrelay.companion.bridge.ClipboardBridgeStore
 import local.androidrelay.companion.clipboard.BoundedImageBytes
 import local.androidrelay.companion.clipboard.ClipboardPrivacy
@@ -43,11 +44,9 @@ internal data class PresentClip(val text: String?, val image: Uri?, val sensitiv
             return sample
         }
 
-        fun picture(bytes: ByteArray, pixels: Int): Bitmap {
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-            val sample = sampleSize(options.outWidth, options.outHeight, pixels)
-            return checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }))
-        }
+        fun picture(bytes: ByteArray, pixels: Int): Bitmap =
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                decoder.setTargetSampleSize(sampleSize(info.size.width, info.size.height, pixels))
+            }
     }
 }

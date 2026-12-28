@@ -50,6 +50,10 @@ internal object ProductSheetPull {
     fun closes(moved: Float, speed: Float) = moved > FAR || speed > FAST
 }
 
+internal object ProductSheetLayout {
+    fun pinActions(available: Int, actions: Int, minimumContent: Int) = available - actions >= minimumContent
+}
+
 private class ProductSheetDialog(activity: Activity) : Dialog(activity, R.style.Theme_AndroidRelay_Dialog) {
     var leaves = true
         private set
@@ -172,14 +176,36 @@ internal abstract class ProductSheetParts(activity: Activity, theme: ProductThem
                 if (content is LinearLayout && content !is ProductPanel && content.background == null) toEdges(content)
             }
         }
-        column().apply {
+        val body = column().apply { addView(block, LinearLayout.LayoutParams(-1, -2)) }
+        val scroll = scrollable(body)
+        val footer = if (actions.isEmpty()) null else buttons(actions, dialog, scroll)
+        val inset = footer?.paddingBottom ?: 0
+        object : LinearLayout(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                if (footer != null && MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+                    footer.measure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+                    val room = MeasureSpec.getSize(heightMeasureSpec) - paddingBottom
+                    val height = footer.measuredHeight - footer.paddingBottom + inset
+                    val field = body.findFocus() as? EditText
+                    val minimum = maxOf(theme.dp(ProductTheme.MIN_TARGET_DP), field?.let(ProductDraftLayout::lineHeight) ?: 0)
+                    val pin = ProductSheetLayout.pinActions(room, height, minimum)
+                    val target = if (pin) this else body
+                    if (footer.parent !== target) {
+                        (footer.parent as? ViewGroup)?.removeView(footer)
+                        footer.setPadding(footer.paddingLeft, 0, footer.paddingRight, if (pin) inset else theme.dp(8))
+                        target.addView(footer, LayoutParams(-1, -2))
+                    }
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
             background = theme.roundedTop(theme.surface, 18)
             clipChildren = true
             clipToOutline = true
             accessibilityPaneTitle = title
-            val scroll = scrollable(block)
             addView(scroll, LinearLayout.LayoutParams(-1, -2, 1f))
-            if (actions.isNotEmpty()) addView(buttons(actions, dialog, scroll))
+            if (footer != null) addView(footer, LinearLayout.LayoutParams(-1, -2))
         }
     }.also { if (input && content != null) keepTyped(it, content) }
 
@@ -446,7 +472,10 @@ internal abstract class ProductSheetParts(activity: Activity, theme: ProductThem
                 val bottom = shown.paddingBottom
                 root.setOnApplyWindowInsetsListener { _, insets ->
                     val room = insets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.ime()).bottom
-                    shown.setPadding(shown.paddingLeft, shown.paddingTop, shown.paddingRight, bottom + room)
+                    if (shown.paddingBottom != bottom + room) {
+                        shown.setPadding(shown.paddingLeft, shown.paddingTop, shown.paddingRight, bottom + room)
+                        root.post { if (root.measuredHeight != root.height) root.requestLayout() }
+                    }
                     WindowInsets.CONSUMED
                 }
             }

@@ -5,8 +5,8 @@ extension ProductCollections {
     nonisolated static func notificationMutationFailure(_ error: Error) -> ActionReceiptResult {
         guard case ProductError.remote(let code) = error,
             [
-                "permission", "disabled", "paused", "notifications_paused_cellular", "stale_action", "expired", "busy",
-                "size", "invalid", "unsupported", "identity", "storage",
+                "permission", "disabled", "paused", "notifications_paused_cellular", "stale_action",
+                "unsupported_operation", "expired", "busy", "size", "invalid", "unsupported", "identity", "storage",
             ].contains(code)
         else { return .unknown }
         return .failed(V2ErrorCode(rawValue: code).map(ActionReceiptResult.Failure.remote) ?? .rejected)

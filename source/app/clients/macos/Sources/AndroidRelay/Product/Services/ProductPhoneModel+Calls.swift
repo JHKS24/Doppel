@@ -18,13 +18,28 @@ extension ProductPhoneModel {
             context == contextGeneration,
             target == service.status?.deviceID, callState.identity == expected, service.allows(.calls)
         else { return }
-        let requestID = UUID().uuidString.lowercased()
-        var parameters = ["audioEvidenceRequestID": requestID]
-        if let address = controller.localAdapterAddress { parameters["localAdapterAddress"] = address }
-        do {
-            let fresh: ProductCallState = try await service.request(
+        var requestID = UUID().uuidString.lowercased()
+        func readPhoneAudio() async throws -> ProductCallState {
+            requestID = UUID().uuidString.lowercased()
+            var parameters = ["audioEvidenceRequestID": requestID]
+            if let address = controller.localAdapterAddress { parameters["localAdapterAddress"] = address }
+            return try await service.request(
                 "callState", parameters: parameters,
                 feature: .calls, target: target, as: ProductCallState.self)
+        }
+        do {
+            var fresh = try await readPhoneAudio()
+            for _ in 0..<3 {
+                guard fresh.bluetoothAudio?.fieldsV2?.profiles.contains(where: { $0.readiness == .pending }) == true,
+                    fresh.identity == expected, callState.identity == expected, isCurrent()
+                else { break }
+                try await Task.sleep(for: CallTiming.actionSettleInterval)
+                let answered = requestID
+                do { fresh = try await readPhoneAudio() } catch {
+                    requestID = answered
+                    break
+                }
+            }
             guard !Task.isCancelled, controller.audioRequestIsCurrent(audioRequest), isCurrent(),
                 context == contextGeneration,
                 target == service.status?.deviceID, service.allows(.calls), callState.identity == expected
@@ -58,6 +73,10 @@ extension ProductPhoneModel {
             && PhoneRecipient.validated(number) != nil && contactName(for: number) == nil
     }
 
+    func onSamePhone(_ action: @escaping @MainActor () async -> Void) {
+        RelayDesktop.onSamePhone({ [service] in service.status?.deviceID }, action)
+    }
+
     func addContact(_ number: String) async {
         guard let device = service.status?.deviceID, canAddContact(number) else { return }
         callCommandResultSeen?.state = nil
@@ -84,8 +103,16 @@ extension ProductPhoneModel {
         guard let number = currentCallNumber else { return L10n.render("통화 중") }
         return contactName(for: number) ?? number
     }
+    func contact(for number: String) -> ProductContact? {
+        guard phoneNumberCountryISO == nil else {
+            let key = recipientKey(number)
+            return key.isEmpty ? nil : contacts.first { recipientKey($0.number) == key }
+        }
+        let keys = Set(PhoneNumberFormatting.koreanLookupAliases(number))
+        return contacts.first { keys.contains(PhoneRecipient.normalized($0.number)) }
+    }
     func contactName(for number: String) -> String? {
-        let directory = callDirectory.snapshot(contacts: contacts, calls: calls, countryISO: phoneNumberCountryISO)
+        let directory = callDirectory.names(contacts: contacts, calls: calls, countryISO: phoneNumberCountryISO)
         if phoneNumberCountryISO != nil { return directory.name(for: recipientKey(number)) }
         return PhoneNumberFormatting.koreanLookupAliases(number).lazy.compactMap { directory.name(for: $0) }.first
     }
@@ -204,6 +231,7 @@ extension ProductPhoneModel {
                 callsLoadState = .failed
                 callsAreStale = true
                 callHistoryRetryCount += 1
+                callHistoryFailedAt = ProcessInfo.processInfo.systemUptime
                 if callHistoryRetryCount < 3, callHistoryRetryTask == nil {
                     callHistoryRetryTask = Task { [weak self] in
                         do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -556,34 +584,62 @@ extension ProductPhoneModel {
             if text.hasPrefix("0082"), digits.count >= 13 { digits = "0" + digits.dropFirst(4) }
             return digits
         }
-        var unresolved: [MissedCallCandidate] = []
-        var notified = Set<String>()
         let now = ProcessInfo.processInfo.systemUptime
-        for var candidate in missedCallCandidates {
-            if candidate.expiresAt == nil { candidate.expiresAt = now + 30 }
-            guard let expiresAt = candidate.expiresAt, expiresAt > now else { continue }
-            let normalized = numberKey(candidate.number)
-            guard !normalized.isEmpty else { continue }
-            let matching = Array(
-                calls.lazy.filter { [candidate] row in
-                    !candidate.previousIDs.contains(row.id) && numberKey(row.number) == normalized
-                        && candidate.dates.contains {
-                            abs(Double(row.startedAtEpochMilliseconds) / 1000 - $0.timeIntervalSince1970) <= 5
-                        }
-                }.prefix(2))
-            if matching.count == 1, let row = matching.first, row.direction == .missed, notified.insert(row.id).inserted
-            {
-                onConfirmedMissedCall?(row)
-            }
-            if matching.isEmpty { unresolved.append(candidate) }
+        let waiting = missedCallCandidates.compactMap { candidate -> MissedCallCandidate? in
+            var candidate = candidate
+            let expiresAt = candidate.expiresAt ?? now + 30
+            candidate.expiresAt = expiresAt
+            return expiresAt > now && !numberKey(candidate.number).isEmpty ? candidate : nil
         }
-        missedCallCandidates = unresolved
+        var pairs: [(candidate: Int, row: CallHistoryPayload, distance: TimeInterval)] = []
+        for (index, candidate) in waiting.enumerated() {
+            let number = numberKey(candidate.number)
+            for row in calls where !candidate.previousIDs.contains(row.id) {
+                let started = Double(row.startedAtEpochMilliseconds) / 1000
+                guard let distance = candidate.dates.map({ abs(started - $0.timeIntervalSince1970) }).min(),
+                    distance <= 5
+                        || candidate.after.map({ after in
+                            started >= after.timeIntervalSince1970 - 5
+                                && candidate.dates.contains { started <= $0.timeIntervalSince1970 }
+                        }) == true,
+                    numberKey(row.number) == number
+                else { continue }
+                pairs.append((index, row, distance))
+            }
+        }
+        pairs.sort {
+            ($0.distance, $0.row.direction == .missed ? 0 : 1, $0.candidate) < (
+                $1.distance, $1.row.direction == .missed ? 0 : 1, $1.candidate
+            )
+        }
+        var resolved = Set<Int>()
+        var used: [String: CallHistoryPayload] = [:]
+        for pair in pairs where !resolved.contains(pair.candidate) && used[pair.row.id] == nil {
+            resolved.insert(pair.candidate)
+            used[pair.row.id] = pair.row
+        }
+        callHistoryAtRing.formUnion(used.keys)
+        missedCallCandidates = waiting.enumerated().filter { !resolved.contains($0.offset) }.map { item in
+            var candidate = item.element
+            candidate.previousIDs.formUnion(used.keys)
+            return candidate
+        }
+        for row in used.values.filter({ $0.direction == .missed }).sorted(by: {
+            $0.startedAtEpochMilliseconds < $1.startedAtEpochMilliseconds
+        }) {
+            onConfirmedMissedCall?(row)
+        }
     }
     func setCallState(
         _ next: ProductCallState, observedAt: Date? = Date(), sourceObservedAt: Date? = nil,
         explicitAudioRead: Bool = false
     ) {
         let previous = callState
+        if let id = callCommandRequestID, let command = callCommands[id], command.action == "callDial",
+            !command.matchesDial(next, device: service.status?.deviceID)
+        {
+            callPanelTracker.session.clearOutgoing()
+        }
         if previous.fieldsV2?.subscriptionID != next.fieldsV2?.subscriptionID {
             Task { [weak self] in try? await self?.refreshSubscriptions(feature: .calls) }
         }
@@ -616,7 +672,8 @@ extension ProductPhoneModel {
             missedCallCandidates.append(
                 (
                     previous.identity, callHistoryAtRing, number, dates,
-                    next.state == .unavailable ? nil : ProcessInfo.processInfo.systemUptime + 30
+                    next.state == .unavailable ? nil : ProcessInfo.processInfo.systemUptime + 30,
+                    callRingingStartedAt == nil ? callRingingAfter : nil
                 ))
             if missedCallCandidates.count > 8 { missedCallCandidates.removeFirst() }
             if next.state != .unavailable {
@@ -637,11 +694,21 @@ extension ProductPhoneModel {
             }
         }
         if next.state != previous.state || newRing || newActiveCall { callCommandResultSeen?.state = nil }
-        if next.state == .idle { overlayPreferences.clearHiddenCall() }
+        if next.state == .idle {
+            overlayPreferences.clearHiddenCall()
+            callQuietAt = sourceObservedAt ?? observedAt
+        }
+        if next.state == .unavailable { callQuietAt = nil }
         if newRing {
             callRingingStartedAt = sourceObservedAt
             callHistoryAtRing = Set(calls.map(\.id))
             callRingingObservedAt = observedAt
+            let longest = 2 * TimeInterval(CallTiming.announcedIdleInterval.components.seconds)
+            callRingingAfter =
+                previous.state == .idle
+                ? observedAt.flatMap { seen in
+                    callQuietAt.map { max($0, seen.addingTimeInterval(-longest)) }
+                } : nil
         } else if next.isRinging, callRingingStartedAt == nil, let sourceObservedAt {
             callRingingStartedAt = sourceObservedAt
         }
@@ -680,6 +747,10 @@ extension ProductPhoneModel {
             numberCountryISO: status.phoneNumberIdentityCountryISO)
     }
 
+    var messageContactsAvailable: Bool {
+        service.negotiatedCapabilities.contains("messageFieldsV2") || messagePagingAvailable
+    }
+
     func refreshContacts(force: Bool = false) async {
         guard force || contactsRefreshForceRequested || permitsContentRead else { return }
         contactsRefreshForceRequested = contactsRefreshForceRequested || force || ContentDownloadExecution.userInitiated
@@ -704,7 +775,7 @@ extension ProductPhoneModel {
             let revision = service.status?.contactsRevisionV2
             let directoryFeature: ProductFeature = service.allows(.calls) ? .calls : .messages
             let directoryAction = directoryFeature == .calls ? "contacts" : "messageContacts"
-            guard service.allows(directoryFeature), directoryFeature == .calls || messagePagingAvailable,
+            guard service.allows(directoryFeature), directoryFeature == .calls || messageContactsAvailable,
                 service.status?.contactsReady == true,
                 let target = service.status?.deviceID
             else { return }

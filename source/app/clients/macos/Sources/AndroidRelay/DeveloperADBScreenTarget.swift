@@ -55,7 +55,7 @@ struct DeveloperADBScreenWaiting: Error {}
         try check(isCurrent)
         let records = ADBDiscoveredService.union([discovered]).filter {
             $0.type == "_adb-tls-connect._tcp" && Self.normalInstance($0.instance)
-                && LocalADBRoute.isPrivateAddress($0.endpoint.host) && onLAN($0.endpoint)
+                && LocalADBRoute.permits($0.endpoint) && onLAN($0.endpoint)
         }
         let ready = try await devices(adbURL)
         try check(isCurrent)

@@ -25,6 +25,8 @@ import Foundation
     var canEditDraft: Bool { !running || sending?.phone == true }
     @Published private(set) var notice: String?
     @Published var draft = ""
+    @Published var reminderRequest: UUID?
+    @Published var reminderReceipt: DoppChatShortcut.Receipt?
 
     let billing: DoppBilling
     private let defaults: UserDefaults
@@ -296,6 +298,8 @@ import Foundation
         includePhoneState = false
         summaryMethod = .preferred
         draft = ""
+        reminderRequest = nil
+        reminderReceipt = nil
         notice = nil
     }
 
@@ -305,8 +309,6 @@ import Foundation
         if clearChat() { draft = unsent }
     }
 
-    func dismissNotice() { notice = nil }
-
     func stop() {
         request?.cancel()
         request = nil
@@ -315,7 +317,26 @@ import Foundation
         guard let sending else { return }
         self.sending = nil
         guard messages.last?.id == sending.id else { return }
-        if sending.phone { keepChat() } else if let last = messages.popLast() { draft = last.text }
+        if sending.phone {
+            notice = HelperWords.failure(.stopped).text
+            keepChat()
+        } else if let last = messages.popLast() {
+            draft = last.text
+        }
+    }
+
+    func addReminder(_ request: DoppChatRequest, agent: DoppAgent, for device: String?, sent: String? = nil) {
+        let id = UUID()
+        notice = nil
+        reminderReceipt = nil
+        reminderRequest = id
+        Task {
+            let result = await DoppChatShortcut.add(request, agent: agent, for: device)
+            guard reminderRequest == id else { return }
+            reminderRequest = nil
+            if result.done, let sent, draft == sent { draft = "" }
+            reminderReceipt = (result.line, result.undo, device)
+        }
     }
 
     func send(question remote: String? = nil, extra: String? = nil) {

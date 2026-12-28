@@ -97,7 +97,7 @@ import Foundation
                 return .init(featureID: result.featureID, outcome: outcome)
             }
                 + ProductFeature.allCases.filter(skipped.contains).map {
-                    .init(featureID: "feature." + $0.rawValue, outcome: .pending)
+                    .init(featureID: "feature." + $0.rawValue, outcome: .blocked)
                 })
     }
 }

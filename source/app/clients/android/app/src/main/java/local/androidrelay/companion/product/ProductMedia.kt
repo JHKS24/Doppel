@@ -19,7 +19,35 @@ object ProductMedia {
     private fun cover(metadata:MediaMetadata?)=metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
         ?:metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
         ?:metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-    private fun text(metadata:MediaMetadata?)=ProductMediaText.lines(
+    internal fun artworkRevision(metadata:MediaMetadata?, notification:()->String?):String? {
+        val source=cover(metadata)
+        return if(source!=null)ProductMediaArtworkRevision.of(source) else notification()
+    }
+    internal fun notificationArtworkChanged(c: Context, packageName: String, mayShowCover: Boolean) {
+        var changed = false
+        for (session in ProductMediaObserver.snapshot()) {
+            if (session.controller.packageName != packageName || cover(session.metadata) != null) continue
+            if (session.notificationCover.changed(mayShowCover) { notificationRevision(c, session.controller) }) changed = true
+        }
+        if (changed) ProductSignals.mediaChanged()
+    }
+    private fun notificationRevision(c:Context,selected:MediaController) =
+        notificationCover(c,selected)?.let { bitmap ->
+            try { ProductMediaArtworkRevision.of(bitmap) } finally { bitmap.recycle() }
+        }
+    private fun notificationCover(c:Context,selected:MediaController):Bitmap?=runCatching{
+        RelayNotificationListenerService.mediaArtwork(selected.packageName,selected.sessionToken)
+            ?.loadDrawable(c)?.let{drawable->
+                val width=drawable.intrinsicWidth.coerceAtLeast(1)
+                val height=drawable.intrinsicHeight.coerceAtLeast(1)
+                val scale=minOf(1f,192f/width,192f/height)
+                Bitmap.createBitmap((width*scale).toInt().coerceAtLeast(1),(height*scale).toInt().coerceAtLeast(1),Bitmap.Config.ARGB_8888).also{bitmap->
+                    drawable.setBounds(0,0,bitmap.width,bitmap.height)
+                    drawable.draw(Canvas(bitmap))
+                }
+            }
+    }.getOrNull()
+    internal fun text(metadata:MediaMetadata?)=ProductMediaText.lines(
         metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
         metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE),
         metadata?.getString(MediaMetadata.METADATA_KEY_TITLE),
@@ -36,6 +64,7 @@ object ProductMedia {
             val v=observed.controller
             val sampledAt=SystemClock.elapsedRealtime()
             val state=observed.playback
+            val playing=ProductMediaDispatch.isPlaying(state?.state)
             val metadata=observed.metadata
             val duration=(metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?:0).coerceAtLeast(0)
             val position=ProductMediaTimeline.position(
@@ -52,12 +81,15 @@ object ProductMedia {
             .put("appName",appName)
             .put("title",text.title)
             .put("artist",text.subtitle)
-            .put("playing",state?.state==PlaybackState.STATE_PLAYING).put("actions",state?.actions?:0)
+            .put("playing",playing).put("actions",state?.actions?:0)
+            .put("trackChangeCount",observed.trackChangeCount)
             .put("positionMilliseconds",position)
-            .apply{if(state?.state==PlaybackState.STATE_PLAYING)put("sampleElapsedMilliseconds",sampledAt)}
+            .apply{if(playing)put("sampleElapsedMilliseconds",sampledAt)}
             .put("playbackSpeed",(state?.playbackSpeed?:0f).takeIf { it.isFinite() } ?: 0f)
             .put("durationMilliseconds",duration)
-            .apply{cover(metadata)?.let(ProductMediaArtworkRevision::of)?.let{put("artworkRevision",it)}})}
+            .apply{artworkRevision(metadata){
+                observed.notificationCover.read { notificationRevision(c,v) }
+            }?.let{put("artworkRevision",it)}})}
         return JSONObject().put("granted",allowed).put("sessions",data)
     }
     fun artwork(c:Context,sessionID:String,title:String?=null,artist:String?=null,revision:String?=null):JSONObject {
@@ -68,29 +100,21 @@ object ProductMedia {
         check(title==null||text.title==title){"expired"}
         check(artist==null||text.subtitle==artist){"expired"}
         val source=cover(metadata)
-        check(revision==null||source?.let(ProductMediaArtworkRevision::of)==revision){"expired"}
-        val notificationArt=if(source==null)runCatching{
-            RelayNotificationListenerService.mediaArtwork(selected.packageName,selected.sessionToken)
-                ?.loadDrawable(c)?.let{drawable->
-                    val width=drawable.intrinsicWidth.coerceAtLeast(1)
-                    val height=drawable.intrinsicHeight.coerceAtLeast(1)
-                    val scale=minOf(1f,192f/width,192f/height)
-                    Bitmap.createBitmap((width*scale).toInt().coerceAtLeast(1),(height*scale).toInt().coerceAtLeast(1),Bitmap.Config.ARGB_8888).also{bitmap->
-                        drawable.setBounds(0,0,bitmap.width,bitmap.height)
-                        drawable.draw(Canvas(bitmap))
-                    }
-                }
-        }.getOrNull() else null
-        val image=source?:notificationArt?:return JSONObject().put("id",sessionID).put("png","")
-        val scaled=if(image.width>192||image.height>192){
-            val scale=minOf(192f/image.width,192f/image.height)
-            Bitmap.createScaledBitmap(image,(image.width*scale).toInt().coerceAtLeast(1),(image.height*scale).toInt().coerceAtLeast(1),true)
-        }else image
-        val bytes=ByteArrayOutputStream().use{stream->scaled.compress(Bitmap.CompressFormat.PNG,100,stream);stream.toByteArray()}
-        if(scaled!==source)scaled.recycle()
-        if(notificationArt!=null&&notificationArt!==scaled)notificationArt.recycle()
-        require(bytes.size<=262_144)
-        return JSONObject().put("id",sessionID).put("png",Base64.encodeToString(bytes,Base64.NO_WRAP))
+        val notificationArt=if(source==null)notificationCover(c,selected) else null
+        try{
+            val image=source?:notificationArt
+            check(revision==null||image?.let(ProductMediaArtworkRevision::of)==revision){"expired"}
+            if(image==null)return JSONObject().put("id",sessionID).put("png","")
+            val scaled=if(image.width>192||image.height>192){
+                val scale=minOf(192f/image.width,192f/image.height)
+                Bitmap.createScaledBitmap(image,(image.width*scale).toInt().coerceAtLeast(1),(image.height*scale).toInt().coerceAtLeast(1),true)
+            }else image
+            val bytes=try{
+                ByteArrayOutputStream().use{stream->scaled.compress(Bitmap.CompressFormat.PNG,100,stream);stream.toByteArray()}
+            }finally{if(scaled!==image)scaled.recycle()}
+            require(bytes.size<=262_144)
+            return JSONObject().put("id",sessionID).put("png",Base64.encodeToString(bytes,Base64.NO_WRAP))
+        }finally{notificationArt?.recycle()}
     }
     fun command(c:Context,p:JSONObject):JSONObject{
         val started=SystemClock.elapsedRealtime()
@@ -105,12 +129,7 @@ object ProductMedia {
             check(RelayNotificationListenerService.isConnected()) { "permission" }
             if (!sessions(c).any { it.sessionToken == selected.sessionToken }) throw ProductActionNotExecuted("expired")
             val playback = selected.playbackState
-            val playing = when (playback?.state) {
-                PlaybackState.STATE_PLAYING -> true
-                PlaybackState.STATE_PAUSED, PlaybackState.STATE_STOPPED -> false
-                else -> null
-            }
-            when (ProductMediaDispatch.plan(action, playback?.actions ?: 0L, playing)) {
+            when (ProductMediaDispatch.plan(action, playback?.actions ?: 0L, playback?.state)) {
                 ProductMediaDispatch.Plan.ALREADY -> Unit
                 ProductMediaDispatch.Plan.TOGGLE -> {
                     val key = android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE

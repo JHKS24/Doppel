@@ -120,6 +120,9 @@ struct sc_control_msg {
             uint16_t id;
             uint16_t size;
             uint8_t data[SC_HID_MAX_SIZE];
+            uint8_t key_usage;
+            bool key_down;
+            bool key_caps;
         } uhid_input;
         struct {
             uint16_t id;

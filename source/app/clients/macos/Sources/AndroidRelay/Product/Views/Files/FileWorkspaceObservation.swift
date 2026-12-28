@@ -14,6 +14,7 @@ import Foundation
         watch(recent.$fileDescending)
         watch(recent.$isBusy)
         watch(recent.$previewItem)
+        watch(recent.$verifiedPreview)
         watch(recent.$catalogStates)
         watch(recent.$catalogFailures)
         watch(recent.$fileOrder)

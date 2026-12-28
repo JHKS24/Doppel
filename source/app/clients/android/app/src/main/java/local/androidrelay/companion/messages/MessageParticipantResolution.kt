@@ -80,12 +80,17 @@ internal object MessageParticipantResolution {
         return canonical(ids, read, provider) ?: error("unavailable")
     }
 
+    fun conversationRecipients(thread: String, read: RelayPageRead?, provider: MessageProviderQuery): String? {
+        val cursor = provider.query("content://mms-sms/conversations?simple=true", arrayOf("recipient_ids"),
+            "_id = ?", arrayOf(thread), null, read) ?: error("unavailable")
+        return cursor.use { if (it.moveToFirst()) it.getString(0) else null }
+    }
+
     fun thread(thread: String, read: RelayPageRead?, provider: MessageProviderQuery): List<String>? {
         require(thread.matches(Regex("[0-9]{1,18}"))) { "invalid" }
         read?.check()
-        val cursor = provider.query("content://mms-sms/conversations?simple=true", arrayOf("recipient_ids"),
-            "_id = ?", arrayOf(thread), null, read) ?: error("unavailable")
-        val ids = cursor.use { if (it.moveToFirst()) it.getString(0) else null }
+        val ids = conversationRecipients(thread, read, provider)?.takeIf(String::isNotBlank)
+            ?: if (provider.chats()) ChatStoreReader.recipients(thread, read, provider) else null
         read?.check()
         return ids?.let { canonical(it, read, provider) }
     }

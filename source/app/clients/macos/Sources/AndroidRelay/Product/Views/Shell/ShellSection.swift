@@ -69,10 +69,7 @@ struct ShellURLDestination: Equatable {
             parts.queryItems?.first(where: { $0.name == "number" })?.value
             ?? url.path.split(separator: "/").first.map(String.init)
         guard let raw, !raw.isEmpty else { return Self(section: section, number: nil) }
-        let digits = PhoneNumberFormatting.withoutDisplayFormatting(raw)
-        guard section != .notifications, raw.count <= 120, !digits.isEmpty,
-            digits.allSatisfy({ $0.isASCII && ($0.isNumber || "+*#".contains($0)) })
-        else { return nil }
+        guard section != .notifications, raw.count <= 120 else { return nil }
         return Self(section: section, number: raw)
     }
 }

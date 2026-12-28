@@ -87,6 +87,22 @@ enum MacFindFile {
     }
 }
 
+extension MacFindLibrary {
+    mutating func addSound(_ sound: MacFindSound) {
+        var name = sound.name
+        var base = name
+        var copy = 1
+        while sounds.contains(where: { $0.name == name }) {
+            copy += 1
+            let number = " (\(copy))"
+            while !MacFindContract.validName(base + number) { base.removeLast() }
+            name = base + number
+        }
+        sounds.append(MacFindSound(id: sound.id, name: name))
+        selected = sound.id
+    }
+}
+
 struct MacFindSoundStore: Sendable {
     static var application: Self {
         Self(
@@ -137,7 +153,11 @@ struct MacFindSoundStore: Sendable {
         let temporary = try file(UUID().uuidString.lowercased())
         defer { try? FileManager.default.removeItem(at: temporary) }
         try MacFindFile.encode(samples, to: temporary)
-        let result = MacFindInput(.add, name: source.lastPathComponent, audio: try Data(contentsOf: temporary))
+        let original = source.lastPathComponent.unicodeScalars.reduce(into: "") { name, scalar in
+            if !CharacterSet.controlCharacters.contains(scalar) { name.unicodeScalars.append(scalar) }
+        }
+        let name = MacFindContract.validName(original) ? original : L10n.render("소리") + ".m4a"
+        let result = MacFindInput(.add, name: name, audio: try Data(contentsOf: temporary))
         guard result.valid else { throw MacControlHardwareError.executionFailed }
         return result
     }

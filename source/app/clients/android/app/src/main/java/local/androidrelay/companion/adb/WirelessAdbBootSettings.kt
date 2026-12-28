@@ -3,11 +3,10 @@ package local.androidrelay.companion.adb
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.UserManager
 import android.provider.Settings
+import local.androidrelay.companion.product.PhoneNetwork
 import local.androidrelay.companion.product.ProductSettings
 import local.androidrelay.companion.product.ProductSignals
 import local.androidrelay.companion.relay.RelayConfigurationStore
@@ -45,10 +44,7 @@ internal object WirelessAdbBootSettings {
         val settings = ProductSettings(context)
         val primary = RelayConfigurationStore.primaryPairingID(context)
         val profile = RelayConfigurationStore.loadProfiles(context).firstOrNull { it.pairingID == primary && it.enabled }
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        val wifiNetworks = cm.allNetworks.filter {
-            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        }
+        val wifiNetworks = PhoneNetwork.clientLinks(context)
         return WirelessAdbBootRecovery.Environment(
             boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1),
             paired = OnDeviceAdb.isPaired(context) && LocalAdbIdentity.hasSavedRecord(context),
@@ -60,7 +56,7 @@ internal object WirelessAdbBootSettings {
             unlocked = context.getSystemService(UserManager::class.java).isUserUnlocked,
             wifi = context.applicationContext.getSystemService(WifiManager::class.java).isWifiEnabled &&
                 wifiNetworks.isNotEmpty(),
-            wifiAddressReady = wifiNetworks.any { cm.getLinkProperties(it)?.linkAddresses?.isNotEmpty() == true },
+            wifiAddressReady = wifiNetworks.any { it.linkAddresses.isNotEmpty() },
             wireless = Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1,
             automaticRestoreConsented = profile?.wirelessAdbBootRestore == true &&
                 OnDeviceAdb.gatewayApproved(context, profile.configuration),
@@ -70,8 +66,9 @@ internal object WirelessAdbBootSettings {
 
     fun settingChangeObserved(context: Context) {
         if (DebuggingPause.active(context)) return
-        if (Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 0)
-            events.wirelessOff(Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1))
+        val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        if (load(context).boot == boot && Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 0)
+            events.wirelessOff(boot)
     }
 
     internal fun commitUserEnable(authorized: () -> Boolean, enable: () -> Boolean): Boolean =
@@ -105,10 +102,12 @@ internal object WirelessAdbBootSettings {
             check(profile != null) { "pairing_missing" }
             val sample = events.sample { environment(context) }
             val primary = RelayConfigurationStore.primaryPairingID(context) == pairingID
-            val state = if (primary) WirelessAdbBootRecovery.observe(loadCurrent(context, sample.environment), sample.environment, sample.wifiLost, sample.wirelessOff) else load(context)
-            if (primary) check(save(context, state)) { "unavailable" }
+            val watched = primary && !DebuggingPause.holds(context, DebuggingPauseRecord.WIRELESS)
+            val state = if (watched) WirelessAdbBootRecovery.observe(loadCurrent(context, sample.environment), sample.environment, sample.wifiLost, sample.wirelessOff) else load(context)
+            if (watched) check(save(context, state)) { "unavailable" }
             WirelessAdbRestoreConsent.state(pairingID, profile.wirelessAdbBootRestore, state,
-                sample.environment.copy(approved = primary && sample.environment.approved))
+                sample.environment.copy(approved = primary && sample.environment.approved &&
+                    OnDeviceAdb.gatewayApproved(context, profile.configuration)))
         }
 
     internal data class HelperSnapshot(val pairingID: String, val consent: Boolean, val checkpoint: WirelessAdbBootRecovery.State)
@@ -158,6 +157,7 @@ internal object WirelessAdbBootSettings {
     }
 
     @Synchronized fun observe(context: Context): Boolean = runCatching {
+        if (DebuggingPause.holds(context, DebuggingPauseRecord.WIRELESS)) return@runCatching load(context).pending
         val sample = events.sample { environment(context) }
         val state = WirelessAdbBootRecovery.observe(loadCurrent(context, sample.environment), sample.environment, sample.wifiLost, sample.wirelessOff)
         save(context, state) && state.pending
@@ -167,7 +167,10 @@ internal object WirelessAdbBootSettings {
         if (DebuggingPause.active(context)) return
         runCatching {
             val sample = events.sample { environment(context) }
-            save(context, WirelessAdbBootRecovery.settingChanged(loadCurrent(context, sample.environment), sample.environment, sample.wifiLost, sample.wirelessOff))
+            val before = load(context)
+            val current = loadCurrent(context, sample.environment)
+            save(context, WirelessAdbBootRecovery.settingChanged(if (before.boot == sample.environment.boot) current else before,
+                sample.environment, sample.wifiLost, sample.wirelessOff))
         }
     }
 

@@ -6,6 +6,11 @@ import Foundation
 enum FileTransferPhase: String, Codable, Sendable {
     case preparing, transferring, paused, checking, completed, cancelling, cancelled, failed
 }
+struct FileTransferOrigin: Codable, Equatable, Sendable {
+    let item: String
+    let revision: String?
+    @TaskLocal static var current: FileTransferOrigin?
+}
 struct FileTransferCheckpoint: Codable, Sendable {
     var id: String
     var device: String
@@ -28,7 +33,14 @@ struct FileTransferCheckpoint: Codable, Sendable {
             && (cleanupPending ?? stagingURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
     }
     var feature: ProductFeature? = nil
+    var origin: FileTransferOrigin? = nil
     var effectiveFeature: ProductFeature { feature ?? .files }
+    fileprivate var partialDownload: Bool {
+        source == id && savedURL == nil && [.preparing, .transferring, .paused].contains(phase)
+    }
+    fileprivate var supersedesPartialDownload: Bool {
+        phase == .completed && savedURL != nil || source == id && [.cancelled, .cancelling, .checking].contains(phase)
+    }
 }
 
 struct FileTransferJournal: Sendable {
@@ -241,14 +253,22 @@ struct FileTransferJournal: Sendable {
     func find(device: String, transferID: String) throws -> (key: String, value: FileTransferCheckpoint)? {
         try Self.admission.withLock {
             guard FileManager.default.fileExists(atPath: root.path) else { return nil }
+            var latest: (key: String, value: FileTransferCheckpoint)?
             for file in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             where file.pathExtension == "json" {
                 let value = try Self.decode(Data(contentsOf: file))
-                if value.device == device && value.id == transferID {
-                    return (file.deletingPathExtension().lastPathComponent, value)
+                guard value.device == device, value.id == transferID else { continue }
+                let key = file.deletingPathExtension().lastPathComponent
+                if value.source != value.id || value.supersedesPartialDownload { return (key, value) }
+                if let prior = latest?.value,
+                    prior.partialDownload == value.partialDownload
+                        ? prior.updated >= value.updated : prior.partialDownload
+                {
+                    continue
                 }
+                latest = (key, value)
             }
-            return nil
+            return latest
         }
     }
     func uploadKey(device: String, source: URL, purpose: V2TransferPurpose = .file, folderToken: String? = nil)
@@ -276,16 +296,41 @@ struct FileTransferJournal: Sendable {
     }
     func quiesce(device: String) async throws { try await access.fenceAndDrain(device) }
 
+    func retireOtherDownloads(_ finished: FileTransferCheckpoint, keeping key: String) {
+        do {
+            try sweep { file, earlier in
+                guard earlier.device == finished.device, earlier.id == finished.id, earlier.partialDownload,
+                    let staging = earlier.stagingURL
+                else { return }
+                let oldKey = file.deletingPathExtension().lastPathComponent
+                guard oldKey != key, staging.lastPathComponent == ".android-relay-" + oldKey,
+                    oldKey
+                        == self.key(
+                            device: earlier.device,
+                            source: earlier.id + staging.deletingLastPathComponent().standardizedFileURL.path)
+                else { return }
+                do {
+                    if FileManager.default.fileExists(atPath: staging.path) {
+                        try FileManager.default.removeItem(at: staging)
+                    }
+                    try FileManager.default.removeItem(at: file)
+                } catch { ProductDiagnostics.shared.recordFailure(error) }
+            }
+        } catch { ProductDiagnostics.shared.recordFailure(error) }
+    }
+
     func unresolved(device: String) throws -> [FileTransferCheckpoint] {
         try unresolved(devices: [device])
     }
     func unresolved(devices: Set<String>) throws -> [FileTransferCheckpoint] {
         guard !devices.isEmpty else { return [] }
         var pending: [FileTransferCheckpoint] = []
-        var saved: [String: Set<String>] = [:]
+        var claimed: [String: Set<String>] = [:]
         try sweep { file, entry in
             guard devices.contains(entry.device), entry.purpose == nil || entry.purpose == .file else { return }
-            if entry.phase == .completed, entry.savedURL != nil { saved[entry.device, default: []].insert(entry.id) }
+            if entry.supersedesPartialDownload {
+                claimed[entry.device, default: []].insert(entry.id)
+            }
             guard entry.needsRemoteCleanup || ![.completed, .cancelled, .failed].contains(entry.phase) else { return }
             if file.deletingPathExtension().lastPathComponent
                 == key(
@@ -303,11 +348,10 @@ struct FileTransferJournal: Sendable {
                 pending.append(entry)
             }
         }
-        pending.removeAll {
-            $0.source == $0.id && [.preparing, .transferring, .paused].contains($0.phase)
-                && saved[$0.device]?.contains($0.id) == true
-        }
-        return pending.sorted { $0.updated < $1.updated }
+        pending.sort { $0.updated < $1.updated }
+        return pending.reversed().filter {
+            $0.source != $0.id || $0.supersedesPartialDownload || claimed[$0.device, default: []].insert($0.id).inserted
+        }.reversed()
     }
 
     @discardableResult func remove(device: String) throws -> Int64 {

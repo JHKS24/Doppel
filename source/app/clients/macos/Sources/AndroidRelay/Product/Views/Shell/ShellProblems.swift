@@ -62,6 +62,10 @@ enum ShellProblem: Equatable {
         case .connection, .savedDevices, .permission, .updatePhone: return .reconnect
         }
     }
+    func actionEnabled(canWake: Bool) -> Bool {
+        if case .wake = self { return canWake }
+        return true
+    }
     func actionTitle(connected: Bool) -> String {
         switch recovery(connected: connected) {
         case .settings: L10n.render("설정 열기")
@@ -116,18 +120,12 @@ struct ShellProblemBanner: View {
         protection = root.mirror.protection
     }
     private var mobileFailed: Bool { if case .failed = mobile.state { true } else { false } }
-    private var screenPath: ScreenPathNotice? {
-        guard service.activeTransport == .mobileData else { return nil }
-        return ScreenPathNotice.resolve(
-            mobile.screenPathState, failure: mobile.screenPathFailure,
-            directStopped: mobile.offersRelayAlternative, relayConnected: mobile.state.isConnected)
-    }
     private var wakeFailure: ScreenOperationFailure? {
         if case .failed(let failure) = activity.phoneWakeOutcome { return failure }
         return nil
     }
     var body: some View {
-        let path = screenPath
+        let path = ScreenPathNotice.current(root: root)
         if let path {
             ScreenPathRow(notice: path, useRelay: { root.useRelayForScreen() }, retry: { root.retryScreenPath() })
         }
@@ -150,10 +148,11 @@ struct ShellProblemBanner: View {
     private func row(_ problem: ShellProblem) -> some View {
         ShellProblemRow(
             problem: problem, connected: service.isConnected,
+            actionEnabled: problem.actionEnabled(canWake: service.allows(.screen)),
             perform: { recovery in
                 switch recovery {
                 case .settings(let destination): SettingsNavigator.open(destination)
-                case .retryWake: Task { await root.wakePhoneScreen() }
+                case .retryWake: onSamePhone({ root.service.mainDeviceID }) { await root.wakePhoneScreen() }
                 case .pair: ShellNavigation.shared.connectPhone()
                 case .recoverScreen:
                     if root.mirror.canRetryCapture { root.mirror.retryCapture() } else { root.repairScreenRequest() }
@@ -224,6 +223,7 @@ struct ScreenPathRow: View {
 struct ShellProblemRow: View {
     let problem: ShellProblem
     let connected: Bool
+    var actionEnabled = true
     let perform: (ShellProblem.Recovery) -> Void
     let details: () -> Void
     var root: ProductRoot? = nil
@@ -266,7 +266,7 @@ struct ShellProblemRow: View {
             }
             Button(problem.actionTitle(connected: connected)) {
                 perform(problem.recovery(connected: connected))
-            }.buttonStyle(RelayActionButtonStyle())
+            }.buttonStyle(RelayActionButtonStyle()).disabled(!actionEnabled)
         }
         .fixedSize()
     }

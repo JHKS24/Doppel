@@ -113,6 +113,7 @@ struct SystemMacControlHardware: MacControlHardware {
         try await brightnessController.setBrightness(value)
     }
     func audioState() async throws -> MacControlAudioState { try await volumeController.state() }
+    func selectedOutput() async -> String? { await outputs.selected() }
     func setVolume(_ value: Double?, muted: Bool?) async throws -> MacControlAudioState {
         try await volumeController.setVolume(value, muted: muted)
     }
@@ -311,10 +312,7 @@ struct DisplayServicesMacBrightness: MacBrightnessControlling {
 
 struct CoreAudioMacVolume: MacVolumeControlling, MacMediaVolumeHardware {
     func state() async throws -> MacControlAudioState {
-        let device = try Self.defaultOutputDevice()
-        let volume = try Self.readVolume(device)
-        let muted = try Self.readMuteIfAvailable(device)
-        return MacControlAudioState(volume: Double(volume), muted: muted)
+        try Self.read(Self.defaultOutputDevice())
     }
 
     func setVolume(_ value: Double?, muted: Bool?) async throws -> MacControlAudioState {
@@ -353,7 +351,10 @@ struct CoreAudioMacVolume: MacVolumeControlling, MacMediaVolumeHardware {
     }
 
     private static func read(_ device: AudioDeviceID) throws -> MacControlAudioState {
-        .init(volume: Double(try readVolume(device)), muted: try readMuteIfAvailable(device))
+        let uid = try? CoreAudioMediaOutputHardware.text(device, kAudioDevicePropertyDeviceUID)
+        return .init(
+            volume: Double(try readVolume(device)), muted: try readMuteIfAvailable(device),
+            selectedOutputID: uid.map(MacRemoteOutputController.opaque))
     }
 
     private static func write(_ value: Double?, muted: Bool?, device: AudioDeviceID) throws -> MacControlAudioState {

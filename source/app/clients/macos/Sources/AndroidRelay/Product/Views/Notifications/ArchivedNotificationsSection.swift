@@ -28,7 +28,7 @@ struct ArchivedNotificationPresentation: Identifiable, Equatable {
         _ source: AndroidNotificationSnapshot, customization: NotificationCustomization,
         policy: NotificationPreviewPolicy
     ) -> AndroidNotificationSnapshot {
-        source.preview(customization.hideContent ? .hideContent : policy).applying(customization)
+        source.preview(policy, customization: customization)
     }
     @MainActor init(_ row: ArchivedPhoneNotification, collection: ProductCollections) throws {
         let source = try row.snapshot()
@@ -37,7 +37,7 @@ struct ArchivedNotificationPresentation: Identifiable, Equatable {
             policy: collection.previewPolicy(for: source.packageName))
         self.init(
             id: row.id, appName: shown.appName, title: shown.title,
-            body: shown.body.isEmpty ? nil : shown.body,
+            body: shown.openedText(nil).isEmpty ? nil : shown.openedText(nil),
             postedAt: Date(timeIntervalSince1970: Double(shown.postedAtEpochMilliseconds) / 1000),
             delivery: Self.delivery(row.nativeDeliveryState).flatMap {
                 collection.retainedDeliveryEnabled(source) ? $0 : nil

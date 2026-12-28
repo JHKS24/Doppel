@@ -6,18 +6,18 @@ struct MediaOutputPopover: View {
     @ObservedObject var audio: AudioSharingController
     @ObservedObject var output: MacMediaOutputController
     @ObservedObject private var phoneControl: PhoneControlCoordinator
+    @ObservedObject private var controls: RelayControlSurfaceModel
     let audioMode: AudioCaptureMode
     let canChangeAudio: Bool
     let selectAudio: (AudioCaptureMode) -> Void
     let toggleAudio: () -> Void
     @State private var volumeEdit = MediaOutputVolumeEdit()
-    @State private var phoneControls = RelayControlSnapshot.unsupported()
 
     init(
         service: ProductService, audio: AudioSharingController, output: MacMediaOutputController,
         audioMode: AudioCaptureMode, canChangeAudio: Bool,
         selectAudio: @escaping (AudioCaptureMode) -> Void, toggleAudio: @escaping () -> Void,
-        phoneControl: PhoneControlCoordinator
+        phoneControl: PhoneControlCoordinator, controls: RelayControlSurfaceModel
     ) {
         self.service = service
         self.audio = audio
@@ -27,6 +27,7 @@ struct MediaOutputPopover: View {
         self.selectAudio = selectAudio
         self.toggleAudio = toggleAudio
         self.phoneControl = phoneControl
+        self.controls = controls
     }
 
     var body: some View {
@@ -38,8 +39,10 @@ struct MediaOutputPopover: View {
                 phoneSection
                 Divider()
                 DisclosureGroup(L10n.render("고급 설정")) {
-                    Picker(L10n.render("소리 가져오기 방식"), selection: Binding(get: { audioMode }, set: { selectAudio($0) }))
-                    {
+                    Picker(
+                        L10n.render("소리 가져오기 방식"),
+                        selection: Binding(get: { audio.effectiveCaptureMode(audioMode) }, set: { selectAudio($0) })
+                    ) {
                         Text(L10n.render("앱 재생 소리")).tag(AudioCaptureMode.compatible)
                         Text(L10n.render("폰 전체 소리")).tag(AudioCaptureMode.systemOutput)
                     }.disabled(!canChangeAudio).padding(.top, RelayMetrics.Spacing.m)
@@ -53,7 +56,7 @@ struct MediaOutputPopover: View {
             .task {
                 repeat {
                     await output.refresh()
-                    phoneControls = await phoneControl.currentSnapshot().controls
+                    await controls.refresh()
                     do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 } while !Task.isCancelled
             }
@@ -127,9 +130,7 @@ struct MediaOutputPopover: View {
             if output.isChangingVolume { ProgressView(L10n.render("Mac 음량 확인 중")).controlSize(.small) }
             if let failure = output.failure { detail(failure.message) }
             if let failure = output.volumeFailure { detail(failure.message) }
-            if case .failed = audio.state {
-                detail(AudioSharePresentation.failureDetail(audio.gatewayFailure, mode: audio.captureMode))
-            }
+            if case .failed = audio.state { detail(audio.failureDetail) }
         }
     }
 
@@ -153,11 +154,7 @@ struct MediaOutputPopover: View {
                     .padding(.top, RelayMetrics.Spacing.m)
             }.font(.caption)
             HStack(spacing: RelayMetrics.Spacing.m) {
-                if let state = phoneControl.confirmedMediaVolume {
-                    Text("\(state.volume) / \(state.maximum)").font(.caption).monospacedDigit()
-                } else {
-                    Text(L10n.render("음량 확인 전")).font(.caption)
-                }
+                Text(Self.phoneVolume(phoneControl, controls: controls)).font(.caption).monospacedDigit()
                 Spacer(minLength: RelayMetrics.Spacing.m)
                 ControlGroup {
                     phoneButton(.volumeDown, icon: "speaker.minus", label: L10n.render("볼륨 작게"))
@@ -173,19 +170,25 @@ struct MediaOutputPopover: View {
         }
     }
 
+    static func phoneVolume(_ phone: PhoneControlCoordinator, controls: RelayControlSurfaceModel) -> String {
+        if let state = phone.confirmedMediaVolume { return "\(state.volume) / \(state.maximum)" }
+        return RelayControlPresentation.message(controls.state(of: .volumeUp).availability) ?? L10n.render("음량 확인 전")
+    }
+
+    static func pressPhoneVolume(
+        _ command: RelayControlCommand, phone: PhoneControlCoordinator, controls: RelayControlSurfaceModel
+    ) {
+        onSamePhone({ phone.deviceID }) { await controls.perform(command) }
+    }
+
     private func phoneButton(_ command: RelayControlCommand, icon: String, label: String) -> some View {
         Button {
-            Task {
-                _ = await phoneControl.perform(command)
-                phoneControls = await phoneControl.currentSnapshot().controls
-            }
+            Self.pressPhoneVolume(command, phone: phoneControl, controls: controls)
         } label: {
             Image(systemName: icon)
         }
         .accessibilityLabel(label).help(label)
-        .disabled(
-            phoneControl.confirmedMediaVolume == nil || phoneControl.isChangingMediaVolume
-                || !phoneControls.state(of: command).availability.isAvailable)
+        .disabled(phoneControl.confirmedMediaVolume == nil || !controls.volumeEnabled(command, phone: phoneControl))
     }
 
     private var macPlayback: String {

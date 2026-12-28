@@ -34,8 +34,8 @@ internal class ProductPages(
             alerts += HomeAlert("update", UiText.text("새 버전을 설치할 수 있어요"), "", action = updates)
         else if (CompanionUpdateCheckResult.hasOffer(pairingID, installed))
             alerts += HomeAlert("update", UiText.text("새 버전이 있어요"), "", action = updates)
-        PermissionRequestPresentation.notice(incomingPermissionRequests()) { record ->
-            PermissionRequestPresentation.peerName(record.owner, pairingID) ?: UiText.text("확인되지 않은 Mac")
+        PermissionRequestPresentation.homeNotice(incomingPermissionRequests()) {
+            runCatching { RelayConfigurationStore.loadProfiles(activity) }.getOrDefault(emptyList())
         }?.let { (title, detail) ->
             alerts += HomeAlert("permissions", title, detail) {
                 activity.startActivity(ProductPermissionRequestActivity.intent(activity))

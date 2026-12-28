@@ -218,7 +218,7 @@ final class ImageClipboardController: ObservableObject {
         } catch {
             result = .locallyRefused(Task.isCancelled ? .cancelled : .imageUnavailable)
         }
-        if case .failed = result, sendTarget == target, isCurrent() {
+        if case .failed(.transport) = result, sendTarget == target, isCurrent() {
             showBriefly(L10n.render("이미지를 전송하지 못했어요. 다시 시도해 주세요."))
         }
         if sendTarget == target { clipboardDeliveryResult = result }
@@ -238,17 +238,16 @@ final class ImageClipboardController: ObservableObject {
         do {
             guard !data.isEmpty else { return .locallyRefused(.imageUnavailable) }
             guard data.count <= ClipboardTuning.maximumImageBytes else { return .locallyRefused(.oversizedImage) }
-            let png = try await Task.detached(priority: .utility) { try Self.validatedPNG(data) }.value
-            guard png.count <= ClipboardTuning.maximumTransferImageBytes else {
-                return .locallyRefused(.oversizedImage)
-            }
+            let png = try await Task.detached(priority: .utility) {
+                try Self.validatedPNG(data, transferLimit: ClipboardTuning.maximumTransferImageBytes)
+            }.value
             let delivery = try await sender.send(png, id: id, device: device, observedAt: observedAt) {
                 try Task.checkCancellation()
                 guard isCurrent(), self.sendTarget == target else {
                     throw CancellationError()
                 }
             }
-            guard sendTarget == target, isCurrent() else { throw CancellationError() }
+            guard sendTarget == target, delivery.confirmedApplied || isCurrent() else { throw CancellationError() }
             clipboardDeliveryResult = delivery
             if delivery.confirmedApplied { showBriefly(L10n.render("이미지를 폰으로 보냈어요")) } else { message = "" }
             return delivery
@@ -318,9 +317,10 @@ final class ImageClipboardController: ObservableObject {
             guard token == generation, isReceivingEnabled(), service.allows(.clipboard),
                 service.status?.deviceID == device
             else { return false }
-            guard request.matches(changeCount: pasteboard.changeCount) else { return false }
+            guard request.isCurrent else { return false }
             if let file = offer.image {
                 if file.oneTimeSensitive == true {
+                    guard request.matches(changeCount: pasteboard.changeCount) else { return false }
                     _ = await receive(request: request)
                     return token == generation && service.status?.deviceID == device && service.allows(.clipboard)
                 }
@@ -335,6 +335,13 @@ final class ImageClipboardController: ObservableObject {
         } catch {
             return false
         }
+    }
+    private var receiveError: (any Error)?
+    func receiveForOwner(request: PasteboardReplacement.Request? = nil) async throws -> Bool {
+        receiveError = nil
+        if await receive(request: request, manual: true) { return true }
+        if let receiveError { throw receiveError }
+        return false
     }
     @discardableResult func receive(
         request: PasteboardReplacement.Request? = nil, automatic: Bool = false, manual: Bool = false
@@ -399,6 +406,7 @@ final class ImageClipboardController: ObservableObject {
             if token == generation {
                 lastOfferRevision = nil
                 message = L10n.render("이미지 전송 대기")
+                if case ProductError.remote("unsupported") = error {} else { receiveError = error }
             }
         }
         return false
@@ -523,6 +531,7 @@ final class ImageClipboardController: ObservableObject {
                     if token == generation {
                         lastOfferRevision = nil
                         message = L10n.render("복사하지 못했어요. 다시 시도해 주세요.")
+                        receiveError = SharingError.verificationFailed
                     }
                     return false
                 }
@@ -532,7 +541,10 @@ final class ImageClipboardController: ObservableObject {
                 await ProductDiagnostics.shared.record("clipboard.imageApplied")
             } else {
                 showBriefly(L10n.render("Mac에서 새로 복사한 내용을 유지했어요"))
-                if context.manual { return false }
+                if context.manual {
+                    receiveError = SharingError.clipboardChanged
+                    return false
+                }
             }
             applied.insert(event)
             if applied.count > ClipboardTuning.rememberedImageEvents { applied = [event] }
@@ -548,6 +560,7 @@ final class ImageClipboardController: ObservableObject {
                 rejectedImage = validatingImage
                 receiveFailure = .oversizedImage
                 lastOfferRevision = revision
+                receiveError = ProductError.invalidFile
                 message = ProductError.invalidFile.localizedDescription
             }
         } catch ProductError.invalidFile {
@@ -555,6 +568,7 @@ final class ImageClipboardController: ObservableObject {
                 rejectedImage = validatingImage
                 receiveFailure = .imageUnavailable
                 lastOfferRevision = revision
+                receiveError = ProductError.invalidFile
                 message = ProductError.invalidFile.localizedDescription
             }
         } catch is CancellationError {
@@ -563,6 +577,7 @@ final class ImageClipboardController: ObservableObject {
             if token == generation {
                 lastOfferRevision = nil
                 message = L10n.render("이미지 전송 대기")
+                if case ProductError.remote("unsupported") = error {} else { receiveError = error }
             }
         }
         return false
@@ -587,28 +602,53 @@ final class ImageClipboardController: ObservableObject {
     nonisolated static func digest(_ data: Data) -> String {
         V2Bytes.hex(Data(SHA256.hash(data: data)))
     }
-    nonisolated static func validatedPNG(_ data: Data) throws -> Data {
+    nonisolated static func validatedPNG(_ data: Data, transferLimit: Int? = nil) throws -> Data {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = properties[kCGImagePropertyPixelWidth] as? Int,
             let height = properties[kCGImagePropertyPixelHeight] as? Int,
-            width > 0, height > 0, width <= ClipboardTuning.maximumImagePixels / height,
-            let image = CGImageSourceCreateThumbnailAtIndex(
-                source, 0,
-                [
-                    kCGImageSourceShouldCache: false,
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: max(width, height),
-                ] as CFDictionary)
+            width > 0, height > 0
         else { throw ProductError.invalidFile }
-        let output = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil) else {
-            throw ProductError.invalidFile
+        var edge = max(width, height)
+        if width > ClipboardTuning.maximumImagePixels / height {
+            guard transferLimit != nil else { throw ProductError.invalidFile }
+            let shortEdge = min(width, height)
+            let limitedShortEdge = max(
+                1, Int(sqrt(Double(ClipboardTuning.maximumImagePixels) * Double(shortEdge) / Double(edge))))
+            edge = Int(
+                min(
+                    Double(ClipboardTuning.maximumImagePixels / limitedShortEdge),
+                    Double(edge) * Double(limitedShortEdge) / Double(shortEdge)))
         }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { throw ProductError.invalidFile }
-        guard output.length <= ClipboardTuning.maximumImageBytes else { throw ValidationError.oversized }
-        return output as Data
+        func png(edge: Int) throws -> Data {
+            guard
+                let image = CGImageSourceCreateThumbnailAtIndex(
+                    source, 0,
+                    [
+                        kCGImageSourceShouldCache: false,
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: edge,
+                    ] as CFDictionary)
+            else { throw ProductError.invalidFile }
+            let output = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil) else {
+                throw ProductError.invalidFile
+            }
+            CGImageDestinationAddImage(destination, image, nil)
+            guard CGImageDestinationFinalize(destination) else { throw ProductError.invalidFile }
+            return output as Data
+        }
+        var output = try png(edge: edge)
+        if let transferLimit, output.count > transferLimit {
+            let depth = properties[kCGImagePropertyDepth] as? Int ?? 8
+            let bytesPerPixel = depth > 8 ? 9 : 5
+            let scale = sqrt(Double(transferLimit) / Double(width) / Double(height) / Double(bytesPerPixel))
+            output = try png(edge: max(1, min(edge, Int(Double(max(width, height)) * scale))))
+        }
+        guard output.count <= (transferLimit ?? ClipboardTuning.maximumImageBytes) else {
+            throw ValidationError.oversized
+        }
+        return output
     }
 }

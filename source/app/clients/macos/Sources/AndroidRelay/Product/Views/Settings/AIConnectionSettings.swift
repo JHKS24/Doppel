@@ -77,7 +77,7 @@ struct AIConnectionSettings: View {
                                 Spacer()
                                 Image(systemName: "chevron.right").foregroundStyle(.secondary)
                             }.frame(minHeight: RelayMetrics.Size.compactRow).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.plain).settingsSearchTarget("helper-tools")
                         Button {
                             model.settingsRoute = .usage
                             advanced = true
@@ -87,14 +87,14 @@ struct AIConnectionSettings: View {
                                 Spacer()
                                 Image(systemName: "chevron.right").foregroundStyle(.secondary)
                             }.frame(minHeight: RelayMetrics.Size.compactRow).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        }.buttonStyle(.plain).settingsSearchTarget("helper-usage")
                     }
                 }
             }
         }
         .onChange(of: selection.selectionID, initial: true) { _, _ in
             guard let id = selection.location.itemID, id.hasPrefix("helper-") else { return }
-            model.settingsRoute = .main
+            model.settingsRoute = id == "helper-usage" ? .usage : .main
             let place = Self.place(of: id)
             advanced = place == .tools
             guard place != .tools, place != .page, selection.opensWindow() else { return }
@@ -343,6 +343,7 @@ struct APIManager: View {
         Menu {
             if !plan.signedIn && plan.sign != .signingIn {
                 Button(L10n.render("ChatGPT로 로그인"), action: login).disabled(model.actions == nil)
+                if plan.canSignOut { Button("ChatGPT  " + L10n.render("로그아웃")) { logout = true } }
             }
             if !model.settings.keySaved { Button(L10n.render("OpenAI API 키")) { openKey() } }
             ForEach(accounts.accounts.filter { !$0.isConnected }) { item in
@@ -404,6 +405,7 @@ struct APIManager: View {
                         .disabled(APIManagerWindow.shared.root?.helper == nil)
                 }
                 if !nativeReady && plan.sign != .signingIn {
+                    if plan.canSignOut { Button(L10n.render("로그아웃")) { logout = true } }
                     Button(action: login) {
                         HStack(spacing: RelayMetrics.Spacing.m) {
                             Text(L10n.render("로그인")).font(.body.weight(.semibold))

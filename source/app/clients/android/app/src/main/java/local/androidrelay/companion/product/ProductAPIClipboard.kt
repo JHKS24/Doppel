@@ -26,7 +26,7 @@ internal fun ProductAPI.dispatchClipboard(action:String,p:JSONObject):JSONObject
             SharedClipboardStore.receive(context,JSONObject().put("schemaVersion",SharingValidation.SCHEMA_VERSION)
                 .put("eventID",UUID.randomUUID().toString()).put("text",text).put("createdAtMilliseconds",observedAt ?: System.currentTimeMillis())
                 .put("phoneClockCalibrated", observedAt != null)
-                .put("observedAgeMilliseconds",p.optString("observedAgeMilliseconds","0").toLong().coerceIn(0,120_000)))
+                .put("observedAgeMilliseconds",p.optString("observedAgeMilliseconds","0").toLong()))
             JSONObject().put("text","").put("revision",System.currentTimeMillis()).put("state","copied")}
         else->error("unsupported")
     }

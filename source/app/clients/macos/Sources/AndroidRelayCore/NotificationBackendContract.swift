@@ -33,9 +33,20 @@ extension AndroidNotificationSnapshot {
             canDismissAll: canDismissAll, hasExpandedContent: hasExpandedContent, fieldsV2: fieldsV2,
             groupAlertBehavior: groupAlertBehavior, sourceProfileID: sourceProfileID,
             sourceIsCurrentProfile: sourceIsCurrentProfile, sourceProfileKind: sourceProfileKind,
-            category: category, appPart: appPart, hasMediaSession: hasMediaSession, hiddenByAndroid: hiddenByAndroid)
+            category: category, hasMessages: hasMessages, appPart: appPart, hasMediaSession: hasMediaSession,
+            hiddenByAndroid: hiddenByAndroid,
+            contentHidden: contentHidden, ownReply: full ? ownReply : nil, incomingRevision: incomingRevision)
     }
-    public var seenRevision: String { fieldsV2?.logicalRevision ?? NotificationReconciliation.fingerprint(self) }
+    public var seenRevision: String {
+        fieldsV2.map { incomingRevision ?? $0.logicalRevision } ?? NotificationReconciliation.fingerprint(self)
+    }
+    public func onlyRepliesFollow(_ revision: String) -> Bool {
+        guard let current = fieldsV2?.logicalRevision else { return false }
+        if revision == current { return true }
+        guard let since = incomingRevision.flatMap(Int64.init), let now = Int64(current), let value = Int64(revision)
+        else { return false }
+        return value >= since && value <= now
+    }
     public var groupingIdentity: String? {
         fieldsV2?.groupKey.map { packageName + "/" + (sourceProfileID.map { $0 + "/" } ?? "") + $0 }
     }

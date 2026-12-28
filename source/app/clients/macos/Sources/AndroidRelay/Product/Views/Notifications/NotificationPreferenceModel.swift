@@ -7,6 +7,7 @@ import Foundation
     @Published private(set) var matchCount = 0
     @Published private(set) var isLoading = true
     @Published private(set) var destinationIDs = Set<String>()
+    @Published private(set) var onlyRowIDs = Set<String>()
     @Published private var inventoryDevice: String?
     @Published private(set) var inventoryFailed = false
     var waitingForApps: Bool {
@@ -31,6 +32,7 @@ import Foundation
             apply: { [weak self] rows in
                 guard let self else { return }
                 if destinationIDs != rows.destinationIDs { destinationIDs = rows.destinationIDs }
+                if onlyRowIDs != rows.onlyRowIDs { onlyRowIDs = rows.onlyRowIDs }
                 matches = rows.matches
                 publish()
                 isLoading = false
@@ -45,8 +47,10 @@ import Foundation
             preferences.$policy, collection.$applications,
             collection.$notificationSources, collection.$deliveryPolicy
         )
-        .map { policy, applications, sources, delivery in
-            NotificationPreferenceInput(
+        .combineLatest(collection.notificationCustomizations.$revision)
+        .map { values, _ in
+            let (policy, applications, sources, delivery) = values
+            return NotificationPreferenceInput(
                 names: policy.macNotificationAppNames, applications: applications,
                 sources: sources, packages: Set(policy.macNotificationOverrides.keys).union(delivery.mutedPackageNames),
                 deviceID: collection.notificationDeviceID,

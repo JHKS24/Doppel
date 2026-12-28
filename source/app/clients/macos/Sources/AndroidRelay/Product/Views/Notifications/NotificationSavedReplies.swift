@@ -30,16 +30,12 @@ struct NotificationSavedReplies: View {
                         Label(L10n.render("미확인 답장을 정리한 뒤 다시 시도해 주세요"), systemImage: "tray.full")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
-                    let list = VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
+                    VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
                         ForEach(entries) { entry in
                             Divider()
                             row(entry)
                         }
                     }
-                    ViewThatFits(in: .vertical) {
-                        list
-                        ScrollView { list }.frame(height: 240)
-                    }.frame(maxHeight: 240, alignment: .top).fixedSize(horizontal: false, vertical: true)
                     if let note = NotificationReplyPresentation.retentionNote(entries) {
                         Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(
                             horizontal: false, vertical: true)
@@ -219,7 +215,10 @@ struct NotificationListNotices: View {
     private var drafts: [Key: NotificationReplyDraft] = [:]
 
     nonisolated static func conversation(_ title: String) -> String {
-        title.replacingOccurrences(of: #"\s*\([^()]*\d[^()]*\)|(?<=: )[^:]+$"#, with: "", options: .regularExpression)
+        title.replacingOccurrences(
+            of:
+                #"(?i)(?<=\S)\s*\(\s*\d+(?:\s*(?:개(?:의?\s*(?:새\s*)?메시지)?|(?:new\s+)?messages?))?\s*\)(?=\s*$|: [^:]+$)|(?<=: )[^:]+$"#,
+            with: "", options: .regularExpression)
     }
 
     func draft(deviceID: String?, notificationID: String, title: String = "", action: String? = nil)

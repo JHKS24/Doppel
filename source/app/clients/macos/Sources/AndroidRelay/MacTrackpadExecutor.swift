@@ -22,6 +22,7 @@ actor MacTrackpadExecutor {
     private var commandExpiry: Int64 = .max
     private var pointerFraction = (x: 0.0, y: 0.0), scrollFraction = (x: 0.0, y: 0.0)
     private var owner: MacTrackpadOwner?
+    private var interruption: (owner: MacTrackpadOwner, reason: MacControlErrorCode)?
     private var authorized: (@Sendable () -> Bool)?
     private var deadline: TimeInterval = 0
     private var held: UInt16 = 0
@@ -60,6 +61,10 @@ actor MacTrackpadExecutor {
     ) throws -> MacControlState {
         try input.validate()
         poll(checkPlatform: false)
+        if let interruption, interruption.owner == candidate {
+            self.interruption = nil
+            if input.operation != .begin { throw interruption.reason }
+        }
         if input.operation == .end || input.operation == .cancel {
             guard owner == candidate else { throw MacControlErrorCode.stale }
             if input.operation == .end {
@@ -100,7 +105,7 @@ actor MacTrackpadExecutor {
             clear()
             throw MacControlErrorCode.stale
         }
-        if input.operation == .heartbeat {
+        if input.operation == .heartbeat || (input.operation == .scroll && !scrolling && input.phase != .begin) {
             if let error = platform.unavailable() {
                 clear()
                 throw error
@@ -116,17 +121,12 @@ actor MacTrackpadExecutor {
             switch input.operation {
             case .move: try motion(input.dx!, input.dy!, scroll: false)
             case .scroll:
-                if input.phase == .begin {
-                    guard !scrolling else { throw MacControlErrorCode.invalidRequest }
-                    try critical(IC_SCROLL_BEGIN, button: 0, scroll: true)
-                } else {
-                    guard scrolling else { throw MacControlErrorCode.invalidRequest }
-                }
-                if input.phase != .end {
-                    try motion(input.dx!, input.dy!, scroll: true)
-                } else {
+                if scrolling && input.phase != .change {
                     try critical(IC_SCROLL_END, button: 0, scroll: true)
+                    return
                 }
+                if input.phase == .begin { try critical(IC_SCROLL_BEGIN, button: 0, scroll: true) }
+                try motion(input.dx!, input.dy!, scroll: true)
             case .button:
                 let bit: UInt16 = input.button == .left ? UInt16(IC_BUTTON_LEFT) : UInt16(IC_BUTTON_RIGHT)
                 if input.down! != (held & bit != 0) {
@@ -142,11 +142,19 @@ actor MacTrackpadExecutor {
         }
         return .init(trackpadSupported: true)
     }
-    func release(route: String) { if owner?.route == route { clear() } }
+    func release(route: String) {
+        if interruption?.owner.route == route { interruption = nil }
+        if owner?.route == route { clear() }
+    }
     func poll() { poll(checkPlatform: true) }
     private func poll(checkPlatform: Bool) {
-        guard owner != nil else { return }
-        if clock() >= deadline || authorized?() != true || (checkPlatform && platform.unavailable() != nil) { clear() }
+        guard let owner else { return }
+        if clock() >= deadline || authorized?() != true {
+            clear()
+        } else if checkPlatform, let reason = platform.unavailable() {
+            interruption = (owner, reason)
+            clear()
+        }
     }
     func poll(expectedOwner: MacTrackpadOwner) {
         guard owner == expectedOwner else { return }

@@ -41,17 +41,19 @@ internal class PhoneHelperBackend(context: Context, private val rules: HelperRul
     suspend fun collectLocal(invocation: HelperInvocation, window: String, includePeer: Boolean = false, requestedBounds: Pair<Long, Long>? = null): HelperContext {
         requireTarget(invocation.target)
         val now = requestedBounds?.second ?: System.currentTimeMillis(); val start = requestedBounds?.first ?: window(window, now).first
-        val raw = withContext(Dispatchers.IO) { RelayFailureDiagnostics.install(app.filesDir); RelayFailureDiagnostics.helperSnapshot() }
-        val decoded = withContext(Dispatchers.Default) {
-            decode(raw, start, now, codes)
+        val raw = if(invocation.trigger=="helperSettings") null else withContext(Dispatchers.IO) {
+            RelayFailureDiagnostics.install(app.filesDir); RelayFailureDiagnostics.helperSnapshot()
         }
+        val decoded = if(raw==null) emptyList<JSONObject>() to obj("requestedStart" to start.toString(),"requestedEnd" to now.toString(),
+            "oldestKnownUtcMs" to null,"overwrittenCount" to 0,"timeQuality" to "uncertain","truncated" to false)
+        else withContext(Dispatchers.Default) {decode(raw,start,now,codes)}
         if (includePeer) { events = decoded.first; coverage = decoded.second }
         val bundles = linkedMapOf<String, SettingBundle>()
         rules.actions.filter { it.getString("owner") == "phone" && it.getString("kind") == "setting" }.flatMap { it.getJSONArray("groups").values().map { it as String } }.distinct().forEach { group ->
             runCatching { snapshot(group, invocation.target) }.getOrNull()?.let { bundles[group] = it }
         }
         val live = liveness(invocation.target)
-        val state = withContext(Dispatchers.Main.immediate) { obj("phase" to when { settings.off -> "OFF"; !settings.connectionEnabled -> "DISCONNECTED"; !settings.connected -> "PAUSED"; live.live -> "CONNECTED"; else -> "WAITING" },
+        val state = withContext(Dispatchers.Main.immediate) { doppState(obj("phase" to when { settings.off -> "OFF"; !settings.connectionEnabled -> "DISCONNECTED"; !settings.connected -> "PAUSED"; live.live -> "CONNECTED"; else -> "WAITING" },
             "activeRoutes" to JSONArray(RelayPhoneSessions.helperLiveKinds(invocation.target.peerBinding)), "peerLive" to live.live, "connectionIntended" to live.intended,
             "pausedUntilUtcMs" to settings.pausedUntil.toString(), "offUntilUtcMs" to settings.offUntil.toString(), "mobileData" to settings.mobileDataEnabled,
             "usbDebugging" to ConnectionDebugging.usbEnabled(app), "wirelessDebugging" to ConnectionDebugging.wirelessEnabled(app),
@@ -59,10 +61,10 @@ internal class PhoneHelperBackend(context: Context, private val rules: HelperRul
             "developerMode" to (android.provider.Settings.Global.getInt(app.contentResolver, android.provider.Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1),
             "debugWriteGranted" to (app.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) == android.content.pm.PackageManager.PERMISSION_GRANTED),
             "paired" to (RelayConfigurationStore.primaryPairingID(app) != null), "notificationAccess" to local.androidrelay.companion.product.ProductPermissions.hasNotificationAccess(app), "notificationFeatureEnabled" to settings.enabled("notifications"),
-            "shellReady" to OnDeviceAdb.isReady(app), "notificationsConnected" to RelayNotificationListenerService.isConnected(),
-            "doppEnabled" to local.androidrelay.companion.product.DoppReminders.book(app).enabled,
-            "phoneNotificationsAllowed" to (app.getSystemService(android.app.NotificationManager::class.java)?.areNotificationsEnabled() == true),
-            "doppRemindersCanShow" to (local.androidrelay.companion.product.DoppAlert.blocked(app) == null)) }
+            "shellReady" to OnDeviceAdb.isReady(app), "notificationsConnected" to RelayNotificationListenerService.isConnected()),
+            receiving = local.androidrelay.companion.product.DoppReminders.book(app).enabled,
+            allowed = app.getSystemService(android.app.NotificationManager::class.java)?.areNotificationsEnabled() == true,
+            canShow = local.androidrelay.companion.product.DoppAlert.blocked(app) == null) }
         val guard = withContext(Dispatchers.IO) {
             guardSnapshot(app.filesDir)
         }
@@ -75,21 +77,13 @@ internal class PhoneHelperBackend(context: Context, private val rules: HelperRul
             "deviceModel" to Build.MODEL, "source" to "phone", "observedAtUtcMs" to now.toString(), "localTime" to Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toString()),
             "invocation" to obj("screenID" to invocation.screenID, "trigger" to invocation.trigger, "errorCode" to invocation.errorCode, "atUtcMs" to invocation.atUtcMs),
             "state" to state, "settings" to JSONArray(bundles.values.map { it.json().put("differsFromDefault",differsFromDefault(it) ?: JSONObject.NULL) }), "recentActions" to JSONArray(synchronized(actions) { actions.toList() }),
-            "events" to JSONArray(decoded.first), "aggregate" to raw.getJSONArray("pending"), "coverage" to decoded.second, "guard" to guard, "peer" to peer)
+            "events" to JSONArray(decoded.first), "aggregate" to (raw?.getJSONArray("pending") ?: JSONArray()), "coverage" to decoded.second, "guard" to guard, "peer" to peer)
         return HelperContext(payload, bundles, (decoded.first + (peer.optJSONArray("events")?.values()?.map { it as JSONObject } ?: emptyList())).map { it.getString("id") }.toSet(), known)
     }
     override suspend fun read(call: ValidatedReadCall, target: HelperTarget): JSONObject {
         requireTarget(target)
         return when (call.name) {
-            "read_events" -> {
-                val from = call.arguments.getLong("from_minutes"); val to = call.arguments.getLong("to_minutes"); val end = coverage.uint("requestedEnd")
-                require(to >= 0 && from >= to && from * 60000 <= end - coverage.uint("requestedStart"))
-                val families = call.arguments.getJSONArray("families").values().toSet()
-                val rows = events.filter { (families.isEmpty() || it.optString("family") in families) && (it.isNull("firstUtcMs") || it.uint("firstUtcMs") in (end - from * 60000)..(end - to * 60000)) }
-                val selected = mutableListOf<JSONObject>()
-                for (row in rows.take(256)) { if (canonical(JSONArray(selected + row)).toByteArray().size > 15000) break; selected += row }
-                obj("ok" to true, "events" to JSONArray(selected), "coverage" to coverage, "truncated" to (selected.size < rows.size))
-            }
+            "read_events" -> readEvents(events, coverage, call.arguments)
             "get_settings" -> obj("ok" to true, "settings" to JSONArray(call.arguments.getJSONArray("ids").values().map { id ->
                 val action = rules.action(id as String); val group = action.getJSONArray("groups").getString(0)
                 val bundle = runCatching { snapshot(group, target) }.getOrNull()
@@ -214,6 +208,26 @@ internal class PhoneHelperBackend(context: Context, private val rules: HelperRul
     }
     private fun connectionEffects() = obj("enabled" to settings.connectionEnabled, "pausedUntilUtcMs" to settings.pausedUntil.toString(), "offUntilUtcMs" to settings.offUntil.toString(), "debugging" to debugBundle(ConnectionDebugging.helperSnapshot(app)).values)
     companion object {
+        fun overlaps(row:JSONObject,start:Long,end:Long):Boolean =
+            row.isNull("firstUtcMs") || row.isNull("lastUtcMs") || (row.uint("firstUtcMs")<=end && row.uint("lastUtcMs")>=start)
+
+        fun readEvents(events: List<JSONObject>, coverage: JSONObject, arguments: JSONObject): JSONObject {
+            val from = arguments.getLong("from_minutes"); val to = arguments.getLong("to_minutes"); val end = coverage.uint("requestedEnd")
+            require(to >= 0 && from >= to)
+            val families = arguments.getJSONArray("families").values().toSet()
+            val rows = events.filter { (families.isEmpty() || it.optString("family") in families) && overlaps(it,end-from*60000,end-to*60000) }
+            var bytes=1;var count=0
+            for (row in rows.asReversed()) {
+                bytes+=canonical(row).toByteArray().size+1
+                if (bytes>15000) break
+                if (++count==256) break
+            }
+            return obj("ok" to true, "events" to JSONArray(rows.takeLast(count)), "coverage" to coverage, "truncated" to (count < rows.size))
+        }
+
+        internal fun doppState(state: JSONObject, receiving: Boolean, allowed: Boolean, canShow: Boolean): JSONObject =
+            state.put("doppPhoneReceiving", receiving).put("phoneNotificationsAllowed", allowed).put("doppRemindersCanShow", canShow)
+
         internal suspend fun peerSnapshot(includePeer:Boolean,now:Long,provider:suspend () -> JSONObject?):JSONObject =
             (if (includePeer) withTimeoutOrNull(2000) {provider()} else null)
                 ?: obj("available" to false,"observedAtUtcMs" to now.toString())

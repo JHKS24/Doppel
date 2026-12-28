@@ -55,6 +55,15 @@ public struct ScreenGuardReply: Codable, Sendable, Equatable {
             error: nil, session: nil, apkPath: nil, remainingMs: nil, allowed: nil,
             accessibilityReady: nil, sdkReady: nil, physicalRootProbe: nil)
     }
+    public func release(of lease: String, noticed: String? = nil) -> Self? {
+        if session == lease { return phase == "released" ? self : nil }
+        guard phase == "idle", session?.isEmpty == true, accessibilityReady == true else { return nil }
+        return Self(
+            version: version, ok: ok, phase: "released",
+            reason: noticed ?? ScreenGuardReleaseReason.serviceReconnected.rawValue,
+            error: nil, session: lease, apkPath: nil, remainingMs: nil, allowed: allowed,
+            accessibilityReady: accessibilityReady, sdkReady: sdkReady, physicalRootProbe: nil)
+    }
 }
 public enum ScreenGuardReleaseBehavior: String, CaseIterable, Sendable {
     case show, sleep, lock
@@ -79,12 +88,18 @@ public struct ScreenGuardClient: Sendable {
         guard ["prepare", "status", "stop", "recheck", "rechecked"].contains(action) else {
             throw ScreenGuardError.invalidReply
         }
-        let clock = try await runner.run(
-            executableURL: executableURL, arguments: ["-s", serial, "shell", "date", "+%s"])
-        guard clock.exitCode == 0, clock.standardOutput.utf8.count < 32,
-            let seconds = Int64(clock.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)),
-            seconds >= 0, seconds <= (Int64.max - 20_000) / 1_000
-        else { throw ScreenGuardError.unavailable }
+        let seconds: Int64
+        if action == "prepare" {
+            let clock = try await runner.run(
+                executableURL: executableURL, arguments: ["-s", serial, "shell", "date", "+%s"])
+            guard clock.exitCode == 0, clock.standardOutput.utf8.count < 32,
+                let value = Int64(clock.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)),
+                value >= 0, value <= (Int64.max - 20_000) / 1_000
+            else { throw ScreenGuardError.unavailable }
+            seconds = value
+        } else {
+            seconds = Int64(Date().timeIntervalSince1970)
+        }
         let json: [String: String] = [
             "action": action, "session": session,
             "expiry": String(seconds * 1_000 + 20_000),
@@ -109,8 +124,14 @@ public struct ScreenGuardClient: Sendable {
     public static func shellCommand(apkPath: String, session: String, physicalRootProbe: Bool = false) throws -> String
     {
         let helper = try helperCommand(apkPath: apkPath, session: session)
+        let restore = helper.replacingOccurrences(
+            of: "CLASSPATH='\(apkPath)' app_process /",
+            with: "CLASSPATH=\"$apk\" exec app_process /")
         return helper + (physicalRootProbe ? " --physical-root" : "") + "; "
-            + helper.replacingOccurrences(of: " app_process /", with: " exec app_process /") + " --restore-double-tap"
+            + "apk='\(apkPath)'; if [ ! -r \"$apk\" ]; then "
+            + "apk=$(cmd package path \(RelayIdentity.current.companionPackage) | "
+            + #"sed -n '/\.\./d;s|^package:\(/data/app/[a-zA-Z0-9_~+=./-]*/base\.apk\)$|\1|p'); fi; "#
+            + "[ -n \"$apk\" ] && " + restore + " --restore-double-tap"
     }
     private static func helperCommand(apkPath: String, session: String) throws -> String {
         guard UUID(uuidString: session) != nil, apkPath.hasPrefix("/data/app/"), apkPath.hasSuffix("/base.apk"),
@@ -164,7 +185,7 @@ public enum ScreenGuardError: Error, LocalizedError, Sendable {
             L10n.render("Mac의 화면 기록 권한이 필요해요. 실제 폰 화면 창에서 가림막이 가려지지 않는지 확인하며 화면 파일은 저장하지 않아요. ‘Mac 권한 확인’을 눌러 주세요.")
         case "accessibility_required":
             L10n.render(
-                "폰의 접근성이 꺼져 있어 화면을 가리지 못했어요. 폰의 ‘화면 보호’ 설정에서 접근성을 켜 주세요. ‘제한된 설정’ 창이 뜨면 폰 앱 정보의 ⋮ 메뉴에서 ‘제한된 설정 허용’을 먼저 눌러요."
+                "폰의 접근성이 꺼져 있어 화면을 가리지 못했어요. 폰 설정의 접근성에서 ‘\(RelayIdentity.current.name) 화면 보호’를 켜 주세요. 갤럭시에서는 ‘설치된 앱’ 안에 있어요. ‘제한된 설정’ 창이 뜨면 폰 앱 정보의 ⋮ 메뉴에서 ‘제한된 설정 허용’을 먼저 눌러 주세요."
             )
         case "guard_disabled":
             L10n.render("화면 보호가 꺼져 있어요. 폰의 ‘화면 보호’ 설정에서 허용해 주세요.")

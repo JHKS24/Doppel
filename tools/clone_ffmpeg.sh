@@ -5,7 +5,7 @@ cache="${ANDROID_RELAY_CLONE_NATIVE_CACHE:-$kit/work/native-cache}"
 build="$kit/work/build/clone-engine"
 source="$build/ffmpeg-source"
 prefix="$build/ffmpeg"
-native="$cache/engine/app/deps/work/install/macos-native-static"
+native="$build/native"
 archive="$cache/engine/app/deps/work/sources/ffmpeg-8.1.2.tar.xz"
 export PATH="$cache/venv/bin:$PATH"
 printf '%s  %s\n' 464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c "$archive" | shasum -a 256 -c -
@@ -29,8 +29,12 @@ elif [[ "$cache_status" != 1 ]]; then
     exit "$cache_status"
 fi
 echo 'Rebuilding worktree-local FFmpeg: inputs or verified cache changed.'
+cd "$build"
+rm -rf "$build/ffmpeg-build"
+mkdir "$build/ffmpeg-build"
+cd "$build/ffmpeg-build"
 "$source/configure" --prefix="$prefix" --cc="python3 $kit/tools/local_signed_cc.py" \
-    --pkg-config-flags=--static --extra-cflags="-O2 -fPIC -ffile-prefix-map=$build=. -ffile-prefix-map=$cache=." \
+    --pkg-config-flags=--static --extra-cflags="-O2 -fPIC -Werror=unguarded-availability-new -ffile-prefix-map=$build=. -ffile-prefix-map=$cache=." \
     --extra-ldflags='-Wl,-no_adhoc_codesign' \
     --disable-programs --disable-doc --disable-swscale --disable-avfilter \
     --disable-network --disable-everything --disable-vulkan --disable-vaapi --disable-vdpau \

@@ -67,9 +67,9 @@ enum ConnectionRouteLabel: Equatable {
         guard onPhoneHotspot else { return title }
         switch self {
         case .nativeLAN, .local: return MirrorLinkPath.hotspot.label
-        case .wifiWirelessDebugging: return L10n.render("폰 핫스팟, 무선 디버깅")
-        case .wifiLegacyADB: return L10n.render("폰 핫스팟, 기존 ADB")
-        case .sameNetworkUnverified: return L10n.render("폰 핫스팟, 암호화 확인 안 됨")
+        case .wifiWirelessDebugging: return L10n.render("핫스팟, 무선 디버깅")
+        case .wifiLegacyADB: return L10n.render("핫스팟, 기존 ADB")
+        case .sameNetworkUnverified: return L10n.render("핫스팟, 암호화 확인 안 됨")
         default: return title
         }
     }

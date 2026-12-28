@@ -9,14 +9,15 @@ internal class RelayReconnectSchedule(
     private val cancelAlarm: () -> Unit = {},
 ) {
     companion object {
-        const val ALARM_THRESHOLD_MS = 60_000L
+        const val ALARM_THRESHOLD_MS = 20_000L
+        private const val ALARM_ONLY_MS = 60_000L
         const val WAKE_INTERVAL_MS = 10_000L
     }
     private var pending: Runnable? = null
     val isPending get() = pending != null
     val waitsForServer get() = pending != null && now() < serverDeadline
-    var usesAlarm = false
-        private set
+    private var alarmAt: Long? = null
+    val usesAlarm get() = alarmAt != null
     private var standby = false
     private var serverDeadline = 0L
     private var lastWakeAt: Long? = null
@@ -25,7 +26,7 @@ internal class RelayReconnectSchedule(
         pending?.let(cancel)
         if (usesAlarm) cancelAlarm()
         pending = null
-        usesAlarm = false
+        alarmAt = null
         standby = false
     }
 
@@ -40,19 +41,21 @@ internal class RelayReconnectSchedule(
         lateinit var task: Runnable
         task = Runnable {
             if (pending !== task) return@Runnable
-            pending = null; standby = false
-            if (usesAlarm) { usesAlarm = false; cancelAlarm() }
+            clear()
             connect()
         }
         pending = task
         if (delay >= ALARM_THRESHOLD_MS && !standby) {
-            usesAlarm = true
-            alarm(now() + delay)
-        } else schedule(task, delay)
+            val at = now() + delay
+            alarmAt = at
+            alarm(at)
+        }
+        if (!usesAlarm || delay < ALARM_ONLY_MS) schedule(task, delay)
     }
 
     fun alarmFired(): Boolean {
-        if (!usesAlarm) return false
+        val at = alarmAt ?: return false
+        if (now() < at) return false
         pending?.run()
         return true
     }

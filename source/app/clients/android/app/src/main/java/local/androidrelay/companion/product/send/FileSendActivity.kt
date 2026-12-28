@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -25,6 +26,7 @@ import local.androidrelay.companion.relay.RelayConfigurationStore
 import local.androidrelay.companion.relay.RelayExecution
 import local.androidrelay.companion.relay.RelaySignalCoalescer
 import local.androidrelay.companion.sharing.OutgoingFileStore
+import local.androidrelay.companion.sharing.PhoneVolumes
 import local.androidrelay.companion.sharing.RecentFolderFailure
 import local.androidrelay.companion.sharing.RecentShareCatalog
 import java.time.LocalDate
@@ -35,7 +37,16 @@ import java.util.concurrent.Executors
 class FileSendActivity : SendActivity() {
     override val photos = false
     private enum class Source { ALL, CHOSEN, NONE }
-    private data class Place(val row: Int, val top: Int)
+    private data class Place(val row: Int, val top: Int) {
+        fun save(out: Bundle) {
+            out.putInt("fileRow", row)
+            out.putInt("fileTop", top)
+        }
+
+        companion object {
+            fun read(saved: Bundle) = if (saved.containsKey("fileRow")) Place(saved.getInt("fileRow"), saved.getInt("fileTop")) else null
+        }
+    }
 
     private val reader = Executors.newSingleThreadExecutor()
     private val waitingTasks = WaitingFileTasks(reader, ::readWaiting)
@@ -56,11 +67,13 @@ class FileSendActivity : SendActivity() {
     private val byDate get() = settings.prefs.getBoolean(BY_DATE, false)
     private val here get() = if (all) "/$path" else path
     private val transfers: () -> Unit = { handler.post { if (!isDestroyed) waitingTasks.refresh(all) } }
+    private val volumesChanged = { matchSelection(); load() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         savedInstanceState?.let {
             all = it.getBoolean(ALL)
             path = it.getString(PATH).orEmpty()
+            Place.read(it)?.let { place -> places[here] = place }
             order.replace(it.getStringArrayList(CHOSEN).orEmpty())
         }
         super.onCreate(savedInstanceState)
@@ -89,25 +102,20 @@ class FileSendActivity : SendActivity() {
         out.putBoolean(ALL, all)
         out.putString(PATH, path)
         out.putStringArrayList(CHOSEN, ArrayList(order.all))
+        currentPlace()?.save(out)
         super.onSaveInstanceState(out)
     }
 
     override fun onResume() {
         super.onResume()
-        if (order.size > 0) {
-            val old = order.all
-            val current = selection(old)
-            if (old != current) {
-                order.replace(current)
-                lines.notifyDataSetChanged()
-                showFoot()
-            }
-        }
+        matchSelection()
         ProductSignals.addTransferListener(transfers)
+        ProductSignals.addVolumeListener(volumesChanged)
         waitingTasks.refresh(all)
     }
 
     override fun onPause() {
+        ProductSignals.removeVolumeListener(volumesChanged)
         ProductSignals.removeTransferListener(transfers)
         super.onPause()
     }
@@ -128,11 +136,28 @@ class FileSendActivity : SendActivity() {
         lines.notifyDataSetChanged()
     }
 
+    private fun matchSelection() {
+        if (order.size == 0) return
+        val old = order.all
+        val current = selection(old)
+        if (old == current) return
+        order.replace(current)
+        lines.notifyDataSetChanged()
+        showFoot()
+    }
+
     private fun selection(keys: List<String>): List<String> {
-        if (keys.none { "/tree/" in it }) return keys
-        return PhoneFiles.selection(keys, RecentShareCatalog.fileTree(this)?.toString(), RecentShareCatalog.hasAllFilesAccess()) {
-            Uri.fromFile(java.io.File(PhoneFiles.root, it)).toString()
-        }
+        val allFiles = RecentShareCatalog.hasAllFilesAccess()
+        if (keys.none { "/tree/" in it || !allFiles && it.startsWith("file:") }) return keys
+        val tree = RecentShareCatalog.fileTree(this)
+        val treeId = tree?.takeIf { it.authority == "com.android.externalstorage.documents" }?.let(DocumentsContract::getTreeDocumentId)
+        val volumes by lazy { PhoneVolumes.forPaths(applicationContext) }
+        return PhoneFiles.selection(keys, tree?.toString(), allFiles, document = { key ->
+            val path = Uri.parse(key).path
+            if (tree == null || treeId == null || path == null) null else PhoneFiles.documentId(volumes, treeId, path)?.let {
+                DocumentsContract.buildDocumentUriUsingTree(tree, it).toString()
+            }
+        }) { path -> treeId?.let { volumes.documentRoot(it) }?.let { Uri.fromFile(java.io.File(it, path)).toString() } }
     }
 
     override fun keep(items: List<Uri>) {
@@ -144,8 +169,11 @@ class FileSendActivity : SendActivity() {
         if (path.isNotEmpty()) open(all, path.substringBeforeLast('/', "")) else finish()
     }
 
+    private fun currentPlace() = if (loaded == here && list.childCount > 0)
+        Place(list.firstVisiblePosition, list.getChildAt(0).top - list.paddingTop) else places[here]
+
     private fun open(all: Boolean, path: String) {
-        places[here] = Place(list.firstVisiblePosition, list.getChildAt(0)?.top?.minus(list.paddingTop) ?: 0)
+        currentPlace()?.let { places[here] = it }
         if (this.all != all) waitingTasks.refresh(all)
         this.all = all
         this.path = path
@@ -168,7 +196,7 @@ class FileSendActivity : SendActivity() {
         val browse = all && source == Source.ALL || source == Source.CHOSEN && path.isNotEmpty()
         crumbs.visibility = if (browse) View.VISIBLE else View.GONE
         state.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = if (browse || Build.VERSION.SDK_INT < 30) theme.dp(2) else theme.dp(16) }
-        if (browse) crumbs.show(listOf(UiText.text(if (all) "내장 저장 공간" else "선택한 폴더")) + path.split('/').filter(String::isNotEmpty)) { at ->
+        if (browse) crumbs.show(listOf(UiText.text(if (all) "내 폰" else "선택한 폴더")) + path.split('/').filter(String::isNotEmpty)) { at ->
             open(all, path.split('/').take(at).joinToString("/"))
         }
         if (source == Source.NONE) {
@@ -185,16 +213,17 @@ class FileSendActivity : SendActivity() {
         val browsing = all
         if (loaded != target) show()
         reader.execute {
+            val volumes by lazy { PhoneVolumes.of(applicationContext) }
             val read = runCatching {
                 when {
-                    browsing -> PhoneFiles.sorted(PhoneFiles.folder(PhoneFiles.root, folder, { Uri.fromFile(it).toString() }, cancel::throwIfCanceled), dated)
+                    browsing -> PhoneFiles.browse(volumes, folder, dated, { Uri.fromFile(it).toString() }, cancel::throwIfCanceled)
                     source == Source.ALL -> PhoneFiles.recent(applicationContext, cancel)
                     else -> PhoneFiles.chosen(applicationContext, folder)
                 }
             }
             handler.post { if (!cancel.isCanceled && !isDestroyed) take(target, read) }
             if (!browsing || read.getOrNull()?.any { it.folder } != true) return@execute
-            val counted = read.getOrThrow().map { if (it.folder && !cancel.isCanceled) PhoneFiles.inside(PhoneFiles.root, folder, it) else it }
+            val counted = read.getOrThrow().map { if (it.folder && !cancel.isCanceled) PhoneFiles.inside(volumes, folder, it) else it }
             handler.post {
                 if (cancel.isCanceled || isDestroyed) return@post
                 entries = counted

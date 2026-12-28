@@ -12,6 +12,7 @@ internal object AdbSetupGuide {
     const val CLIPBOARD_FAILURE = "clipboard"
     const val UNTRUSTED_FAILURE = "untrusted"
     private const val PURPOSE = "화면 제어와 자동 감지에 필요해요"
+    private const val REACHED = "지금 연결로 폰 화면을 쓸 수 있어요"
     fun completed(input: Input, ownsOperation: Boolean): Boolean = !ownsOperation && ready(input)
     fun ready(input: Input): Boolean = view(input).step == Step.DONE
     fun pairingHeld(input: Input): Boolean = input.paired && input.macApproved &&
@@ -45,7 +46,7 @@ internal object AdbSetupGuide {
         "permission" -> "저장된 Mac이 바뀌어 확인하지 못했어요. 다시 연결해 주세요."
         else -> "무선 디버깅에 연결하지 못했어요. Wi-Fi를 확인하고 다시 연결해 주세요."
     }, "ADB 다시 연결")
-    fun summary(input: Input): String {
+    fun summary(input: Input, reached: Boolean = false): String {
         val step = view(input).step
         return when {
             step == Step.UNSUPPORTED -> "Android 12 이상이 필요해요"
@@ -54,6 +55,7 @@ internal object AdbSetupGuide {
             input.failure == UNTRUSTED_FAILURE -> "페어링이 풀렸어요. 다시 페어링해 주세요"
             input.paired && !input.macApproved -> "이 Mac은 따로 승인해야 해요"
             input.paired -> "ADB 연결 확인 전"
+            reached -> REACHED
             else -> PURPOSE
         }
     }

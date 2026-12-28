@@ -19,6 +19,7 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import local.androidrelay.companion.UiText
 import local.androidrelay.companion.relay.ReverseScreenStatus
@@ -165,7 +166,12 @@ class ReverseScreenViewerActivity : local.androidrelay.companion.LocalizedActivi
         prepareWindow()
         val root = parts.column(screen = true)
         root.addView(buildTopBar(), LinearLayout.LayoutParams(-1, -2))
-        canvas = FrameLayout(this).apply {
+        canvas = object : FrameLayout(this) {
+            override fun dispatchTouchEvent(touch: MotionEvent): Boolean {
+                if (touch.actionMasked == MotionEvent.ACTION_DOWN && inputControl) parent.requestDisallowInterceptTouchEvent(true)
+                return super.dispatchTouchEvent(touch)
+            }
+        }.apply {
             setBackgroundColor(ProductTheme.BLACK)
             contentDescription = UiText.text("Mac 화면"); isFocusable = true; isFocusableInTouchMode = true
             if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
@@ -183,10 +189,21 @@ class ReverseScreenViewerActivity : local.androidrelay.companion.LocalizedActivi
         }
         canvas.addView(cursor, FrameLayout.LayoutParams(ui.dp(CURSOR_DP), ui.dp(CURSOR_DP)))
         canvas.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitRaster() }
-        root.addView(canvas, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(canvas, LinearLayout.LayoutParams(-1, ui.dp(ProductTheme.MIN_TARGET_DP), 1f))
         root.addView(buildControls(), LinearLayout.LayoutParams(-1, -2))
-        root.setOnApplyWindowInsetsListener { view, insets -> applyInsets(view, insets) }
-        setContentView(root)
+        setContentView(object : FrameLayout(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val height = MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom
+                ProductDraftLayout.fit(field, height, 3)
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
+            addView(ScrollView(context).apply {
+                isFillViewport = true
+                addView(root, FrameLayout.LayoutParams(-1, -2))
+            })
+            setOnApplyWindowInsetsListener { view, insets -> applyInsets(view, insets) }
+        })
         applyOrientation()
         refreshChrome()
     }
@@ -255,6 +272,7 @@ class ReverseScreenViewerActivity : local.androidrelay.companion.LocalizedActivi
             parts.styleField(this)
             setHorizontallyScrolling(false)
             maxLines = 3
+            ProductDraftLayout.scrollInside(this)
         }
         backspaceButton = parts.controlKey("backspace", UiText.text("Mac에서 한 글자 지우기")) { tapKey('\b') }
         enterButton = parts.controlKey("enter", UiText.text("Mac에 Enter 보내기")) { tapKey('\n') }

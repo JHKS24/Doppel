@@ -32,7 +32,7 @@ internal class V4NoticeRules(
         var order = emptyList<String>()
         val icons = V4AppIcons(activity, ui, page)
         page.body.addView(V4Following(activity, ::alertState, ::alert), LinearLayout.LayoutParams(-1, -2))
-        page.body.addView(V4Following(activity, { DoppReminders.book(activity).let { Triple(it.enabled, it.apps, it.queue.isEmpty()) } }) { list ->
+        page.body.addView(V4Following(activity, { DoppReminders.book(activity).let { Triple(V4NoticeWords.appListHint(it), it.apps, it.queue.isEmpty()) } }) { list ->
             icons.clear()
             order = apps(list, DoppReminders.book(activity), order, icons)
         }, LinearLayout.LayoutParams(-1, -2))
@@ -71,21 +71,14 @@ internal class V4NoticeRules(
 
     private fun apps(list: LinearLayout, book: DoppReminderBook, placed: List<String>, icons: V4AppIcons): List<String> {
         list.addView(ui.sectionCaption(UiText.text("읽을 앱")))
-        val apps = book.apps
-        val away = when {
-            apps == null -> UiText.text("여기서 앱을 고르려면 Mac 앱을 업데이트해 주세요.")
-            !book.enabled -> UiText.text("Mac에서 ‘알림 알아서 챙기기’와 ‘폰에서도 알리기’를 켜면 여기에 보여요.")
-            apps.isEmpty() -> UiText.text("알림을 보낸 앱이 여기에 보여요.")
-            else -> null
-        }
-        if (away != null || apps == null) {
-            list.addView(ui.panel(ui.row(away.orEmpty())))
+        V4NoticeWords.appListHint(book)?.let { hint ->
+            list.addView(ui.panel(ui.row(hint)))
             return placed
         }
         val names = java.text.Collator.getInstance()
         val order = compareBy<DoppPhoneApp> { app -> placed.indexOf(app.id).let { if (it < 0) placed.size else it } }
             .thenByDescending { it.enabled }.thenComparator { a, b -> names.compare(a.name, b.name) }
-        val shown = apps.sortedWith(order)
+        val shown = book.apps.orEmpty().sortedWith(order)
         list.addView(ui.panel(*shown.map { row(it, list, icons) }.toTypedArray()).apply { startLines(ICON_LINE) })
         list.addView(ui.note(UiText.text("꺼도 알림은 그대로 와요.")))
         if (book.queue.isNotEmpty()) list.addView(ui.note(UiText.text("Mac에 연결되면 반영돼요.")))
@@ -115,11 +108,12 @@ internal class V4NoticeRules(
     fun appName(id: String) = DoppReminders.book(activity).apps?.firstOrNull { it.id == id }?.name ?: UiText.text("알림 규칙")
 
     fun fillApp(page: ProductPage, id: String) {
-        fun app() = DoppReminders.book(activity).takeIf { it.enabled }?.apps?.firstOrNull { it.id == id }
-        page.body.addView(V4Following(activity, { listOf(app(), DoppReminders.book(activity).queue.isEmpty()) }) { list ->
-            val app = app()
+        fun app(book: DoppReminderBook) = book.takeIf { it.automatic }?.apps?.firstOrNull { it.id == id }
+        page.body.addView(V4Following(activity, { DoppReminders.book(activity).let { Triple(app(it), V4NoticeWords.appListHint(it), it.queue.isEmpty()) } }) { list ->
+            val book = DoppReminders.book(activity)
+            val app = app(book)
             if (app == null) {
-                list.addView(ui.empty(UiText.text("알림을 보낸 앱이 여기에 보여요.")))
+                list.addView(ui.empty(V4NoticeWords.appListHint(book) ?: UiText.text("알림을 보낸 앱이 여기에 보여요.")))
                 return@V4Following
             }
             list.addView(ui.panel(ui.row(UiText.text("알림 읽기"), app.profile?.let { UiText.text(it) }.orEmpty(), switch(app, list))))
@@ -130,7 +124,7 @@ internal class V4NoticeRules(
                 }.toTypedArray()))
                 list.addView(ui.note(UiText.text("높을수록 모은 알림에서 위에 보여요.")))
             } else list.addView(ui.note(UiText.text("꺼도 알림은 그대로 와요.")))
-            if (DoppReminders.book(activity).queue.isNotEmpty()) list.addView(ui.note(UiText.text("Mac에 연결되면 반영돼요.")))
+            if (book.queue.isNotEmpty()) list.addView(ui.note(UiText.text("Mac에 연결되면 반영돼요.")))
         }, LinearLayout.LayoutParams(-1, -2))
     }
 

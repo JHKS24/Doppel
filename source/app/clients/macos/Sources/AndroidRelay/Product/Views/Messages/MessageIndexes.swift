@@ -19,16 +19,17 @@ extension AndroidMessageThread {
     var conversationTitle: String { MessageSender.label(name: displayName, address: address) }
 
     var shownMessage: String {
-        switch lastMessage {
-        case "사진", "Photos", "Photo": L10n.render("사진|item")
-        case "동영상", "Videos", "Video": L10n.render("동영상|item")
-        case "오디오", "Audio": L10n.render("오디오")
-        case "파일", "Files", "File": L10n.render("파일|item")
-        case "메시지", "Messages", "Message": L10n.render("메시지|item")
-        default:
+        switch (lastMessageKind, lastMessage) {
+        case ("photo", _), (nil, "사진"), (nil, "Photos"), (nil, "Photo"): L10n.render("사진|item")
+        case ("video", _), (nil, "동영상"), (nil, "Videos"), (nil, "Video"): L10n.render("동영상|item")
+        case ("audio", _), (nil, "오디오"), (nil, "Audio"): L10n.render("오디오")
+        case ("file", _), (nil, "파일"), (nil, "Files"), (nil, "File"): L10n.render("파일|item")
+        case ("message", _), (nil, "메시지"), (nil, "Messages"), (nil, "Message"): L10n.render("메시지|item")
+        case ("attachments", _), (nil, _):
             lastMessage.wholeMatch(of: /첨부 ([0-9]+)개|([0-9]+) attachments?/).map {
                 L10n.render("첨부 \($0.1 ?? $0.2 ?? "")개")
             } ?? lastMessage
+        default: lastMessage
         }
     }
 
@@ -131,9 +132,14 @@ final class MessageThreadIndex {
                 if entry.id == chosen, unread { chosenStays = true }
                 guard unread || chosenStays && entry.id == chosen else { return false }
             }
-            return query.isEmpty || title(entry.thread).localizedCaseInsensitiveContains(query)
+            if query.isEmpty || title(entry.thread).localizedCaseInsensitiveContains(query)
                 || PhoneRecipient.matchesNumber(entry.normalizedAddress, query: numberQuery)
                 || entry.thread.lastMessage.localizedCaseInsensitiveContains(query)
+            {
+                return true
+            }
+            let preview = MessageProviderState.preview(entry.thread)
+            return preview != entry.thread.lastMessage && preview.localizedCaseInsensitiveContains(query)
         }
         cachedQuery = query
         cachedUnreadOnly = unreadOnly
@@ -196,6 +202,7 @@ final class MessageHistoryIndex {
             merged.append((message.sentAtEpochMilliseconds, 0, order, .provider(message)))
         }
         for (order, item) in local.enumerated() where item.providerID.map({ !shown.contains($0) }) ?? true {
+            if item.providerPresent == false, item.state == .sent || item.state == .delivered { continue }
             merged.append((item.timestamp, 1, order, .local(item)))
         }
         merged.sort { ($0.timestamp, $0.rank, $0.order) < ($1.timestamp, $1.rank, $1.order) }
@@ -267,31 +274,53 @@ enum MessageRecipientSuggestions {
         var title: String { contact?.name ?? L10n.render("\(number) 번호 사용") }
     }
 
-    static func candidates(_ contacts: [ProductContact], query: String) -> [Candidate] {
-        let matches = match(contacts, query: query)
+    static func singleTypedRecipient(_ candidates: [Candidate], query: String, released: String? = nil) -> Candidate? {
+        guard query != released, candidates.count == 1, let candidate = candidates.first,
+            let number = PhoneRecipient.validated(query),
+            candidate.number == number, (8...15).contains(number.filter(\.isNumber).count)
+        else { return nil }
+        if let prefix = ["010", "+8210", "008210"].first(where: { number.hasPrefix($0) }),
+            number.count != prefix.count + 8
+        {
+            return nil
+        }
+        if number.hasPrefix("+1"), number.count != 12 { return nil }
+        return candidate
+    }
+
+    private static func aliases(_ number: String, country: String?) -> [String] {
+        country == "KR" ? PhoneNumberFormatting.koreanLookupAliases(number) : [number]
+    }
+
+    static func candidates(_ contacts: [ProductContact], query: String, country: String?) -> [Candidate] {
+        let matches = match(contacts, query: query, country: country)
         var result = [Candidate]()
         let typed = PhoneRecipient.validated(query)
+        let aliases = typed.map { aliases($0, country: country) } ?? []
         if let typed {
             result.append(
                 Candidate(
                     id: "typed:" + typed, number: typed,
-                    contact: matches.first { PhoneRecipient.normalized($0.number) == typed }))
+                    contact:
+                        matches.first { PhoneRecipient.normalized($0.number) == PhoneRecipient.normalized(typed) }
+                        ?? matches.first { aliases.contains(PhoneRecipient.normalized($0.number)) }))
         }
-        for contact in matches where PhoneRecipient.normalized(contact.number) != typed {
+        for contact in matches where !aliases.contains(PhoneRecipient.normalized(contact.number)) {
             result.append(Candidate(id: contact.id, number: contact.number, contact: contact))
         }
         return result
     }
 
-    static func match(_ contacts: [ProductContact], query: String) -> [ProductContact] {
+    static func match(_ contacts: [ProductContact], query: String, country: String?) -> [ProductContact] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
         let number = PhoneRecipient.searchNumber(query)
-        return Array(
-            contacts.lazy.filter {
-                ($0.name.localizedCaseInsensitiveContains(query)
-                    || PhoneRecipient.matchesNumber(PhoneRecipient.normalized($0.number), query: number))
-                    && PhoneRecipient.validated($0.number) != nil
-            }.prefix(MessagePolicy.recipientSuggestionLimit))
+        let aliases = number.isEmpty ? [] : aliases(number, country: country)
+        return contacts.filter {
+            ($0.name.localizedCaseInsensitiveContains(query)
+                || aliases.contains(PhoneRecipient.normalized($0.number))
+                || PhoneRecipient.matchesNumber(PhoneRecipient.normalized($0.number), query: number))
+                && PhoneRecipient.validated($0.number) != nil
+        }
     }
 }

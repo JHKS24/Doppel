@@ -6,7 +6,7 @@ import android.content.Intent
 import android.os.*
 import local.androidrelay.companion.MainActivity
 import local.androidrelay.companion.QuickShareNotificationActions
-import local.androidrelay.companion.R
+import local.androidrelay.companion.ConnectionBarUpdate
 import local.androidrelay.companion.notifications.RelayNotificationListenerService
 import local.androidrelay.companion.relay.RelayRuntimeState
 
@@ -21,6 +21,7 @@ class ProductConnectionService:Service(){
     private val signal: () -> Unit = { requestUpdate() }
     private fun requestUpdate() { if (updateQueued.compareAndSet(false, true)) handler.post(updateTask) }
     override fun onCreate(){super.onCreate();getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL,UiText.text("기기 연결"),NotificationManager.IMPORTANCE_LOW).apply{setShowBadge(false)})
+        ConnectionBarUpdate.listen(signal)
         startForeground(ID,notification(QuickShareNotificationActions.Status(UiText.text("Mac을 찾는 중"))));isRunning=true;local.androidrelay.companion.clipboard.BackgroundClipboard.initialize(this)
         eventObserver = local.androidrelay.companion.relay.RelayEventObserver(this).also { it.start() }
         ProductSignals.addListener(signal); ProductSignals.addLocalListener(signal); requestUpdate()}
@@ -55,15 +56,12 @@ class ProductConnectionService:Service(){
     }
     private fun notification(title:QuickShareNotificationActions.Status):Notification{
         val content=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.product_notification).setContentTitle(title.text).setContentIntent(content)
-            .setStyle(Notification.DecoratedCustomViewStyle())
-            .setCustomContentView(QuickShareNotificationActions.content(this,title,content))
-            .setCustomBigContentView(QuickShareNotificationActions.content(this,title,content,big=true))
+        return QuickShareNotificationActions.bar(this,CHANNEL,title,content)
             .setShowWhen(false)
             .setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
             .build()
     }
     override fun onBind(intent:Intent?):IBinder?=null
-    override fun onDestroy(){destroyed=true;local.androidrelay.companion.bridge.NativeLANRuntime.release(nativeOwner);ProductSignals.removeListener(signal);ProductSignals.removeLocalListener(signal);eventObserver?.stop();eventObserver=null;handler.removeCallbacksAndMessages(null);helperTransitionID=null;isRunning=false;super.onDestroy()}
+    override fun onDestroy(){destroyed=true;ConnectionBarUpdate.remove(signal);local.androidrelay.companion.bridge.NativeLANRuntime.release(nativeOwner);ProductSignals.removeListener(signal);ProductSignals.removeLocalListener(signal);eventObserver?.stop();eventObserver=null;handler.removeCallbacksAndMessages(null);helperTransitionID=null;isRunning=false;super.onDestroy()}
     companion object{@Volatile var isRunning = false; private set; @Volatile internal var helperTransitionID: String? = null; private set; private const val CHANNEL="product.connection";private const val ID=4210}
 }

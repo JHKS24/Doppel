@@ -12,11 +12,13 @@ struct FileDigest: Sendable {
         defer { try? handle.close() }
         var hash = SHA256()
         var bytes: Int64 = 0
-        while let data = try handle.read(upToCount: readChunkByteCount), !data.isEmpty {
+        while try autoreleasepool(invoking: { () throws -> Bool in
             try Task.checkCancellation()
+            guard let data = try handle.read(upToCount: readChunkByteCount), !data.isEmpty else { return false }
             bytes += Int64(data.count)
             hash.update(data: data)
-        }
+            return true
+        }) {}
         return FileDigest(byteCount: bytes, sha256: V2Bytes.hex(Data(hash.finalize())))
     }
 

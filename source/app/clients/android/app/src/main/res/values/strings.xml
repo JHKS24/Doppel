@@ -4,6 +4,8 @@
     <string name="notification_access_label">Android Relay notification connection</string>
     <string name="find_phone_detail">Doppel Find phone alert.\nIt stops automatically after 60 seconds.</string>
     <string name="relay_channel_name">Mac connection status</string>
+    <string name="phone_off_inexact">Exact alarms are off, so the connection may resume later than scheduled.</string>
+    <string name="phone_off_delayed">The connection may resume after {0}.</string>
     <string name="resource_disk_read">Disk read</string>
     <string name="resource_disk_write">Disk write</string>
     <string name="resource_io_measured_total">Measured total</string>

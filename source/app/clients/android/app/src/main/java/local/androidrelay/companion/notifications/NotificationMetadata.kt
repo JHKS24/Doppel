@@ -32,19 +32,21 @@ object NotificationMetadata {
     @Synchronized fun fields(value: StatusBarNotification): V2NotificationFields {
         val n = value.notification; val e = n.extras
         val messaging = e.containsKey(Notification.EXTRA_MESSAGES) || n.category == Notification.CATEGORY_MESSAGE
+        var incoming: String? = null
+        var replied = false
         val content = if (value.isOngoing && !messaging) {
             if (n.category == Notification.CATEGORY_TRANSPORT || e.containsKey(Notification.EXTRA_MEDIA_SESSION))
                 "media:" + text(e.getCharSequence(Notification.EXTRA_TITLE), 512)
             else "ongoing"
         } else buildString {
             append(text(e.getCharSequence(Notification.EXTRA_TITLE), 512)); append('\u0000')
-            val body = text(e.getCharSequence(Notification.EXTRA_TEXT), 4096)
-            append(body)
-            val entries = NotificationDetails.messages(n).map {
-                val sender = it.senderPerson
-                NotificationMessageRevision.Message(text(it.text, 4096), it.timestamp,
-                    sender?.name?.toString(), sender?.key, sender?.uri)
-            }
+            val body = e.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+            val entries = NotificationDetails.messages(n)
+            incoming = NotificationMessageRevision.incoming(entries)?.let(NotificationRevisionStore::hash)
+            replied = entries.lastOrNull()?.own == true
+            NotificationMessageRevision.appendTo(this, entries, value.postTime, body,
+                if (android.os.Build.VERSION.SDK_INT >= 35 && entries.size == 1) systemRedactedText() else null,
+                e.getCharSequence(Notification.EXTRA_BIG_TEXT), e.getCharSequenceArray(Notification.EXTRA_TEXT_LINES))
             if (android.os.Build.VERSION.SDK_INT < 30) {
                 @Suppress("DEPRECATION")
                 val messages = e.getParcelableArray(Notification.EXTRA_MESSAGES)
@@ -54,12 +56,9 @@ object NotificationMetadata {
                     }
                 }
             }
-            NotificationMessageRevision.appendTo(this, entries, value.postTime, body,
-                if (android.os.Build.VERSION.SDK_INT >= 35 && entries.size == 1) systemRedactedText() else null,
-                e.getCharSequence(Notification.EXTRA_BIG_TEXT), e.getCharSequenceArray(Notification.EXTRA_TEXT_LINES))
         }
         val revision = checkNotNull(revisions) { "unavailable" }
-            .revision(value.key, NotificationRevisionStore.hash(content))
+            .revision(value.key, NotificationRevisionStore.hash(content), incoming, replied)
         return V2NotificationFields(
             visibility = when (n.visibility) { Notification.VISIBILITY_PUBLIC -> V2Visibility.PUBLIC; Notification.VISIBILITY_SECRET -> V2Visibility.SECRET; else -> V2Visibility.PRIVATE },
             localOnly = !eligible(value),
@@ -84,6 +83,7 @@ object NotificationMetadata {
         android.os.Build.VERSION.SDK_INT >= 35 && redacted(systemRedactedText(), body)
     internal fun redacted(marker: String?, body: String): Boolean =
         !marker.isNullOrBlank() && body.trim() == marker.trim()
+    @Synchronized fun incomingRevision(key: String, revision: String): String? = checkNotNull(revisions).incoming(key, revision)
     @Synchronized fun forget(key: String) { checkNotNull(revisions).forget(key) }
     @Synchronized fun retain(keys: Set<String>) { checkNotNull(revisions).retain(keys) }
     @Synchronized internal fun currentRevisions(): Set<String> = checkNotNull(revisions).currentRevisions()

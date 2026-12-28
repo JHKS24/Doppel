@@ -338,6 +338,10 @@ public final class GatewayInbox: @unchecked Sendable {
 }
 
 public final class GatewayRouter: @unchecked Sendable {
+    @MainActor public var guardReleaseReason: ScreenGuardReleaseReason? {
+        didSet { guardReleaseReasonAt = ProcessInfo.processInfo.systemUptime }
+    }
+    @MainActor public private(set) var guardReleaseReasonAt: TimeInterval = 0
     private enum RequestKind: String {
         case screenStart, screenStop, screenControl, audioStart, audioStop, companionUpdate, provision
         case guardAcquire, guardRenew, guardRelease, screenQuality, updateCleanup

@@ -5,9 +5,9 @@ import Combine
 @MainActor final class MacWallpaperSender {
     private let read: @MainActor (MacWallpaperReader.Event) async -> MacWallpaperImage?
     private var subscriptions = Set<AnyCancellable>()
-    private var sessionID: String?
+    private var offer: ProductMacWallpaper?
     private var presentation: Int64 = 0
-    private var send: (@MainActor (MacWallpaperImage) async -> Void)?
+    private var send: (@MainActor (MacWallpaperImage) async throws -> Void)?
     private var pending: MacWallpaperReader.Event?
     private(set) var delivery: Task<Void, Never>?
 
@@ -35,24 +35,25 @@ import Combine
         delivery?.cancel()
         delivery = nil
         pending = nil
-        sessionID = nil
+        offer = nil
         presentation = 0
         send = nil
     }
 
-    func update(_ status: ProductStatus, sessionID: String?, send: @escaping @MainActor (ProductRequest) async -> Void)
-    {
+    func update(
+        _ status: ProductStatus, sessionID: String?, send: @escaping @MainActor (ProductRequest) async throws -> Void
+    ) {
         guard status.connected, let offer = status.macWallpaper, let sessionID, offer.sessionID == sessionID else {
             reset()
             return
         }
-        let newSession = self.sessionID != sessionID
-        if newSession {
-            reset()
-            self.sessionID = sessionID
-        }
+        guard self.offer != offer else { return }
+        let newSession = self.offer?.sessionID != sessionID
+        if newSession { reset() }
+        self.offer = offer
+        var saved = offer.sha256
         self.send = { [deviceID = status.deviceID] image in
-            guard image.sha256 != offer.sha256 else { return }
+            guard image.sha256 != saved else { return }
             let parameters: [String: String]
             if let jpeg = image.jpeg {
                 parameters = ["jpeg": jpeg.base64EncodedString(), "sha256": image.sha256]
@@ -61,7 +62,8 @@ import Combine
             } else {
                 return
             }
-            await send(ProductRequest(action: "macWallpaper", parameters: parameters, target: deviceID))
+            try await send(ProductRequest(action: "macWallpaper", parameters: parameters, target: deviceID))
+            saved = image.sha256
         }
         if offer.request > presentation {
             presentation = offer.request
@@ -79,7 +81,7 @@ import Combine
             while let event = pending, !Task.isCancelled {
                 pending = nil
                 guard let image = await read(event), !Task.isCancelled, pending == nil else { continue }
-                await send?(image)
+                try? await send?(image)
             }
             if !Task.isCancelled { delivery = nil }
         }

@@ -42,6 +42,7 @@ extension ProductRoot {
         appWindows.stopAll(reason: .deviceChanged)
         mirror.stop(reason: .deviceChanged)
         _ = await mirror.protection.finishPendingRelease()
+        await mirror.finishInputRelease()
         service.setMainDevice(nil)
         mobileData.stop()
         backgroundClipboard.reconcile(enabled: false, status: nil, serial: nil, adbURL: nil)
@@ -49,6 +50,8 @@ extension ProductRoot {
         collections.reset()
         phone.reset()
         recentContent.reset()
+        if recentContent.range.days != nil { recentContent.range = .all }
+        if recentContent.fileRange.days != nil { recentContent.fileRange = .all }
         bluetooth?.setAutomaticConnectionEnabled(false)
         bluetooth?.setMainDeviceBluetooth(nil)
         localStatusNotifications.setMainDevice(nil)

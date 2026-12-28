@@ -20,29 +20,40 @@ import android.os.Vibrator
 import local.androidrelay.companion.FindPhoneActivity
 import local.androidrelay.companion.R
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicReference
 
 object ProductFindPhone {
     private val handler = Handler(Looper.getMainLooper())
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
-    @Volatile private var confirmSound: Runnable? = null
+    private val pendingSound = AtomicReference<Ringtone?>()
+    private val confirmSound = object : Runnable {
+        override fun run() { if (heard()) ProductSignals.changed() else handler.postDelayed(this, 250) }
+    }
     @Volatile private var timers = FindPhoneTimers()
-    @Volatile private var state = "idle"
+    @Volatile private var inactiveState = "idle"
     private var app: Context? = null
     private val expire = Runnable { expireOnMain(); publish() }
 
-    val alerting: Boolean get() = confirmSound != null || timers.expire(SystemClock.elapsedRealtime()).next() != 0L
+    val alerting: Boolean get() = timers.expire(SystemClock.elapsedRealtime()).next() != 0L
 
     fun status(): JSONObject {
         val now = SystemClock.elapsedRealtime()
         fun epoch(deadline: Long) = if (deadline > now) System.currentTimeMillis() + deadline - now else 0L
         val observed = timers
         val timers = observed.expire(now)
-        val state = if (observed != timers && timers.next() == 0L) "expired" else state
+        val state = timers.state(if (observed.endedUnheard(timers, ::heard)) "failed" else inactiveState, ::heard)
         return JSONObject().put("active", timers.next() != 0L).put("state", state)
-            .put("soundActive", timers.sound > now).put("vibrationActive", timers.vibration > now)
+            .put("soundActive", timers.sound > now && state == "ringing").put("vibrationActive", timers.vibration > now)
             .put("soundExpiresAt", epoch(timers.sound)).put("vibrationExpiresAt", epoch(timers.vibration))
             .put("expiresAt", epoch(maxOf(timers.sound, timers.vibration)))
+    }
+
+    private fun heard(): Boolean {
+        val pending = pendingSound.get() ?: return true
+        val playing = runCatching { pending.isPlaying }.getOrDefault(false)
+        if (playing) pendingSound.compareAndSet(pending, null)
+        return playing
     }
 
     fun start(context: Context, mode: String = "both"): JSONObject {
@@ -63,19 +74,8 @@ object ProductFindPhone {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
                     isLooping = true; play()
                 }
-                val candidate = checkNotNull(ringtone) { "unavailable" }
-                if (candidate.isPlaying) timers = timers.start("sound", SystemClock.elapsedRealtime())
-                else {
-                    confirmSound = Runnable {
-                        confirmSound = null
-                        if (ringtone !== candidate) return@Runnable
-                        val playing = runCatching { candidate.isPlaying }.getOrDefault(false)
-                        if (playing) timers = timers.start("sound", SystemClock.elapsedRealtime())
-                        else stopEffect("sound")
-                        state = if (timers.next() != 0L) "ringing" else "failed"
-                        publish()
-                    }.also { handler.postDelayed(it, 250) }
-                }
+                pendingSound.set(checkNotNull(ringtone) { "unavailable" })
+                timers = timers.start("sound", SystemClock.elapsedRealtime())
             } catch (error: Exception) { stopEffect("sound"); failure = error }
         }
         if (mode != "sound") {
@@ -89,10 +89,12 @@ object ProductFindPhone {
                 timers = timers.start("vibrate", SystemClock.elapsedRealtime())
             } catch (error: Exception) { stopEffect("vibrate"); failure = error }
         }
-        state = if (confirmSound != null) "requested" else if (timers.next() != 0L) "ringing" else "failed"
+        inactiveState = if (timers.next() == 0L) "failed" else "expired"
         publish()
-        if (failure != null && (mode != "both" || timers.next() == 0L && confirmSound == null)) throw failure
-        return status()
+        if (failure != null && (mode != "both" || timers.next() == 0L)) throw failure
+        val result = status()
+        if (mode != "vibrate" && pendingSound.get() != null) handler.postDelayed(confirmSound, 250)
+        return result
     }
 
     fun stop(mode: String = "both"): JSONObject {
@@ -101,13 +103,14 @@ object ProductFindPhone {
         }
         require(mode in setOf("sound", "vibrate", "both")) { "unsupported" }
         stopEffect(mode)
-        state = if (timers.next() != 0L) "ringing" else "stopped"
+        inactiveState = "stopped"
         publish(); return status()
     }
 
     private fun stopEffect(mode: String) {
         if (mode != "vibrate") {
-            confirmSound?.let(handler::removeCallbacks); confirmSound = null
+            handler.removeCallbacks(confirmSound)
+            pendingSound.set(null)
             ringtone?.stop(); ringtone = null
         }
         if (mode != "sound") { vibrator?.cancel(); vibrator = null }
@@ -117,9 +120,10 @@ object ProductFindPhone {
     private fun expireOnMain() {
         val next = timers.expire(SystemClock.elapsedRealtime())
         if (next == timers) return
-        if (timers.sound != 0L && next.sound == 0L) { ringtone?.stop(); ringtone = null }
+        if (timers.endedUnheard(next, ::heard)) inactiveState = "failed"
+        if (timers.sound != 0L && next.sound == 0L) stopEffect("sound")
         if (timers.vibration != 0L && next.vibration == 0L) { vibrator?.cancel(); vibrator = null }
-        timers = next; state = if (timers.next() == 0L) "expired" else "ringing"
+        timers = next
         publish()
     }
 

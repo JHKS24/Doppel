@@ -42,6 +42,7 @@ private final class HelperConnectionLoss: @unchecked Sendable {
     nonisolated(unsafe) let objectWillChange = ObservableObjectPublisher()
     let uiPublication = ProductUIPublication()
     @ProductPublished private(set) var status: ProductStatus?
+    @ProductPublished private(set) var clipboardDetection: ClipboardDetection?
     @ProductPublished private(set) var readPermissions = ProductReadPermissions()
     var onQuietStatus: ((ProductStatus, ProductStatus) -> Void)?
     private var resumePermissionByDevice: [String: Bool] = [:]
@@ -142,6 +143,7 @@ private final class HelperConnectionLoss: @unchecked Sendable {
     }
     var sessionReady: (@MainActor () -> Void)?
     var onCarrierChange: (@MainActor () -> Void)?
+    var closeHeldScreenInput: (@MainActor () -> Task<Void, Never>?)?
     var onPhoneHoldChanged: (@MainActor (Bool) -> Void)?
 
     private var pausedUntil = Date.distantPast
@@ -165,6 +167,7 @@ private final class HelperConnectionLoss: @unchecked Sendable {
     private let pauseSleep: @Sendable (Duration) async throws -> Void
     private let permissionUtilityTransport: (any PhoneUtilityRequestTransport)?
     var onIdentityChange: (() -> Void)?
+    let identityChanges = PassthroughSubject<Void, Never>()
     var onCallObservation: ((ProductCallState, Date) -> Void)?
     var onPlaybackRouteChange: (() -> Void)?
     weak var mobileData: MobileDataController? {
@@ -254,6 +257,7 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         RelayRuntimeMetrics.shared.record("connection.identityChanged")
         onIdentityChange?()
         invalidate()
+        identityChanges.send()
         publishPhase(
             !preferences.policy.connectionEnabled
                 ? .disconnected : !preferences.policy.connectionPermitted || Date() < pausedUntil ? .paused : .searching
@@ -322,22 +326,27 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         deviceSubscription = connection.$devices.sink { [weak self] _ in self?.scheduleRouteRefresh() }
         pickerPolicySubscription = preferences.$policy.sink { [weak self] policy in
             guard let self else { return }
-            if !self.preferences.policy.connectionPermitted, policy.connectionPermitted {
+            let permitted = policy.connectionPermitted
+            let permissionChanged = self.preferences.policy.connectionPermitted != permitted
+            if !permitted {
+                self.endPatience()
+                self.gap = nil
+                self.publishPhase(policy.connectionEnabled ? .paused : .disconnected)
+            } else if permissionChanged {
                 self.stopped = false
                 self.pausedUntil = .distantPast
                 self.pauseExpiry?.cancel()
                 self.pauseExpiry = nil
+                self.publishPhase(self.phoneHeld ? .paused : .searching)
             }
-            if self.preferences.policy.connectionPermitted != policy.connectionPermitted
-                || self.preferences.policy.transportSelection != policy.transportSelection
-            {
+            if permissionChanged || self.preferences.policy.transportSelection != policy.transportSelection {
                 Task { @MainActor [weak self] in self?.startPolling() }
             }
             self.applyCarrierPolicy(policy)
             self.updatePhoneFilePickerAvailability(policy: policy)
             self.nativeLAN.configure(
                 deviceID: self.mainDeviceID,
-                enabled: self.nativeEnabled && self.sessionRole == .owner && !self.stopped && policy.connectionPermitted
+                enabled: self.nativeEnabled && self.sessionRole == .owner && !self.stopped && permitted
                     && (policy.automaticTransport || policy.connectionMode == .local))
         }
         pickerRouteSubscription = connection.objectWillChange.sink { [weak self] in
@@ -383,7 +392,7 @@ private final class HelperConnectionLoss: @unchecked Sendable {
             Task { @MainActor in
                 self?.networkHasSignal = path.status == .satisfied
                 if self?.isExpensiveNetwork != path.isExpensive { self?.isExpensiveNetwork = path.isExpensive }
-                let route = RelayNetworkIdentity.key(for: path)
+                let route = RelayNetworkIdentity.route(for: path).key
                 let network = path.status == .satisfied ? route : ""
                 if self?.wirelessNetwork != network {
                     self?.wirelessNetwork = network
@@ -553,7 +562,10 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         guard !stopped, session === context, preferences.policy.connectionPermitted, !phoneHeld,
             status.deviceID == mainDeviceID
         else { return false }
-        if context.ready { observeHelperStatus(status) }
+        if context.ready {
+            context.gateway.guardReleaseReason = status.screenGuard?.lastReleaseReason
+            observeHelperStatus(status)
+        }
         localStatus = status
         localStatusSerial = serial
         publishStatus(status)
@@ -858,6 +870,7 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         connectionIntentTask = nil
         let context = session
         let scope = Self.connectionDebuggingScope(status)
+        let release = closeHeldScreenInput?()
         preferences.persistDisconnectIntent()
         polling?.cancel()
         polling = nil
@@ -867,11 +880,17 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         guard let context, context.ready, !context.phoneHold, let device = mainDeviceID,
             context.channel.negotiatedCapabilities.contains(PhoneConnectionDebugging.capability)
         else {
-            finishDisconnect()
+            guard let release else {
+                finishDisconnect()
+                return
+            }
+            disconnectReleaseToken = token
+            finishIntent(after: release) { [weak self] in self?.finishDisconnect() }
             return
         }
         disconnectReleaseToken = token
         connectionIntentTask = Task { [weak self] in
+            await release?.value
             _ = try? await context.request(
                 ProductRequest(
                     action: PhoneConnectionDebugging.action,
@@ -880,6 +899,15 @@ private final class HelperConnectionLoss: @unchecked Sendable {
             guard let self, token == connectionIntentToken, !Task.isCancelled else { return }
             connectionIntentTask = nil
             finishDisconnect()
+        }
+    }
+    private func finishIntent(after release: Task<Void, Never>, perform: @escaping @MainActor () -> Void) {
+        let token = connectionIntentToken
+        connectionIntentTask = Task { [weak self] in
+            await release.value
+            guard let self, token == connectionIntentToken, !Task.isCancelled else { return }
+            connectionIntentTask = nil
+            perform()
         }
     }
     private func finishDisconnect() {
@@ -909,6 +937,13 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         heldUSBRecheck = nil
         carrierOpenings.values.forEach { $0.task.cancel() }
         carrierOpenings.removeAll()
+        guard let release = closeHeldScreenInput?() else {
+            finishPause()
+            return
+        }
+        finishIntent(after: release) { [weak self] in self?.finishPause() }
+    }
+    private func finishPause() {
         nativeLAN.stop()
         if let mainDeviceID { physicalRouteRegistry.retire(deviceID: mainDeviceID) }
         pausedUntil = now().addingTimeInterval(ConnectionEnginePolicy.Status.pauseSeconds)
@@ -962,6 +997,7 @@ private final class HelperConnectionLoss: @unchecked Sendable {
     private var refreshPending = false
     private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
     private var presentationRefreshPending = true
+    private var macChargePending = false
     private var lastPhonePresentation: (deviceID: String, revision: Int64)?
     var readMacBattery: @MainActor () -> MacBatteryStatus = MacBatteryStatus.read
     func macChargeChanged(_ battery: MacBatteryStatus) async {
@@ -985,7 +1021,11 @@ private final class HelperConnectionLoss: @unchecked Sendable {
             for await device in group { if let device { told.insert(device) } }
             return told
         }
-        guard !mainAsleep, !told.contains(main), mainDeviceID == main else { return }
+        guard !told.contains(main), mainDeviceID == main else { return }
+        if mainAsleep {
+            macChargePending = true
+            return
+        }
         presentationRefreshPending = true
         if mainConnected { await refresh(force: true) }
     }
@@ -1102,11 +1142,14 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         let refreshGeneration = generation
         refreshing = true
         let presenting = presentationRefreshPending
+        let charging = macChargePending
         var presented = false
         presentationRefreshPending = false
+        macChargePending = false
         defer {
             refreshing = false
             if presenting, !presented { presentationRefreshPending = true }
+            if charging, !presented { macChargePending = true }
             let waiters = refreshWaiters
             refreshWaiters.removeAll()
             waiters.forEach { $0.resume() }
@@ -1116,13 +1159,12 @@ private final class HelperConnectionLoss: @unchecked Sendable {
             }
         }
         let failureContext = RequestFailureContext()
+        var parameters = MacPeerStatus.parameters(
+            battery: presenting || charging ? readMacBattery() : nil, authenticatedV2: true)
+        parameters["refreshStatus"] = String(presenting)
         do {
-            let reply = try await RequestFailureContext.$current.withValue(failureContext) {
-                try await session.request(
-                    ProductRequest(
-                        action: "status",
-                        parameters: MacPeerStatus.parameters(
-                            battery: presenting ? readMacBattery() : nil, authenticatedV2: true), target: device))
+            let reply = try await RequestFailureContext.$current.withValue(failureContext) { [parameters] in
+                try await session.request(ProductRequest(action: "status", parameters: parameters, target: device))
             }
             let response = try reply.decode(ProductStatus.self)
             guard generation == refreshGeneration else { return false }
@@ -1148,23 +1190,27 @@ private final class HelperConnectionLoss: @unchecked Sendable {
     }
     private func applyCarrierPolicy(_ policy: ProductPolicy) {
         if disconnectReleaseToken == connectionIntentToken { return }
-        let kinds: Set<PathManager.Kind> =
-            !policy.connectionPermitted || stopped
-            ? []
-            : hotspotRoute.allowedKinds(
-                automatic: policy.automaticTransport, mobileData: policy.connectionMode == .mobileData
-            )
-            .union(phoneHeld ? [.relayWSS] : [])
-        let suspended = hotspotRoute.onPhoneHotspot && policy.automaticTransport && !phoneHeld
+        let kinds = hotspotRoute.allowedKinds(
+            automatic: policy.automaticTransport, mobileData: policy.connectionMode == .mobileData)
+        let suspended = !kinds.contains(.relayWSS)
         if suspended { mobileData?.setInternetConnectionSuspended(true) }
-        paths?.setAllowedKinds(kinds)
+        paths?.setAllowedKinds(policy.connectionPermitted && !stopped ? kinds : [])
         if !suspended { mobileData?.setInternetConnectionSuspended(false) }
     }
     private func refreshHotspotRoute() {
-        let previous = hotspotRoute.onPhoneHotspot
-        hotspotRoute.networkChanged(inspect: hotspotLink)
+        hotspotRoute.networkChanged(gateways: hotspotGateways, inspect: hotspotLink)
         onPhoneHotspot = hotspotRoute.onPhoneHotspot
-        if previous != hotspotRoute.onPhoneHotspot { applyCarrierPolicy(preferences.policy) }
+    }
+    private func hotspotGateways(on interfaces: Set<String>) -> [[UInt8]] {
+        monitor?.currentPath.gateways.compactMap { endpoint -> [UInt8]? in
+            guard case .hostPort(let host, _) = endpoint else { return nil }
+            if let interface = host.interface, !interfaces.contains(interface.name) { return nil }
+            switch host {
+            case .ipv4(let address) where !address.isLinkLocal: return Array(address.rawValue)
+            case .ipv6(let address) where !address.isLinkLocal: return Array(address.rawValue)
+            default: return nil
+            }
+        } ?? []
     }
     private func restartPatience(manual: Bool = false) {
         let retrying = manual || attempt == .manual
@@ -1302,8 +1348,8 @@ private final class HelperConnectionLoss: @unchecked Sendable {
                     key: AutomaticReadCoordinator.key(
                         action: action, parameters: parameters,
                         target: target ?? mainDeviceID, type: type), lane: lane,
-                    priority: AutomaticReadCoordinator.priority(for: action),
-                    scope: token.uuidString + "/" + String(describing: activeTransport) + "/"
+                    priority: AutomaticReadCoordinator.priority(for: action), transport: activeTransport,
+                    scope: token.uuidString + "/"
                         + preferences.policy.enabled.map(\.rawValue).sorted().joined(separator: ",")
                         + "/contentAutomatic:\(contentAutomatic)",
                     operation: operation)
@@ -1587,15 +1633,37 @@ private final class HelperConnectionLoss: @unchecked Sendable {
     }
 
     func sensitiveNotificationAccess(allow: Bool = false) async throws -> SensitiveNotificationAccess {
+        try await phoneAccess(allow: allow) { adb, serial in
+            if allow { return try await adb.allowSensitiveNotifications(serial: serial) }
+            return try await adb.sensitiveNotificationAccess(serial: serial)
+        }
+    }
+
+    func reconnectNotificationListener() async throws -> SensitiveNotificationAccess {
+        try await phoneAccess(allow: true) { adb, serial in
+            try await adb.reconnectNotificationListener(serial: serial)
+            return .allowed
+        }
+    }
+
+    func allowHiddenChats() async throws -> SensitiveNotificationAccess {
+        try await phoneAccess(allow: true) { try await $0.allowRestrictedMessages(serial: $1) }
+    }
+
+    func allowMessageReads() async throws -> SensitiveNotificationAccess {
+        try await phoneAccess(allow: true) { try await $0.allowMessageReads(serial: $1) }
+    }
+
+    private func phoneAccess(
+        allow: Bool,
+        _ request: (ADBClient, String) async throws -> SensitiveNotificationAccess
+    ) async throws -> SensitiveNotificationAccess {
         if allow, !preferences.isAuthority { throw ProductError.remote("permission") }
         guard let target = mainDeviceID, sensitiveNotificationRoute != nil, let snapshot = connection.adbSnapshot else {
             return .unavailable
         }
         let adb = ADBClient(executableURL: snapshot.executableURL, runner: runner)
-        let access =
-            if allow { try await adb.allowSensitiveNotifications(serial: snapshot.device.serial) } else {
-                try await adb.sensitiveNotificationAccess(serial: snapshot.device.serial)
-            }
+        let access = try await request(adb, snapshot.device.serial)
         guard mainDeviceID == target, connection.adbSnapshot?.device.serial == snapshot.device.serial else {
             throw ProductError.changedDevice
         }
@@ -1626,10 +1694,24 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         let next = Dictionary(
             uniqueKeysWithValues: ADBDependentFeature.allCases.map { ($0, adbAvailability(for: $0, policy: policy)) })
         if adbFeatureStates != next { adbFeatureStates = next }
+        let current = policy ?? preferences.policy
+        clipboardDetection =
+            isConnected && current.connectionPermitted && current.permitsAutomaticClipboard(.phoneToMac)
+            ? ClipboardDetection.pending(status, hasADB: clipboardStartRoute != nil) : nil
     }
     var canEnablePhoneFeaturesForSetup: Bool {
         sessionRole == .owner && isConnected && status?.phoneFeatureEnableSupported == true
             && status?.isPrimaryMac != false
+    }
+
+    func turnOnPhoneScreen() async -> PhoneControlNeed? {
+        guard isConnected, let device = mainDeviceID, !allows(.screen) else { return nil }
+        if !preferences.policy.permits(.screen) { preferences.set(.screen, enabled: true) }
+        if !allows(.screen), canEnablePhoneFeaturesForSetup {
+            _ = try? await requestPhoneFeatureEnable(.screen, deviceID: device)
+        }
+        guard isConnected, mainDeviceID == device, !allows(.screen) else { return nil }
+        return .screenFeatureOff(macOn: preferences.policy.permits(.screen), canEnablePhone: false)
     }
 
     func requestPhoneFeaturesEnable(
@@ -1699,11 +1781,11 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         guard let session, session.ready, session.channel.negotiatedCapabilities.contains(DoppPhoneContract.capability),
             let device = mainDeviceID
         else { return nil }
-        return DoppPhoneRoute(key: session.owner, version: status?.appVersionCode) { [weak self] snapshot in
+        return DoppPhoneRoute(key: session.owner, version: status?.appVersionCode) { [weak self] message in
             let reply = try await session.request(
                 ProductRequest(
                     action: DoppPhoneContract.action,
-                    parameters: ["payload": try snapshot.payload()], target: device), timeout: 8)
+                    parameters: ["payload": try message.payload()], target: device), timeout: 8)
             guard self?.mainDeviceID == device else { throw ProductError.changedDevice }
             return try reply.decode(DoppPhoneContract.Reply.self)
         }
@@ -1783,16 +1865,18 @@ private final class HelperConnectionLoss: @unchecked Sendable {
             settingsPermission: status?.phoneAdbCanUserEnable, blocked: status?.debuggingBlocked)
     }
     private var debuggingRevision = UUID()
-    func refreshPhoneDebugging() async {
-        guard !debuggingBusy, let device = mainDeviceID, isConnected, status?.isPrimaryMac != false else { return }
+    @discardableResult func refreshPhoneDebugging() async -> Bool {
+        guard !debuggingBusy, let device = mainDeviceID, isConnected, status?.isPrimaryMac != false else {
+            return false
+        }
         let epoch = identityEpoch
         let revision = debuggingRevision
-        if let value = try? await readPhoneDebugging(device: device), identityEpoch == epoch,
+        guard let value = try? await readPhoneDebugging(device: device), identityEpoch == epoch,
             mainDeviceID == device, revision == debuggingRevision
-        {
-            debuggingState = value
-            debuggingFailure = nil
-        }
+        else { return false }
+        debuggingState = value
+        debuggingFailure = nil
+        return true
     }
     func setPhoneDebugging(_ enabled: Bool, scope: PhoneConnectionDebugging.Scope) async {
         guard sessionRole == .owner, !debuggingBusy, let device = mainDeviceID, isConnected,
@@ -1803,6 +1887,11 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         debuggingFailure = nil
         let intent = connectionIntentToken
         let epoch = identityEpoch
+        let endsItsOwnRoute =
+            !enabled
+            && paths?.current.map {
+                $0.kind == .wirelessADB && scope != .usb || $0.kind == .usb && scope != .wireless
+            } == true
         defer { debuggingBusy = false }
         func current() throws {
             guard !Task.isCancelled, mainDeviceID == device, identityEpoch == epoch, connectionIntentToken == intent,
@@ -1811,15 +1900,22 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         }
         do {
             try current()
+            var accepted = true
             if supportsFullDebuggingControl, let context = session {
                 guard scope != .usb || supportsUSBDebuggingControl == true else {
                     throw ConnectionEngineError.phoneUpdateRequired
                 }
-                _ = try await context.request(
-                    ProductRequest(
-                        action: PhoneConnectionDebugging.action,
-                        parameters: PhoneConnectionDebugging.parameters(enabled: enabled, scope: scope), target: device),
-                    timeout: 2)
+                do {
+                    accepted = try await context.request(
+                        ProductRequest(
+                            action: PhoneConnectionDebugging.action,
+                            parameters: PhoneConnectionDebugging.parameters(enabled: enabled, scope: scope),
+                            target: device), timeout: 2
+                    ).ok
+                } catch {
+                    guard endsItsOwnRoute, ConnectionFailure.classify(error) == .transport else { throw error }
+                    accepted = false
+                }
             } else {
                 guard scope == .wireless else { throw ConnectionEngineError.phoneUpdateRequired }
                 if let route = debuggingADBRoute {
@@ -1829,7 +1925,11 @@ private final class HelperConnectionLoss: @unchecked Sendable {
                             "-s", route.device.serial, "shell", "settings", "put", "global", "adb_wifi_enabled",
                             enabled ? "1" : "0",
                         ])
-                    guard result.exitCode == 0 else { throw ProductError.notConnected }
+                    let failure = CommandRunnerError.commandFailed(
+                        executable: "adb", exitCode: result.exitCode, message: result.combinedOutput)
+                    guard result.exitCode == 0 || endsItsOwnRoute && !SensitiveCodesAccess.isRefusal(failure) else {
+                        throw ProductError.notConnected
+                    }
                 } else if enabled {
                     let reply: PhoneADBUserEnable.Reply = try await request(
                         PhoneADBUserEnable.action,
@@ -1849,8 +1949,13 @@ private final class HelperConnectionLoss: @unchecked Sendable {
             }
             try current()
             let deadline = ContinuousClock.now + .seconds(6)
-            repeat {
+            while true {
                 try current()
+                if endsItsOwnRoute, !isConnected {
+                    debuggingState = nil
+                    return
+                }
+                guard ContinuousClock.now < deadline else { throw ProductError.remote("unavailable") }
                 if let value = try? await readPhoneDebugging(device: device) {
                     try current()
                     debuggingState = value
@@ -1862,12 +1967,16 @@ private final class HelperConnectionLoss: @unchecked Sendable {
                         debuggingFailure = refusal
                         return
                     }
+                    guard accepted else { throw ProductError.remote("unavailable") }
                 }
                 try await Task.sleep(for: .milliseconds(200))
-            } while ContinuousClock.now < deadline
-            throw ProductError.remote("unavailable")
+            }
         } catch is CancellationError {} catch {
             if identityEpoch == epoch, connectionIntentToken == intent {
+                if endsItsOwnRoute, !isConnected, case CommandRunnerError.timeout = error {
+                    debuggingState = nil
+                    return
+                }
                 debuggingFailure =
                     error as? ConnectionEngineError == .phoneUpdateRequired
                     ? L10n.render("폰 앱 업데이트가 필요해요") : L10n.render("디버깅 변경을 확인하지 못했어요. 다시 시도해 주세요.")
@@ -1978,7 +2087,6 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         -> PermissionRequestSnapshot?
     {
         guard category.isPhone else { return nil }
-        phonePermissionRequests.cancel()
         let intent = phonePermissionRequests.intent
         let token = generation
         let target = mainDeviceID ?? ""
@@ -2005,7 +2113,7 @@ private final class HelperConnectionLoss: @unchecked Sendable {
                 default: .cancelled
                 }
             phonePermissionRequests.unavailable(category, deviceID: target, status: result)
-            return phonePermissionRequests.current?.snapshot
+            return phonePermissionRequests.current(for: category)?.snapshot
         }
     }
 
@@ -2105,7 +2213,10 @@ private final class HelperConnectionLoss: @unchecked Sendable {
             resumePermissionByDevice[device] = allowed
         }
         if let endpoint, endpoint.deviceID == mainDeviceID {
-            if endpoint.session.context.ready { observeHelperStatus(endpoint.status) }
+            if endpoint.session.context.ready {
+                endpoint.session.context.gateway.guardReleaseReason = endpoint.status.screenGuard?.lastReleaseReason
+                observeHelperStatus(endpoint.status)
+            }
             publishStatus(endpoint.status)
         }
         publishCurrentPath()
@@ -2126,7 +2237,7 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         }
         if let value, value.deviceID == mainDeviceID {
             lastPhoneResponseAt = now()
-            hotspotRoute.observe(value.phoneHotspotAddresses, inspect: hotspotLink)
+            hotspotRoute.observe(value.phoneHotspotAddresses, gateways: hotspotGateways, inspect: hotspotLink)
             onPhoneHotspot = hotspotRoute.onPhoneHotspot
             applyCarrierPolicy(preferences.policy)
             resumePermissionByDevice[value.deviceID] = value.allowMacResume
@@ -2169,8 +2280,12 @@ private final class HelperConnectionLoss: @unchecked Sendable {
         }
         wallpaper.update(status, sessionID: context.channel.authenticatedSessionID) {
             [weak self, weak context] request in
-            guard let self, let context, self.session === context, self.isConnected, !self.stopped else { return }
-            _ = try? await context.request(request, timeout: 5)
+            guard let self, let context, self.session === context, self.isConnected, !self.stopped else {
+                throw ProductError.notConnected
+            }
+            struct Receipt: Decodable { let accepted: Bool }
+            let reply = try await context.request(request, timeout: 5)
+            guard try reply.decode(Receipt.self).accepted else { throw ProductError.remote("unavailable") }
         }
     }
     private func publishPhase(_ value: ConnectionPhase) {

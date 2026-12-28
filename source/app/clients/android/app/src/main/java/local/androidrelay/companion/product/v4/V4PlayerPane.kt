@@ -21,6 +21,11 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal object V4PlayerLayout {
+    fun lane(landscape: Boolean, free: Int, inset: Int, keys: Int) =
+        if (landscape && free / 2 - 2 * inset >= keys) free / 2 else free
+}
+
 internal class V4PlayerScroll(context: Context) : ScrollView(context) {
     init {
         isVerticalScrollBarEnabled = false
@@ -38,6 +43,7 @@ internal class V4PlayerPane(
     private val rail: V4CoverRail,
     private val top: View,
     private val body: ScrollView,
+    private val keys: V4PlayerKeys,
     private val hint: View,
     private val stage: Stage,
 ) : ViewGroup(context), Choreographer.FrameCallback {
@@ -121,15 +127,18 @@ internal class V4PlayerPane(
         setMeasuredDimension(width, height)
         val free = width - edges.left - edges.right
         val tall = height - edges.top - edges.bottom
-        val beside = beside(width, height)
-        val lane = if (beside) free / 2 else free
+        val inset = theme.dp(MARGIN - LAP)
+        val lane = V4PlayerLayout.lane(width > height, free, inset, keys.rowWidth)
+        val beside = lane < free
         top.measure(exactly(lane), MeasureSpec.UNSPECIFIED)
-        val words = min(lane - 2 * theme.dp(MARGIN - LAP), theme.dp(WORDS))
+        val words = min(lane - 2 * inset, theme.dp(WORDS))
         body.measure(exactly(words), MeasureSpec.UNSPECIFIED)
+        val below = tall - top.measuredHeight - theme.dp(TIGHT)
         val room = if (beside) min(lane - 2 * theme.dp(MARGIN), tall - top.measuredHeight - theme.dp(MARGIN))
-            else min(lane - 2 * theme.dp(BESIDE_COVER), tall - top.measuredHeight - body.measuredHeight - theme.dp(TIGHT))
-        val next = room.coerceIn(min(theme.dp(LEAST), max(lane - 2 * theme.dp(MARGIN), 1)), theme.dp(MOST)).toFloat()
-        val left = if (beside) tall - theme.dp(TIGHT) / 2 else tall - top.measuredHeight - next.roundToInt() - theme.dp(TIGHT)
+            else min(lane - 2 * theme.dp(BESIDE_COVER), below - body.measuredHeight)
+        val least = if (beside) theme.dp(LEAST) else min(theme.dp(LEAST), below - theme.dp(V4PlayerKeys.TALL))
+        val next = room.coerceIn(max(1, min(least, lane - 2 * theme.dp(MARGIN))), theme.dp(MOST)).toFloat()
+        val left = if (beside) tall - theme.dp(TIGHT) / 2 else below - next.roundToInt()
         if (body.measuredHeight > left) body.measure(exactly(words), exactly(max(left, 0)))
         ground.measure(exactly(width), exactly(height))
         rail.measure(exactly(lane), exactly(next.roundToInt() + 2 * theme.dp(SHADE)))
@@ -141,13 +150,11 @@ internal class V4PlayerPane(
         }
     }
 
-    private fun beside(width: Int, height: Int) = width > height
-
     private fun exactly(size: Int) = MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY)
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        val beside = beside(width, height)
         val lane = this.top.measuredWidth
+        val beside = lane < width - edges.left - edges.right
         ground.layout(0, 0, width, height)
         this.top.layout(edges.left, edges.top, edges.left + lane, edges.top + this.top.measuredHeight)
         val from = this.top.bottom

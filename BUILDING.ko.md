@@ -1,10 +1,9 @@
-# Doppel 1.0.1 빌드
+# Doppel 1.0.2 빌드
 
 [English](BUILDING.md)
 
 Apple Silicon Mac, macOS 14 이상, Xcode와 Swift tools 6.2 이상, Python 3,
-Git, curl, wget, autoconf, automake, GNU libtool, nasm과 릴레이 서비스용
-Rust(cargo)가 필요합니다.
+Git, curl, nasm과 릴레이 서비스용 Rust(cargo)가 필요합니다.
 JDK 17과 Android SDK의 `platforms;android-35`, `build-tools;35.0.0`,
 `ndk;28.1.13356709`, `cmake;3.22.1`, `platform-tools` 37.0.1을 설치합니다.
 동봉된 화면 서버를 다시 빌드할 때는 Android 36을 씁니다.
@@ -50,13 +49,12 @@ python3 "$RES/Scripts/verify_release_inputs.py" artifacts "$RES"
 bash "$KIT/tools/fetch_native_inputs.sh"
 ```
 
-dav1d 1.5.3과 libusb 1.0.30을 빌드하고 SDL 3.4.12와 FFmpeg 8.1.2를
-`work/native-cache`에 받습니다. 다운로드 해시를 확인합니다.
+dav1d 1.5.3, libusb 1.0.30, SDL 3.4.12, FFmpeg 8.1.2의 소스 아카이브를
+`work/native-cache`에 받고 해시를 확인합니다.
 준비된 캐시가 있으면 `ANDROID_RELAY_CLONE_NATIVE_CACHE`에 경로를 지정하고
-이 명령을 건너뜁니다. 캐시에는 `venv/bin`, `engine/app/deps/work/install/macos-native-static`,
-그리고 `engine/app/deps/work/sources`에 SDL과 FFmpeg 아카이브, 풀어 둔
-`dav1d-1.5.3`과 `libusb-1.0.30` 폴더가 있어야 합니다.
-앱 빌드는 캐시를 읽고, 패치된 SDL과 FFmpeg를 이 체크아웃에서 빌드합니다.
+이 명령을 건너뜁니다. 캐시에는 `venv/bin`과, `engine/app/deps/work/sources`에
+위의 아카이브 네 개가 있어야 합니다. 앱 빌드는 캐시를 읽고, 패치한 SDL을 포함해
+네 가지를 모두 이 체크아웃에서 macOS 14 이상용으로 빌드합니다.
 
 ## 앱 빌드
 
@@ -123,5 +121,5 @@ codesign --verify --deep --strict "$KIT/work/build/clone-package/Doppel.app"
 ```
 
 서명된 APK는 `clients/android/app/build/outputs/apk/clone/release`에 생깁니다.
-버전은 1.0.1, Mac 빌드는 377, Android versionCode는 297입니다.
+버전은 1.0.2, Mac 빌드는 383, Android versionCode는 310입니다.
 업데이트를 배포하기 전에는 사용하지 않은 더 높은 빌드 번호를 지정합니다.

@@ -478,12 +478,26 @@ internal object HelperEngineMapping {
         else -> null
     }
 
+    private fun shellPreparationIssue(receipt: JSONObject?): String? {
+        if (receipt.string("errorCode") != "runnerUnavailable") return null
+        return when (receipt.string("state")) {
+            "expired" -> UiText.text("폰 셸 준비가 늦어 명령을 실행하지 못했어요.")
+            "cancelledBeforeStart" -> UiText.text("폰 셸을 준비하지 못해 명령을 실행하지 못했어요.")
+            else -> null
+        }
+    }
+
     fun answerSummary(answer: JSONObject): String? {
-        val run = answer.optJSONObject("run_summary")
-        if (run == null || run.optString("endReason") in setOf("completed", "askUser")) return answer.opt("summary") as? String
+        val run = answer.optJSONObject("run_summary") ?: return answer.opt("summary") as? String
         fun count(bucket: String) = run.optJSONArray(bucket)?.length() ?: 0
-        return UiText.format("실행을 마쳤어요. 완료 {0}건, 실패 {1}건, 확인하지 못한 일 {2}건, 시작하지 못한 일 {3}건이에요.",
+        val summary = answer.opt("summary") as? String
+        if (run.optString("endReason") == "completed" && count("failed") + count("notVerified") + count("notDone") == 0) return summary
+        val issue = run.objects("notDone").firstNotNullOfOrNull(::shellPreparationIssue)
+        if (run.optString("endReason") == "askUser") return if (issue == null) summary else listOfNotNull(issue, summary).joinToString("\n\n")
+        val counts = UiText.format("실행을 마쳤어요. 완료 {0}건, 실패 {1}건, 확인하지 못한 일 {2}건, 시작하지 못한 일 {3}건이에요.",
             count("done"), count("failed"), count("notVerified"), count("notDone"))
+        val report = if (issue == null) counts else "$counts\n$issue"
+        return if (run.optString("endReason") == "completed" && !summary.isNullOrEmpty()) "$report\n\n$summary" else report
     }
 
     fun partialSummary(text: String): String {
@@ -692,11 +706,17 @@ internal object HelperEngineMapping {
             judgeModelId = it.judgeModel, judgeEffort = effort(it.judgeEffort), resetNoticePending = it.resetNoticePending)
     } ?: HelperAuthorityState()
 
-    fun judgeChoices(catalog: JSONObject?): List<HelperJudgeChoice> {
-        val rows = catalog.objects("models")
-        return models(catalog, emptyMap()).filter { !it.planOnly }.map { option ->
-            val row = rows.firstOrNull { it.string("id") == option.id }
-            HelperJudgeChoice(option.id, option.name, efforts(row), effort(row.string("defaultEffort")))
+    fun judgeChoices(catalog: JSONObject?, planRows: List<JSONObject> = emptyList(),
+        options: List<HelperModelOption> = models(catalog, emptyMap())): List<HelperJudgeChoice> {
+        val rows = catalog.objects("models").associateBy { it.string("id") }
+        val plan = planRows.associateBy { it.string("id") }
+        return options.map { option ->
+            val row = rows[option.id]
+            val onPlan = plan[option.id].takeIf { option.onPlan }
+            val offered = if (onPlan == null) efforts(row) else if (option.planOnly) efforts(onPlan)
+                else (efforts(onPlan) + efforts(row)).distinct().sorted()
+            HelperJudgeChoice(option.id, option.name, offered,
+                effort(onPlan.string("defaultEffort")) ?: effort(row.string("defaultEffort")))
         }
     }
 
@@ -776,7 +796,7 @@ internal object HelperEngineMapping {
         val action = step.receipt.string("actionID")
         val title = when (kind) {
             HelperRunStepRow.Kind.CHANGE -> action?.let(HelperActionWords::title) ?: step.label ?: UiText.text("설정 바꾸기")
-            HelperRunStepRow.Kind.COMMAND -> step.label ?: UiText.text("명령")
+            HelperRunStepRow.Kind.COMMAND -> shellPreparationIssue(step.receipt) ?: step.label ?: UiText.text("명령")
             HelperRunStepRow.Kind.RESTORE -> action?.let { UiText.format("{0} 되돌리기", HelperActionWords.title(it)) }
                 ?: step.label ?: UiText.text("되돌리기")
         }
@@ -864,7 +884,7 @@ internal object HelperEngineMapping {
                 device = if (row.string("targetInstallationID") == localInstallation) localDevice else other,
                 origin = if (row.string("originInstallationID") == localInstallation) localDevice else other,
                 automatic = mode == "auto" || mode == "autoUndo",
-                canUndo = undoAvailable(row), note = HelperEngineWords.journalNote(row), undo = undos[id])
+                canUndo = undoAvailable(row), note = HelperEngineWords.journalNote(row), undo = undos[id].takeUnless { row.present("undoneBy") })
         }
     }
 

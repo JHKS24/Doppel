@@ -15,6 +15,11 @@ import local.androidrelay.companion.product.*
 import local.androidrelay.companion.sharing.RecentShareCatalog
 
 internal class V4FeaturePages(private val host: V4PageHost, private val access: V4FeatureAccess) {
+    companion object {
+        const val SCREEN_CONSENT_SDK = Build.VERSION_CODES.S
+        const val CONNECTION_NOTICE_SDK = Build.VERSION_CODES.TIRAMISU
+    }
+
     private val activity = host.activity
     private val settings = host.settings
     private val ui = host.ui
@@ -134,12 +139,12 @@ internal class V4FeaturePages(private val host: V4PageHost, private val access: 
 
     private fun setUpButton(title: String, open: () -> Unit) = ui.smallButton(UiText.text("설정", "action"), open).apply { contentDescription = "$title, $text" }
 
-    private fun permission(title: String, granted: () -> Boolean, detail: () -> String? = { null }, optional: Boolean = false,
+    private fun permission(title: String, granted: () -> Boolean, detail: () -> String? = { null }, optional: () -> Boolean = { false },
         button: (String, () -> Unit) -> View = ::allowButton, ask: () -> Unit): View =
-        host.live({ granted() to detail() }) { (allowed, line) ->
+        host.live({ Triple(granted(), detail(), optional()) }) { (allowed, line, skippable) ->
             ui.stateRow(title, ProductState.permission(allowed),
                 if (allowed) null else button(title, ask),
-                line, if (allowed) ask else null).apply { if (optional && !allowed) showDetail(line ?: UiText.text("허용 필요")) }
+                line, if (allowed) ask else null).apply { if (skippable && !allowed) showDetail(line ?: UiText.text("허용 필요")) }
         }
 
     fun permissions(feature: String): List<View> = when (feature) {
@@ -158,6 +163,8 @@ internal class V4FeaturePages(private val host: V4PageHost, private val access: 
             host.follow { ready = read() }
             CallCapability.values().filter { it !in CallCapabilityPresentation.optional }.map { capability ->
                 permission(CallCapabilityPresentation.label(capability), { ready[capability] == true }) { host.callbacks.requestAccess("calls") }
+            } + permission(CallCapabilityPresentation.label(CallCapability.HEADSET), { ready[CallCapability.HEADSET] == true }) {
+                host.callbacks.beginBluetooth()
             } + permission(CallCapabilityPresentation.label(CallCapability.CONTACTS), { ready[CallCapability.CONTACTS] == true },
                 { CallCapabilityPresentation.contactsNote(ready) }) { host.callbacks.beginContacts() }
         }
@@ -174,10 +181,11 @@ internal class V4FeaturePages(private val host: V4PageHost, private val access: 
             var adb = read()
             host.follow { adb = read() }
             listOfNotNull(
-                if (Build.VERSION.SDK_INT < 31) null
+                if (Build.VERSION.SDK_INT < SCREEN_CONSENT_SDK) null
                 else host.whileTrue(ui.row(UiText.text("화면 공유 승인"), UiText.text("ADB 없이도 화면을 볼 수 있어요"),
                     action = { ProductAccess.startScreenConsent(activity) })) { settings.allows(feature) },
-                permission(UiText.text("ADB 페어링"), { AdbSetupGuide.ready(adb) }, { UiText.text(AdbSetupGuide.summary(adb)) }, button = ::setUpButton) {
+                permission(UiText.text("ADB 페어링"), { AdbSetupGuide.ready(adb) }, { UiText.text(AdbSetupGuide.summary(adb, V4FeatureAccess.reachedByAdb())) },
+                    optional = { V4FeatureAccess.reachedByAdb() }, button = ::setUpButton) {
                     host.go(V4PageHost.ADB)
                 },
                 systemSettings(),
@@ -189,7 +197,7 @@ internal class V4FeaturePages(private val host: V4PageHost, private val access: 
     private fun systemSettings(): View {
         fun allowed() = Settings.System.canWrite(activity)
         return permission(UiText.text("시스템 설정 바꾸기"), ::allowed,
-            { if (allowed()) null else UiText.text("Mac에서 회전 가드를 쓸 때만 필요해요") }, optional = true) { ProductAccess.openSystemSettingsChange(activity) }
+            { if (allowed()) null else UiText.text("Mac에서 회전 가드를 쓸 때만 필요해요") }, optional = { true }) { ProductAccess.openSystemSettingsChange(activity) }
     }
 
     private fun copyDetection(): View = host.live({
@@ -216,7 +224,7 @@ internal class V4FeaturePages(private val host: V4PageHost, private val access: 
         )
         "files" -> listOf(
             host.whileTrue(ui.row(UiText.text("파일 보내기"), action = { host.callbacks.pick(false) })) { settings.enabled(feature) },
-            ui.row(UiText.text("다른 앱에서 보내기"), UiText.text("Quick Share 등"), action = { host.callbacks.chooseSystemShare() }),
+            ui.row(UiText.text("다른 앱으로 공유하기"), UiText.text("Quick Share 등"), action = { host.callbacks.chooseSystemShare() }),
             ProductReceiveFolder.row(activity, ui),
         )
         "clipboard" -> listOf(
@@ -258,7 +266,7 @@ internal class V4FeaturePages(private val host: V4PageHost, private val access: 
         addView(ui.note(UiText.text("화면 공유 승인과 ADB 설정은 별도예요.")))
     }
 
-    private fun connectionNotice(): View? = if (Build.VERSION.SDK_INT < 33) null else permission(UiText.text("연결 알림"),
+    private fun connectionNotice(): View? = if (Build.VERSION.SDK_INT < CONNECTION_NOTICE_SDK) null else permission(UiText.text("연결 알림"),
         { ProductDevice.granted(activity, Manifest.permission.POST_NOTIFICATIONS) }) { host.callbacks.beginConnectionNotice() }
 
     private fun background(): View = permission(UiText.text("배터리 제한 없이 실행"), { ProductAccess.backgroundAllowed(activity) }) {

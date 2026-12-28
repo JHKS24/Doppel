@@ -156,13 +156,13 @@ struct GuideOverlayView: View {
 
     private var stepsList: some View {
         VStack(alignment: .leading, spacing: RelayMetrics.Spacing.xxs) {
-            ForEach(Array(model.steps.enumerated()), id: \.element.id) { index, step in
+            ForEach(model.numberedSteps, id: \.step.id) { number, step in
                 GuideStepRow(
-                    number: index + 1, step: step, expanded: isExpanded(step),
+                    number: number, step: step, expanded: isExpanded(step),
                     toggle: {
                         expanded = isExpanded(step) && step.id != model.currentStep?.id ? nil : step.id
                         announceGuide(
-                            L10n.render("\(index + 1)단계: \(step.title)") + ", "
+                            step.spokenTitle(number: number) + ", "
                                 + (isExpanded(step) ? L10n.render("펼쳐짐") : L10n.render("접힘")))
                     },
                     perform: { model.perform(step.id, $0) }, submit: { model.submit(step.id, $0, $1) })
@@ -230,7 +230,7 @@ struct GuideOverlayView: View {
 }
 
 private struct GuideStepRow: View {
-    let number: Int
+    let number: Int?
     let step: GuideStep
     let expanded: Bool
     let toggle: () -> Void
@@ -249,8 +249,10 @@ private struct GuideStepRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .accessibilityLabel(L10n.render("\(number)단계: \(step.title)"))
-                .accessibilityValue(stateLabel + ", " + (expanded ? L10n.render("펼쳐짐") : L10n.render("접힘")))
+                .accessibilityLabel(step.spokenTitle(number: number))
+                .accessibilityValue(
+                    (step.optional ? "" : stateLabel + ", ") + (expanded ? L10n.render("펼쳐짐") : L10n.render("접힘"))
+                )
                 .accessibilityHint(isActive ? "" : expanded ? L10n.render("단계 설명을 접어요.") : L10n.render("단계 설명을 펼쳐요."))
             if expanded {
                 VStack(alignment: .leading, spacing: RelayMetrics.Spacing.m) {
@@ -302,19 +304,22 @@ private struct GuideStepRow: View {
 
     @ViewBuilder private var indicator: some View {
         let size = RelayMetrics.Size.guideStepIndicator
-        switch step.state {
-        case .done:
+        switch (number, step.state) {
+        case (nil, _):
+            Image(systemName: "info.circle").font(.system(size: size)).foregroundStyle(.secondary)
+                .frame(width: size, height: size).accessibilityHidden(true)
+        case (_, .done):
             Image(systemName: "checkmark.circle.fill").font(.system(size: size))
                 .frame(width: size, height: size).foregroundStyle(RelayStatusColor.success).accessibilityHidden(true)
-        case .failed:
+        case (_, .failed):
             Image(systemName: "exclamationmark.circle.fill").font(.system(size: size))
                 .frame(width: size, height: size).foregroundStyle(RelayStatusColor.warning).accessibilityHidden(true)
-        case .current:
+        case (let number?, .current):
             Text(verbatim: "\(number)").font(.caption.weight(.bold)).foregroundStyle(.primary)
                 .frame(width: size, height: size)
                 .background(Color.accentColor.opacity(0.15), in: Circle())
                 .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: 2)).accessibilityHidden(true)
-        case .pending:
+        case (let number?, .pending):
             Text(verbatim: "\(number)").font(.caption).foregroundStyle(.secondary)
                 .frame(width: size, height: size).overlay(Circle().strokeBorder(.secondary.opacity(0.5)))
                 .accessibilityHidden(true)

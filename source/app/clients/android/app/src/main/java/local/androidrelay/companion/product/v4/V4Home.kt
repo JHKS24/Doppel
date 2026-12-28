@@ -288,7 +288,7 @@ internal class V4Home(private val host: V4Host, private val dock: V4PhotoDock, p
 
     private fun usable(button: V4MacButton): Boolean = when (button) {
         V4MacButton.TRACKPAD, V4MacButton.SCREEN -> face.usable
-        V4MacButton.LOCK -> face.usable && (MacLockPresentation.ready(mac) || MacControlAction.LOCK in mac.busy)
+        V4MacButton.LOCK -> (face.usable || reconnects()) && (MacLockPresentation.ready(mac) || MacControlAction.LOCK in mac.busy)
         V4MacButton.FIND -> MacFindPresentation.ready(mac)
         V4MacButton.MUTE -> face.usable && mac.connected && mac.supported && mac.muted != null
         V4MacButton.PAUSE -> frame.display.actions.any { it == ProductConnectionActions.Action.PAUSE || it == ProductConnectionActions.Action.RESUME }
@@ -309,13 +309,23 @@ internal class V4Home(private val host: V4Host, private val dock: V4PhotoDock, p
         if (!usable(button)) { host.say(reason(button)); return }
         when (button) {
             V4MacButton.TRACKPAD -> activity.startActivity(ProductTrackpadActivity.intent(activity))
-            V4MacButton.LOCK -> lock.tap(mac) { MacControlClient.lock() }?.let { host.say(it) }
+            V4MacButton.LOCK -> lockMac()
             V4MacButton.FIND -> if (finding) MacControlClient.stopFindingMac() else find.tap(mac) { MacControlClient.findMac() }?.let { host.say(it) }
             V4MacButton.MUTE -> mac.muted?.let { MacControlClient.setMuted(!it) }
             V4MacButton.SCREEN -> activity.startActivity(android.content.Intent(activity, ReverseScreenViewerActivity::class.java))
             V4MacButton.PAUSE -> host.run(if (state == ProductConnectionActions.State.PAUSED) ProductConnectionActions.Action.RESUME else ProductConnectionActions.Action.PAUSE)
             V4MacButton.OFF -> host.run(if (state == ProductConnectionActions.State.OFF) ProductConnectionActions.Action.TURN_ON else ProductConnectionActions.Action.TURN_OFF)
         }
+    }
+
+    private fun reconnects() = frame.state == ProductConnectionActions.State.WAITING && !face.choose && host.primaryMac() != null
+
+    private fun lockMac() {
+        val refused = lock.tap(mac) {
+            MacControlClient.lock(host.primaryMac())
+            if (reconnects()) host.run(ProductConnectionActions.Action.CONNECT)
+        }
+        (refused ?: MacLockPresentation.waiting(mac))?.let { host.say(it) }
     }
 
     private fun showAll() {

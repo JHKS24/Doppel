@@ -49,7 +49,7 @@ struct NotificationRetentionAuthority: Equatable {
         let mode: String, authority: NotificationRetentionAuthority, revision: String, known: Bool
     }
     private var answeredPolicies: [String: (evidence: PolicyEvidence, answer: Result<Void, ProductError>)] = [:]
-    private var observedProfile: NotificationPolicyTarget?
+    @Published private(set) var observedProfile: NotificationPolicyTarget?
     var policyTarget: NotificationPolicyTarget? {
         guard let device = selectedDevice() ?? authority()?.deviceID else { return nil }
         return observedProfile?.deviceID == device ? observedProfile : .init(deviceID: device, profileID: nil)
@@ -177,6 +177,7 @@ struct NotificationRetentionAuthority: Equatable {
             throw ProductError.changedDevice
         }
         if mode == "macOnly" {
+            if info.storageState == "storageFull" { throw ProductError.remote("storageFull") }
             guard owner.notificationPermission, info.listenerReady else { throw ProductError.remote("permission") }
         }
         let remote: NotificationRetentionPolicy = try await read(
@@ -206,6 +207,7 @@ struct NotificationRetentionAuthority: Equatable {
             if mode == "macOnly" { try requireActive(remote) }
             return
         }
+        if mode == "macOnly", remote.reason == "storageFull" { throw ProductError.remote("storageFull") }
         if mode == "macOnly", !knownPackage(package, profileID) {
             await preparePackageInventory()
             try current(owner)
@@ -223,7 +225,7 @@ struct NotificationRetentionAuthority: Equatable {
                 let foreign = try await archive.hasForeignIntent(
                     device: owner.deviceID, profile: profileID, package: package)
                 try current(owner)
-                guard !foreign, remote.revision == "0", knownPackage(package, profileID) else {
+                guard !foreign, remote.revision == "0", mode == "phoneOnly" || knownPackage(package, profileID) else {
                     throw ProductError.remote("stale_action")
                 }
             }

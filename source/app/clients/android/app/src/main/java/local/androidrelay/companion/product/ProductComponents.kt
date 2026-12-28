@@ -6,11 +6,13 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -18,6 +20,34 @@ import android.widget.ScrollView
 import android.widget.Space
 import android.widget.TextView
 import local.androidrelay.companion.UiText
+
+internal object ProductDraftLayout {
+    fun lines(available: Int, padding: Int, lineHeight: Int, maximum: Int) =
+        ((available - padding) / lineHeight).coerceIn(1, maximum)
+
+    const val FIELD_INSET = 12
+
+    fun lineHeight(field: EditText) = maxOf(field.lineHeight, field.layout?.getLineBottom(0) ?: 0)
+
+    fun oneLineHeight(field: EditText) = maxOf(field.minimumHeight, lineHeight(field) + field.paddingTop + field.paddingBottom)
+
+    fun compactSearch(available: Int, bar: Int, line: Int, inset: Int, row: Int) =
+        available < bar + maxOf(row, line + 2 * inset)
+
+    fun fit(field: EditText, available: Int, maximum: Int) {
+        val count = lines(available, field.paddingTop + field.paddingBottom, lineHeight(field), maximum)
+        if (field.maxLines != count) field.maxLines = count
+    }
+
+    fun scrollInside(field: EditText) {
+        field.setOnTouchListener { view, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN && (view.canScrollVertically(-1) || view.canScrollVertically(1))) {
+                view.parent.requestDisallowInterceptTouchEvent(true)
+            }
+            false
+        }
+    }
+}
 
 internal class ProductComponents(activity: Activity, theme: ProductTheme = ProductTheme(activity)) : ProductSheetParts(activity, theme) {
     fun page(title: String, end: List<View> = emptyList(), field: View? = null, headed: Boolean = true, back: () -> Unit) =
@@ -139,7 +169,8 @@ internal class ProductComponents(activity: Activity, theme: ProductTheme = Produ
         input(this)
         background = null
         minimumHeight = theme.dp(ProductTheme.MIN_TARGET_DP)
-        setPadding(0, theme.dp(12), 0, theme.dp(12))
+        val inset = theme.dp(ProductDraftLayout.FIELD_INSET)
+        setPadding(0, inset, 0, inset)
     }
 
     fun searchField(name: String, words: String, changed: (String) -> Unit): EditText = composerField().apply {
@@ -213,11 +244,12 @@ internal class ProductComponents(activity: Activity, theme: ProductTheme = Produ
     }
 
     fun floating(vararg parts: View) = ScrollView(activity).apply {
+        layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END)
         background = theme.rounded(theme.surface, 16)
         clipToOutline = true
         elevation = theme.dp(8).toFloat()
         isVerticalScrollBarEnabled = false
-        addView(column().apply {
+        addView(ProductPageBody(activity, theme.dp(288)).apply {
             setPadding(0, theme.dp(8), 0, theme.dp(8))
             parts.forEach { addView(it) }
         })

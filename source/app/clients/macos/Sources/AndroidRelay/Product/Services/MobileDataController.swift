@@ -7,11 +7,20 @@ import Network
 import Security
 
 extension RelayNetworkIdentity {
-    static func key(for path: NWPath) -> String {
-        key(
+    static func route(for path: NWPath) -> (key: String, remembersScreen: Bool) {
+        let wifi = path.usesInterfaceType(.wifi)
+        let ssid = wifi ? CWWiFiClient.shared().interface()?.ssid() : nil
+        return route(
             interfaces: path.availableInterfaces.filter { path.usesInterfaceType($0.type) }.map(\.name),
             gateways: path.gateways.map { String(describing: $0) },
-            authorizedSSID: path.usesInterfaceType(.wifi) ? CWWiFiClient.shared().interface()?.ssid() : nil)
+            wifi: wifi, ssid: ssid)
+    }
+
+    static func route(interfaces: [String], gateways: [String], wifi: Bool, ssid: String?) -> (
+        key: String, remembersScreen: Bool
+    ) {
+        let remembersScreen = !wifi || ssid?.isEmpty == false || (!interfaces.isEmpty && !gateways.isEmpty)
+        return (key(interfaces: interfaces, gateways: gateways, authorizedSSID: ssid), remembersScreen)
     }
 }
 
@@ -169,7 +178,6 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
     @ProductPublished private(set) var isWakingDisplay = false
     private lazy var clipboardReceive = ClipboardReceiveOperation { [weak self] in
         self?.isReceivingClipboard = $0
-        self?.isBusy = $0
     }
     @ProductPublished private(set) var screenProblem: String?
     typealias ScreenPathState = MobileScreenSessionOwner.PathState
@@ -208,11 +216,27 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
     private var cancelLocalRouteObservation: (@Sendable () -> Void)?
     private var localRouteDeviceID: String?
     private var progressGate = FileProgressPublicationGate()
-    @ProductPublished private(set) var networkRoute = "unknown"
-    var effectiveScreenTransport: ProductPreferences.EffectiveScreenTransport {
-        preferences.effectiveScreenTransport(for: networkRoute)
+    private struct ScreenNetwork: Equatable {
+        let route: String
+        let remembersChoice: Bool
+        var relayRequest: UUID?
     }
-    func clearScreenTransportForCurrentNetwork() { preferences.clearScreenTransport(for: networkRoute) }
+    @ProductPublished private var screenNetwork = ScreenNetwork(route: "unknown", remembersChoice: false)
+    var networkRoute: String { screenNetwork.route }
+    var remembersScreenChoice: Bool { screenNetwork.remembersChoice && !preferences.screenNetworkChoicesUnavailable }
+    var effectiveScreenTransport: ProductPreferences.EffectiveScreenTransport {
+        if remembersScreenChoice { return preferences.effectiveScreenTransport(for: networkRoute) }
+        return screenNetwork.relayRequest == mirror.requestID
+            ? .init(transport: .relay, source: .connection)
+            : .init(transport: preferences.policy.mobileScreenTransport, source: .policy)
+    }
+    func clearScreenTransportForCurrentNetwork() {
+        if remembersScreenChoice {
+            preferences.clearScreenTransport(for: networkRoute)
+        } else {
+            screenNetwork.relayRequest = nil
+        }
+    }
     private var productStatus: ProductStatus?
     private var snapshotRevisions: [String: String] = [:]
     private var notificationAcknowledgementVersion = 0
@@ -259,6 +283,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
     private var receivingScope: MobileConnectionScope?
     private var client: RelayWebSocketClient? {
         didSet {
+            screenNetwork.relayRequest = nil
             cancelProductRequestObservation?()
             cancelProductRequestObservation = nil
             idleRetirementAwaitingReplies = false
@@ -301,7 +326,6 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
     private let networkMonitor = NWPathMonitor()
     private var networkTask: Task<Void, Never>?
     private var networkAvailable = true
-    private var observedNetwork = false
     private var networkChangeGate = RelayNetworkChangeGate()
     private var wakeObserver: NSObjectProtocol?
     private var keychainLoadFailed = false
@@ -460,8 +484,10 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
         }
         networkMonitor.pathUpdateHandler = { [weak self] path in
             let available = path.status == .satisfied
-            let route = RelayNetworkIdentity.key(for: path)
-            Task { @MainActor in self?.networkChanged(available: available, route: route) }
+            let route = RelayNetworkIdentity.route(for: path)
+            Task { @MainActor in
+                self?.networkChanged(available: available, route: route.key, remembersScreen: route.remembersScreen)
+            }
         }
         if observeNetwork { networkMonitor.start(queue: DispatchQueue(label: "local.androidrelay.direct-network")) }
         cancelAuthenticatedObservation = sessionRegistry.observeAuthenticated { [weak self] context in
@@ -599,7 +625,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
         if configuration != main.configuration || profileID != main.id { authenticationBackoff.clear() }
         let held = main.deviceID.map { sessionRegistry.isPhoneHeld(deviceID: $0) } ?? false
         guard preferences.policy.connectionPermitted,
-            preferences.policy.transportSelection != .localOnly || main.configuration.localOnly || held
+            preferences.policy.transportSelection != .localOnly || main.configuration.localOnly
         else {
             ProductDiagnostics.shared.recordStartup(
                 .internetRoute, .policyDisabled,
@@ -623,7 +649,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
         presenceEvidence = .unknown
         lastAuthenticatedPhoneAt = nil
         lastPeerAt = nil
-        automaticReads.reset()
+        automaticReads.cancelReads(on: .mobileData)
         connectionGeneration = UUID()
         authenticationWaiting = false
         networkTask?.cancel()
@@ -739,6 +765,16 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
             let existing = pairings.value.devices.first { $0.deviceID == identity }
             let otherRole = pairings.value.mode == .test ? pairings.value.normal : pairings.value.test
             guard identity != otherRole?.deviceID else { throw ProductError.changedDevice }
+            let hardware = context.device.transport == .usb ? context.device.serial : service?.hardwareSerial
+            let reinstalled =
+                existing != nil
+                ? nil
+                : hardware.flatMap { serial in
+                    pairings.value.devices.last {
+                        $0.deviceID != nil && $0.cleanupPending != true && $0.id != otherRole?.id
+                            && $0.matches(serial: serial)
+                    }
+                }
             var proposed: PairedDevice
             if updatingInternetAddress {
                 guard let existing, existing.id == pairingProfileID else { throw ProductError.changedDevice }
@@ -755,8 +791,9 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
                     proposed = pending
                 } else {
                     proposed = PairedDevice(
-                        id: existing?.id ?? pending?.id ?? UUID().uuidString, deviceID: identity,
-                        name: existing?.name ?? context.device.displayName, adbSerials: [context.device.serial],
+                        id: existing?.id ?? reinstalled?.id ?? pending?.id ?? UUID().uuidString, deviceID: identity,
+                        name: existing?.name ?? reinstalled?.name ?? context.device.displayName,
+                        adbSerials: [context.device.serial],
                         configuration: configuration, pairingID: UUID().uuidString.lowercased(), minimumPeerProtocol: 2)
                 }
             }
@@ -857,10 +894,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
             return
         }
         do {
-            let status: ProductStatus = try await request(
-                ProductRequest(action: "status", target: "")
-            )
-            apply(status)
+            try await refreshStatus(target: "")
             message = L10n.render("Direct 연결을 확인했어요.")
         } catch { publishFailure(error) }
     }
@@ -891,7 +925,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
             message = L10n.render("폰 → Mac 공유가 꺼져 있어요")
             return .directionOff
         }
-        guard !isBusy else { return .busy }
+        guard !isReceivingClipboard else { return .busy }
         let request = incomingClipboard.beginRequest(mode: .manual)
         return await clipboardReceive.run(receiveImage: receiveImage) { [self] in
             defer { request.finish() }
@@ -1040,7 +1074,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
     }
 
     func cancel() {
-        if clipboardReceive.isRunning {
+        if operation == nil && clipboardReceive.isRunning {
             cancelClipboardReceive()
             return
         }
@@ -1074,9 +1108,17 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
         }
     }
 
+    private var canChooseRelay: Bool {
+        !mirror.options.viewOnlyProjection && screenOwner.failure(network: networkRoute)?.relayCanHelp != false
+    }
+
     func useRelayForCurrentNetwork() {
-        guard screenOwner.failure(network: networkRoute)?.relayCanHelp != false else { return }
-        preferences.setScreenTransport(.relay, for: networkRoute)
+        guard canChooseRelay else { return }
+        if remembersScreenChoice {
+            preferences.setScreenTransport(.relay, for: networkRoute)
+        } else {
+            screenNetwork.relayRequest = mirror.requestID
+        }
         retryDirectScreenPath()
     }
 
@@ -1087,9 +1129,8 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
     }
 
     var offersRelayAlternative: Bool {
-        !preferences.screenNetworkChoicesUnavailable && preferences.screenTransport(for: networkRoute) != .relay
+        canChooseRelay && effectiveScreenTransport.transport != .relay
             && screenOwner.attempts(network: networkRoute, relay: false) >= 3
-            && screenOwner.failure(network: networkRoute)?.relayCanHelp != false
     }
 
     func resetScreenTransportAttempts() {
@@ -1147,17 +1188,18 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
                 let adbURL = connection.tool(.adb).executableURL
             else { return false }
             let devices = try await ADBClient(executableURL: adbURL, runner: runner).devices()
-            var serial = devices.first(where: { $0.isReady && paired.adbSerials.contains($0.serial) })?.serial
+            var serial =
+                devices.first(where: { $0.isReady && paired.adbSerials.contains($0.serial) })?.serial
+                ?? devices.first(where: { $0.isReady && paired.matches(serial: $0.serial) })?.serial
             if serial == nil {
-                for device in devices
-                where device.isReady && device.transport == .network && !connection.isLocalBridge(device.serial) {
+                for device in devices.sorted(by: { $0.transport == .network && $1.transport != .network })
+                where device.isReady && !connection.isLocalBridge(device.serial) {
                     let reply = try? await runner.run(
                         executableURL: adbURL,
                         arguments: ["-s", device.serial, "shell", "getprop", "ro.serialno"])
                     if let reply {
-                        let hardware = reply.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if paired.adbSerials.contains(where: { $0 == hardware || $0.hasPrefix("adb-" + hardware + "-") }
-                        ) {
+                        if paired.matches(serial: reply.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines))
+                        {
                             serial = device.serial
                             break
                         }
@@ -1389,10 +1431,8 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
         return outcome
     }
     private func launchPhoneWake(deviceID expected: String) async throws -> PhoneWakeOutcome {
-        if let client, client.secureContext.ready {
-            guard expected == deviceID, expected == pairings.main?.deviceID,
-                client.secureContext.channel.negotiatedCapabilities.contains("helperGatewayV2")
-            else { throw ProductError.changedDevice }
+        if client?.secureContext.ready == true {
+            guard expected == deviceID, expected == pairings.main?.deviceID else { throw ProductError.changedDevice }
             return try await requestGatewayWake { operation in
                 try await self.requestGatewayUtility(operation, deviceID: expected)
             }
@@ -1469,7 +1509,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
             let client, let adbURL = connection.tool(.adb).executableURL
         else { throw ScreenStreamWaiting() }
         let network = networkRoute
-        let selection = preferences.screenTransport(for: network)
+        let selection = effectiveScreenTransport.transport
         let relay = selection == .relay
         guard screenOwner.delay == 0 else { throw ScreenStreamWaiting() }
         let streamGeneration = screenOwner.beginPrimary()
@@ -1612,18 +1652,18 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
     {
         let generation = connectionGeneration
         let network = networkRoute
-        let selection = preferences.screenTransport(for: network)
+        let selection = effectiveScreenTransport.transport
         let relay = selection == .relay
         let realtime =
             primary && (options.viewOnlyProjection || ScreenStreamRecovery.usesRealtime(selection))
             && realtimeClient != nil
         let failures = screenOwner.attempts(network: network, relay: relay)
-        if let failure = screenOwner.failure(network: network), !failure.isTransient,
+        if primary, let failure = screenOwner.failure(network: network), !failure.isTransient,
             let error = failure.gatewayError
         {
             throw error
         }
-        guard screenOwner.delay == 0 else { throw ScreenStreamWaiting() }
+        guard !primary || screenOwner.delay == 0 else { throw ScreenStreamWaiting() }
         let streamGeneration = primary ? screenOwner.beginPrimary() : screenOwner.generation
         if primary { screenOwner.connecting(attempt: failures + 1, relay: relay) }
         do {
@@ -1683,7 +1723,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
                 !primary || streamGeneration == screenOwner.generation
             else { throw CancellationError() }
             guard primary else { throw error }
-            if primary { screenOwner.discard(generation: streamGeneration) }
+            screenOwner.discard(generation: streamGeneration)
             if case .rejected(let code)? = error as? GatewayError {
                 let refusal: [V2ErrorCode: ProductDiagnostics.RingEvent] = [
                     .busy: .screenStartBusy,
@@ -1723,7 +1763,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
     }
 
     private var screenRetryMessage: String {
-        preferences.screenTransport(for: networkRoute) == .relay
+        effectiveScreenTransport.transport == .relay
             ? L10n.render("인터넷 중계 연결을 세 번 시도했지만 연결되지 않았어요. 다시 시도해 주세요.")
             : ConnectionEngineError.retryExhausted.localizedDescription
     }
@@ -1740,7 +1780,8 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
                 key: AutomaticReadCoordinator.key(
                     action: request.action,
                     parameters: request.parameters, target: request.target, type: type), lane: lane,
-                priority: AutomaticReadCoordinator.priority(for: request.action), scope: connectionGeneration.uuidString
+                priority: AutomaticReadCoordinator.priority(for: request.action), transport: .mobileData,
+                scope: connectionGeneration.uuidString
             ) { [self] in
                 try await self.ensureAutomaticReadiness()
                 let attempt = ProductRequest(
@@ -1779,7 +1820,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
             let probe = try await requestReply(ProductRequest(action: "status", target: deviceID ?? ""), client: client)
             let status = try probe.decode(ProductStatus.self)
             guard generation == connectionGeneration else { throw ProductError.changedDevice }
-            apply(status)
+            apply(status, source: client)
         }
         let reply = try await requestReply(request, client: client)
         try Task.checkCancellation()
@@ -1799,8 +1840,13 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
 
     private func probeWaitingPhone() async throws {
         guard isWaiting else { return }
-        let status: ProductStatus = try await request(ProductRequest(action: "status", target: deviceID ?? ""))
-        apply(status)
+        try await refreshStatus(target: deviceID ?? "")
+    }
+
+    private func refreshStatus(target: String) async throws {
+        let source = client
+        let status: ProductStatus = try await request(ProductRequest(action: "status", target: target))
+        apply(status, source: source)
     }
 
     func queuedFileTransfer(target: String, feature: ProductFeature = .files) async throws -> QueuedFileTransferSession
@@ -2118,12 +2164,16 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
             }
         }
     }
-    private func networkChanged(available: Bool, route: String = "wake", force: Bool = false) {
+    private func networkChanged(
+        available: Bool, route: String = "wake", remembersScreen: Bool = true, force: Bool = false
+    ) {
         let changed = networkChangeGate.observe(available: available, route: route, force: force)
         networkAvailable = available
         if changed || available, let client { Task { await client.networkEnvironmentChanged() } }
         if route != "wake" {
-            networkRoute = route
+            screenNetwork = ScreenNetwork(
+                route: route, remembersChoice: remembersScreen,
+                relayRequest: changed ? nil : screenNetwork.relayRequest)
             screenOwner.selectNetwork(route)
         }
         if changed, available { authenticationRecovered() }
@@ -2169,8 +2219,8 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
             start()
         }
     }
-    func sharedRouteEnvironmentChanged(available: Bool, route: String) async {
-        networkChanged(available: available, route: route, force: true)
+    func sharedRouteEnvironmentChanged(available: Bool, route: String, remembersScreen: Bool = true) async {
+        networkChanged(available: available, route: route, remembersScreen: remembersScreen, force: true)
     }
 
     func apply(
@@ -2741,7 +2791,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
     }
 
     private func requiresRawScreenPeer(socket: RelayWebSocketClient) -> Bool {
-        let selection = preferences.screenTransport(for: networkRoute)
+        let selection = effectiveScreenTransport.transport
         return selection != .relay
             && !(ScreenStreamRecovery.usesRealtime(selection)
                 && socket.secureContext.channel.negotiatedCapabilities.contains(RealtimeScreenSignal.capability))
@@ -2773,10 +2823,16 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
                 let now = Int64(Date().timeIntervalSince1970 * 1_000)
                 let normalized = try value.normalized(
                     nowEpochMilliseconds: now,
-                    sentAtEpochMilliseconds: envelope.sentAtEpochMilliseconds)
+                    sentAtEpochMilliseconds: envelope.sentAtEpochMilliseconds, requestID: envelope.id)
                 let capabilities = Set(client.secureContext.channel.negotiatedCapabilities)
                 try MacControlV2Adapter.validateCapabilities(normalized, capabilities: capabilities)
-                if macControlSequences.accept(normalized) {
+                if normalized.action == .lock,
+                    let earlier = await handler.lockReply(
+                        requestID: envelope.id,
+                        pairedPrincipal: client.secureContext.credentials.pairingID)
+                {
+                    reply = earlier
+                } else if macControlSequences.accept(normalized) {
                     let context = client.secureContext
                     let lifetime = client.controlRouteLifetime
                     let registry = sessionRegistry
@@ -2831,7 +2887,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
             replyTo: requestID)
     }
 
-    private func apply(_ status: ProductStatus, source: RelayWebSocketClient? = nil) {
+    private func apply(_ status: ProductStatus, source: RelayWebSocketClient?) {
         AutomaticReadExecution.publish { applyStatusOutsideRequest(status, source: source) }
     }
     private func applyStatusOutsideRequest(_ status: ProductStatus, source: RelayWebSocketClient?) {
@@ -2842,6 +2898,9 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
             helperStatusReceived?(installation, status.deviceID)
         }
         incomingClipboard.observePermission(status)
+        if let source, source === client, source.secureContext.ready {
+            source.secureContext.gateway.guardReleaseReason = status.screenGuard?.lastReleaseReason
+        }
         if let source, source === client, let session = source.secureContext.channel.authenticatedSessionID,
             screenOwner.observeAuthorization(
                 sessionID: session,
@@ -2978,7 +3037,7 @@ final class MobileDataController: ProductObservable, PhoneUtilityRequestTranspor
             }
         )
         try ensureCurrent(peer, feature: .files)
-        if file.mime.hasPrefix("image/") || file.mime.hasPrefix("video/") {
+        if file.mime.isPhotoOrVideoMIMEType {
             await SavedPhotoLibrary.shared.recordAndWait(result.savedURL, mime: file.mime, deviceID: peer.deviceID)
         }
         try ensureCurrent(peer, feature: .files)

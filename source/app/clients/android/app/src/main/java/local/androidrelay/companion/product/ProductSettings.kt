@@ -52,7 +52,7 @@ class ProductSettings(context: Context) {
         put("companionUpdateRequestPermits", true)
         put("companionPackageInstallerAvailable", true)
         val installed = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
-        val state = companionUpdateState(installed)
+        val state = companionUpdateState(installed, forDisplay = false)
         put("companionUpdatePendingConsent", state == "pending_consent")
         put("companionUpdateBlockedPermission", state == "blocked_permission")
         put("companionUpdateInstalling", state == "installing")
@@ -101,7 +101,7 @@ class ProductSettings(context: Context) {
     internal fun endCompanionUpdateOnce(pairing: String, version: Long, grant: Long) { updatePolicy.endOnce(pairing, version, grant) }
     fun setAutomaticCompanionUpdates(value: Boolean) { updatePolicy.set(automatic = value) }
     fun setAllowMeteredCompanionUpdates(value: Boolean) { updatePolicy.set(metered = value) }
-    internal fun companionUpdateState(installedVersion: Long): String {
+    internal fun companionUpdateState(installedVersion: Long, forDisplay: Boolean = true): String {
         val receipt = try {
             local.androidrelay.companion.relay.CompanionPackageInstaller.state(app, installedVersion)
                 ?.takeIf { it.pairing == RelayConfigurationStore.load(app)?.pairingID }
@@ -114,7 +114,8 @@ class ProductSettings(context: Context) {
         if (receipt == null) return "idle"
         if (!receipt.submitted && receipt.state == local.androidrelay.companion.relay.CompanionInstallCoordinator.State.REVOKED)
             return "revoked_before_install"
-        return receipt.state.name.lowercase()
+        val state = receipt.state.name.lowercase()
+        return if (forDisplay) ProductUpdateStates.displayed(state, receipt.version, installedVersion) else state
     }
     internal fun companionUpdateTransferStatus(): local.androidrelay.companion.protocolv2.V2TransferStatus? {
         val pairing = RelayConfigurationStore.load(app)?.pairingID ?: return null
@@ -177,7 +178,7 @@ class ProductSettings(context: Context) {
     val connectionEnabled get() = storedConnectionEnabled && !off
     private val storedConnectionEnabled get() = prefs.getBoolean("connectionEnabled", true)
     val connected get() = connectionEnabled && System.currentTimeMillis() >= pausedUntil
-    fun pause() { PhoneOff.cancelPending(); check(prefs.edit().putLong("pausedUntil", System.currentTimeMillis() + 3_600_000).putString("notificationRetentionGrantGeneration", java.util.UUID.randomUUID().toString()).commit());local.androidrelay.companion.adb.ConnectionDebugging.stop(app);ProductSignals.sharingStateChanged();local.androidrelay.companion.notifications.NotificationRetention.suspend(app);local.androidrelay.companion.relay.ScreenSharingRevocation.revoke(app);local.androidrelay.companion.relay.CompanionPackageInstaller.revoke(app);local.androidrelay.companion.clipboard.NativeClipboardBridge.stop(); local.androidrelay.companion.guard.GuardClient.release(app); ProductFindPhone.stop(); local.androidrelay.companion.relay.PhonePauseExpiry.restore(app); ProductSignals.changed() }
+    fun pause() { PhoneOff.cancelPending(); savePause(prefs, System.currentTimeMillis());local.androidrelay.companion.adb.ConnectionDebugging.stop(app);ProductSignals.sharingStateChanged();local.androidrelay.companion.notifications.NotificationRetention.suspend(app);local.androidrelay.companion.relay.ScreenSharingRevocation.revoke(app);local.androidrelay.companion.relay.CompanionPackageInstaller.revoke(app);local.androidrelay.companion.clipboard.NativeClipboardBridge.stop(); local.androidrelay.companion.guard.GuardClient.release(app); ProductFindPhone.stop(); local.androidrelay.companion.relay.PhonePauseExpiry.restore(app); ProductSignals.changed() }
     fun disconnect() {
         PhoneOff.cancelPending()
         check(prefs.edit().putBoolean("connectionEnabled", false).putString("notificationRetentionGrantGeneration", java.util.UUID.randomUUID().toString()).commit())
@@ -362,6 +363,12 @@ class ProductSettings(context: Context) {
         return true
     }
     companion object {
+        internal fun savePause(prefs: android.content.SharedPreferences, now: Long) {
+            check(prefs.edit().putLong("pausedUntil", now + 3_600_000)
+                .putString("notificationRetentionGrantGeneration", java.util.UUID.randomUUID().toString()).commit())
+            ProductRuntime.lastMacSeen = 0
+        }
+
         internal const val HELPER_TRANSITION = "local.androidrelay.helper.connectionTransition"
         val FEATURES = listOf("notifications", "messages", "calls", "photos", "files", "clipboard", "screen")
     }

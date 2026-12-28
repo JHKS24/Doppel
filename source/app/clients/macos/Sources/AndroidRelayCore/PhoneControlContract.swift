@@ -31,9 +31,11 @@ public struct PhoneMediaVolumeState: Equatable, Sendable {
     public func confirms(_ command: RelayControlCommand, after previous: Self) -> Bool {
         guard minimum == previous.minimum, maximum == previous.maximum else { return false }
         switch command {
-        case .volumeMute: return muted != previous.muted
+        case .volumeMute: return muted != previous.muted || (muted && volume == minimum && previous.volume == minimum)
         case .volumeDown: return volume < previous.volume || (volume == minimum && previous.volume == minimum)
-        case .volumeUp: return volume > previous.volume || (volume == maximum && previous.volume == maximum)
+        case .volumeUp:
+            return volume > previous.volume || (previous.muted && !muted)
+                || (volume == maximum && previous.volume == maximum)
         default: return false
         }
     }

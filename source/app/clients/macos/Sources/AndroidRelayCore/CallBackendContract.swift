@@ -118,6 +118,12 @@ public struct BluetoothProfileEvidence: Codable, Equatable, Sendable {
             requestID == nil || (requestID?.utf8.count == 36 && UUID(uuidString: requestID!) != nil)
         else { throw V2Error.invalid }
     }
+    public func confirms(_ name: String) -> Bool {
+        (try? validate()) != nil
+            && profiles.contains {
+                $0.profile == name && $0.readiness == .ready && (0...5_000).contains($0.ageMs)
+            }
+    }
     public var isFresh: Bool {
         (try? validate()) != nil && profiles.contains { $0.profile == "hfp" }
             && profiles.contains { $0.profile == "a2dp" }

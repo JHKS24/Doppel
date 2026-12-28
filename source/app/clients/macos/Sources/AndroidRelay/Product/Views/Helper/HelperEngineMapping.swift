@@ -493,11 +493,16 @@ enum HelperEngineMapping {
 
     static func answerSummary(_ answer: HelperJSON) -> String? {
         let run = answer["run_summary"]
-        guard let reason = run["endReason"].string, reason != "completed" else { return answer["summary"].string }
         func count(_ bucket: String) -> Int { run[bucket].array?.count ?? 0 }
-        return L10n.render(
+        let left = count("failed") + count("notVerified") + count("notDone")
+        guard let reason = run["endReason"].string, reason != "completed" || left > 0 else {
+            return answer["summary"].string
+        }
+        let counts = L10n.render(
             "실행을 마쳤어요. 완료 \(count("done")), 실패 \(count("failed")), 확인 못 함 \(count("notVerified")), 실행하지 않음 \(count("notDone"))"
         )
+        guard reason == "completed", let summary = answer["summary"].string, !summary.isEmpty else { return counts }
+        return counts + "\n\n" + summary
     }
 
     static func partialSummary(_ text: String) -> String {
@@ -783,7 +788,8 @@ enum HelperEngineMapping {
                 change: HelperActionWords.change(action, before: row["before"]["values"], after: after),
                 device: row["targetInstallationID"].string == localInstallation ? localDevice : other,
                 origin: mode == "auto" || mode == "autoUndo" ? .automatic : .asked,
-                canUndo: undoAvailable(row), note: HelperWords.journalNote(row), undo: undos[id])
+                canUndo: undoAvailable(row), note: HelperWords.journalNote(row),
+                undo: row["undoneBy"] == .null ? undos[id] : nil)
         }
     }
 

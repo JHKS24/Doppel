@@ -85,6 +85,7 @@ struct HelperRunStepRow: Identifiable, Equatable, Sendable {
     let approver: Approver?
     let judge: HelperJudgeNote?
     let undoAvailable: Bool
+    var phoneChanged = false
 }
 
 enum HelperUndoState: Equatable, Sendable {
@@ -140,13 +141,18 @@ extension HelperEngineMapping {
             resetNoticePending: value.resetNoticePending)
     }
 
-    static func judgeChoices(_ catalog: HelperJSON) -> [HelperJudgeChoice] {
+    static func judgeChoices(_ catalog: HelperJSON, planRows: [HelperJSON] = []) -> [HelperJudgeChoice] {
         let rows = catalog["models"].array ?? []
-        return models(catalog, costs: [:]).filter { !$0.planOnly }.map { option in
+        return models(catalog, costs: [:]).map { option in
             let row = rows.first { $0["id"].string == option.id } ?? .null
+            let plan = option.onPlan ? planRows.first { $0["id"].string == option.id } : nil
+            let offered = efforts(of: plan ?? row)
+            let key = option.planOnly || plan == nil ? [] : efforts(of: row)
+            let preferred = plan?["defaultEffort"].string ?? row["defaultEffort"].string
             return HelperJudgeChoice(
-                id: option.id, name: option.name, efforts: efforts(of: row),
-                defaultEffort: row["defaultEffort"].string.flatMap(HelperEffort.init(rawValue:)))
+                id: option.id, name: option.name,
+                efforts: HelperEffort.allCases.filter { offered.contains($0) || key.contains($0) },
+                defaultEffort: preferred.flatMap(HelperEffort.init(rawValue:)))
         }
     }
 
@@ -252,7 +258,9 @@ extension HelperEngineMapping {
             return HelperRunStepRow(
                 id: step.id, kind: kind, state: state, title: title,
                 commandKind: step.classification.flatMap(HelperCommandKind.init(rawValue:)), approver: approver,
-                judge: step.explanation.map(judgeNote), undoAvailable: kind == .change && step.undoAvailable)
+                judge: step.explanation.map(judgeNote), undoAvailable: kind == .change && step.undoAvailable,
+                phoneChanged: kind == .command && step.receipt["errorCode"].string == HelperError.peerRouteLost.rawValue
+            )
         }
     }
 
@@ -380,6 +388,8 @@ enum HelperAuthorityWords {
     }
 
     static var timedOut: String { L10n.render("이 명령은 요청한 시간 안에 끝나지 않아 중단했어요. 나온 결과까지 도우미에게 전달하고 질문은 계속했어요.") }
+
+    static var phoneChanged: String { L10n.render("폰 연결이 바뀌어 실행하지 않았어요.") }
 
     static func endNote(_ reason: String?) -> String? {
         switch reason {
@@ -723,6 +733,10 @@ private struct HelperRunStepLine: View {
                         horizontal: false, vertical: true)
                     if step.state == .timedOut {
                         Text(HelperAuthorityWords.timedOut).font(HelperLook.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if step.phoneChanged {
+                        Text(HelperAuthorityWords.phoneChanged).font(HelperLook.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if step.judge != nil {

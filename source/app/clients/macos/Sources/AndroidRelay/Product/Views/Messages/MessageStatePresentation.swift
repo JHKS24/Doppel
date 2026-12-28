@@ -28,7 +28,7 @@ enum MessageSIMAttribution: Equatable {
 
 struct MessageSendStatus: Equatable {
     enum Tone: Equatable { case neutral, attention, failure }
-    enum Action: Equatable { case checkAgain, retry, resendAll }
+    enum Action: Equatable { case checkAgain, retry, edit, resendAll }
     let text: String
     var tone = Tone.neutral
     var inProgress = false
@@ -56,7 +56,7 @@ struct MessageSendStatus: Equatable {
                 text: partialText(detail), tone: .attention,
                 action: detail.needsDuplicateConfirmation ? .resendAll : nil)
         case .sent:
-            return checking ? .init(text: L10n.render("\(sim.sent), 수신 확인 중"), inProgress: true) : .init(text: sim.sent)
+            return .init(text: sim.sent)
         case .delivered:
             return .init(text: sim.delivered)
         case .failed:
@@ -65,7 +65,8 @@ struct MessageSendStatus: Equatable {
                 ? detail.sizeFailure.map { MessageSizeFailureText.text($0, subscriptions: subscriptions) } : nil
             return .init(
                 text: text ?? MessageSendFailureText.text(detail.failure, hasAttachment: hasAttachment), tone: .failure,
-                action: MessageSendFailureText.retryable(detail.failure) ? .retry : nil)
+                action: detail.failure?.needsEditing == true
+                    ? .edit : MessageSendFailureText.retryable(detail.failure) ? .retry : nil)
         }
     }
 
@@ -81,6 +82,13 @@ struct MessageSendStatus: Equatable {
         default:
             return .init(text: L10n.render("전송 결과를 확인할 수 없어요"), tone: .attention, action: .checkAgain)
         }
+    }
+
+    @MainActor func displayedText(for message: LocalOutgoingMessage, in model: ProductPhoneModel) -> String {
+        guard model.messageSendFailure == .participantsUnknown, action == .retry || action == .resendAll,
+            !model.retryRecipientsMatch(message)
+        else { return text }
+        return MessageSendFailureText.text(.participantsUnknown, hasAttachment: message.attachmentName != nil)
     }
 
     static func partialText(_ detail: MessageSendDetail) -> String {
@@ -122,7 +130,7 @@ enum MessageSendFailureText {
 
     static func retryable(_ failure: MessageSendDetail.Failure?) -> Bool {
         guard let failure else { return true }
-        return ![.size, .groupUnsupported, .participantsUnknown, .unsupported].contains(failure)
+        return !failure.needsEditing && ![.groupUnsupported, .participantsUnknown, .unsupported].contains(failure)
     }
 }
 
@@ -156,6 +164,13 @@ enum MessageSizeFailureText {
         case (.unknownRemote, _), (_, nil):
             return L10n.render("폰이 크기 제한으로 거부했지만 제한값은 알려주지 않았어요.")
         }
+    }
+
+    static func notice(_ limit: V2MmsLimit?) -> String {
+        guard let limit else { return L10n.render("파일은 MMS로 한 번에 하나씩 보내요. 보낼 수 있는 크기는 통신사가 정하고, 더 큰 사진은 줄여서 보내요.") }
+        return L10n.render(
+            "파일은 MMS로 한 번에 하나씩 보내요. 이 회선은 통신사 한도에 따라 \(bytes(min(limit.maxAttachmentBytes, Int64(MessagePolicy.attachmentMaximumBytes))))까지 보낼 수 있고, 더 큰 사진은 줄여서 보내요."
+        )
     }
 
     static func bytes(_ value: Int64) -> String {
@@ -306,7 +321,10 @@ enum MessageCarrierLimitStatus: Equatable {
     ) -> Self {
         guard available else { return .notApplicable }
         if case .failed(let reason) = limits { return .failed(reason) }
-        if case .failed(let reason) = roster { return .failed(reason) }
+        if case .failed(let reason) = roster {
+            if reason == .permission, limits == .loaded, let limit { return .ready(limit) }
+            return .failed(reason)
+        }
         guard limits == .loaded, roster != .loading else { return .checking }
         guard let limit else { return .unavailableForSIM }
         return .ready(limit)
@@ -318,16 +336,16 @@ enum MessageCarrierLimitStatus: Equatable {
         case .checking: L10n.render("통신사 제한 확인 중")
         case .failed(.permission): L10n.render("폰에서 전화 상태 권한을 허용해야 SIM과 통신사 제한을 확인할 수 있어요.")
         case .failed: L10n.render("통신사 제한을 확인하지 못했어요.")
-        case .unavailableForSIM: L10n.render("이 회선의 통신사 제한을 확인할 수 없어요. 다른 회선을 선택해 주세요.")
-        case .ready(let limit): limit.known ? nil : L10n.render("통신사 제한을 확인할 수 없어 보수적인 제한을 적용해요.")
+        case .ready(let limit) where limit.known: nil
+        case .unavailableForSIM, .ready: L10n.render("통신사 한도를 알 수 없어 보낼 때 폰에서 크기를 확인해요.")
         }
     }
 
     var canRetry: Bool { if case .failed(let reason) = self { reason != .permission } else { false } }
     var isProblem: Bool {
         switch self {
-        case .failed, .unavailableForSIM: true
-        case .notApplicable, .checking, .ready: false
+        case .failed: true
+        case .notApplicable, .checking, .unavailableForSIM, .ready: false
         }
     }
 }

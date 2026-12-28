@@ -8,9 +8,9 @@ import org.json.JSONObject
 internal class ProductAPIPlatform(
     private val context: Context,
     val callRead: () -> V2Event = { RelayCallStateReader.observe(context) },
-    val bluetooth: (String, String?, String?) -> JSONObject = { epoch, request, address ->
+    val bluetooth: (String, String?, String?, Boolean) -> JSONObject = { epoch, request, address, asked ->
         if (request == null) ProductBluetoothAudio.statusV2(context, epoch, address)
-        else ProductBluetoothAudio.fresh(context, epoch, request, address)
+        else ProductBluetoothAudio.fresh(context, epoch, request, address, asked)
     },
     private val status: ((Boolean) -> JSONObject)? = null,
     val connectionDebugging: (Boolean?, local.androidrelay.companion.adb.ConnectionDebugging.Scope) -> Map<String, Any?> = { enabled, scope ->

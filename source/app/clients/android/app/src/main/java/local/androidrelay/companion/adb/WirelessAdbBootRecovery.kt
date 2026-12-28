@@ -61,7 +61,8 @@ internal object WirelessAdbBootRecovery {
         val wireless: Boolean,
         val automaticRestoreConsented: Boolean = false,
     ) {
-        val authorized get() = paired && approved && connectionEnabled && featureEnabled && canWriteSettings
+        val authorized get() = paired && approved && connectionEnabled && canWriteSettings
+        val onlyDisconnected get() = !connectionEnabled && copy(connectionEnabled = true).authorized && developerEnabled
         val canRestore get() = authorized && connected && developerEnabled && unlocked && wifi && wifiAddressReady && boot >= 0
     }
     data class Decision(val state: State, val enableWireless: Boolean = false)
@@ -69,6 +70,7 @@ internal object WirelessAdbBootRecovery {
     fun observe(saved: State, env: Environment, wifiLost: Boolean = false, wirelessOff: Boolean = false,
                 processStarted: Boolean = false): State {
         if (env.boot < 0) return saved.copy(pending = false)
+        if (env.onlyDisconnected && saved.boot != env.boot && !env.wireless) return State(saved.boot)
         if (!env.authorized || !env.developerEnabled)
             return State(boot = env.boot, blockedThisBoot = saved.boot == env.boot && saved.blockedThisBoot)
         val state = when {

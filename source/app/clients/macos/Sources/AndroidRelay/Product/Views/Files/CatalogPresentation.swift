@@ -122,8 +122,12 @@ enum CatalogStatusPresentation {
         return isComplete(state) ? L10n.render("검색 결과가 없어요") : L10n.render("불러온 항목에는 없어요")
     }
 
-    static func rootTitle(access: String?, album: String? = nil) -> String {
-        if let album { return album.isEmpty ? L10n.render("전체") : L10n.render("폰 사진") }
+    static func photoRootTitle(limited: Bool?) -> String {
+        limited == true ? L10n.render("허용한 사진") : L10n.render("전체")
+    }
+
+    static func rootTitle(access: String?, album: String? = nil, photosLimited: Bool? = nil) -> String {
+        if let album { return album.isEmpty ? photoRootTitle(limited: photosLimited) : L10n.render("폰 사진") }
         return access == "folder" ? L10n.render("선택한 폴더") : L10n.render("내 폰")
     }
 

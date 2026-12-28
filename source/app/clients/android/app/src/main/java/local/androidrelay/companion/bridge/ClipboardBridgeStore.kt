@@ -42,7 +42,8 @@ object ClipboardBridgeStore {
         return prefs.edit().putLong(KEY_REVISION, prefs.getLong(KEY_REVISION, 0) + 1)
             .putBoolean(KEY_AVAILABLE, false).remove(KEY_TEXT).remove(KEY_MAC_CLIP_DIGEST)
             .putString(KEY_SOURCE, SOURCE_MAC).putInt(KEY_CHARACTER_COUNT, 0).putString(KEY_LAST_IMAGE, id)
-            .putLong(KEY_UPDATED_AT, System.currentTimeMillis()).putLong(KEY_MAC_CLIP_TIMESTAMP, timestamp).commit()
+            .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
+            .putLong(KEY_MAC_CLIP_TIMESTAMP, ClipboardOriginFingerprint.saved(timestamp)).commit()
     }
 
     private fun failedReadback(context: Context, reason: local.androidrelay.companion.relay.ClipboardApplyFailure): MacWriteResult {
@@ -64,7 +65,8 @@ object ClipboardBridgeStore {
                 prefs.getLong(KEY_UPDATED_AT, 0) else 0L
             val systemCopyAt = clipboard.primaryClipDescription?.timestamp ?: 0L
             val phoneCopyAt = maxOf(pendingPhoneCopyAt, systemCopyAt.takeIf { it != prefs.getLong(KEY_MAC_CLIP_TIMESTAMP, 0) } ?: 0L)
-            if (!ClipboardArrivalPolicy.shouldApply(observedAt, phoneCopyAt)) return MacWriteResult.OBSOLETE
+            if (!ClipboardArrivalPolicy.shouldApply(observedAt, phoneCopyAt, android.os.Build.VERSION.SDK_INT,
+                    System.currentTimeMillis(), sensitive)) return MacWriteResult.OBSOLETE
             val privilegedTimestamp = if (sensitive) local.androidrelay.companion.clipboard.NativeClipboardBridge.writeSensitive(bounded)
                 else local.androidrelay.companion.clipboard.BackgroundClipboard.write(bounded)
             if (privilegedTimestamp == null) {
@@ -81,8 +83,10 @@ object ClipboardBridgeStore {
                 if (sensitive && !ClipboardPrivacy.isSensitive(confirmed.description)) return MacWriteResult.UNVERIFIED
             }
             dispatched = true
-            pendingMacOrigin = null
-            val clipTimestamp = privilegedTimestamp ?: clipboard.primaryClipDescription?.timestamp ?: 0
+            pendingMacOrigin = if (privilegedTimestamp == 0L) ClipboardOriginFingerprint.Attempt(
+                ClipboardOriginFingerprint.digest(bounded), systemCopyAt, System.currentTimeMillis(), sensitive) else null
+            val clipTimestamp = privilegedTimestamp?.let(ClipboardOriginFingerprint::saved)
+                ?: clipboard.primaryClipDescription?.timestamp ?: 0
             val preferences = preferences(context)
             val nextRevision = preferences.getLong(KEY_REVISION, 0) + 1
             preferences.edit()
@@ -121,8 +125,16 @@ object ClipboardBridgeStore {
                 text.isNotEmpty() && (timestamp <= 0 || timestamp > candidate.previousTimestamp))) {
             pendingMacOrigin = null
         }
-        return ClipboardOriginFingerprint.matches(prefs.getLong(KEY_MAC_CLIP_TIMESTAMP, 0), timestamp,
-            prefs.getString(KEY_MAC_CLIP_DIGEST, "").orEmpty(), text)
+        val saved = prefs.getLong(KEY_MAC_CLIP_TIMESTAMP, 0)
+        val digest = prefs.getString(KEY_MAC_CLIP_DIGEST, "").orEmpty()
+        val matches = ClipboardOriginFingerprint.matches(saved, timestamp, digest, text)
+        if (!matches && text.isNotEmpty() && digest.isNotEmpty() && pendingMacOrigin == null &&
+            (timestamp <= 0 || timestamp > saved)) {
+            val edit = prefs.edit().remove(KEY_MAC_CLIP_DIGEST)
+            if (saved <= 0) edit.remove(KEY_MAC_CLIP_TIMESTAMP)
+            edit.apply()
+        }
+        return matches
     }
 
     fun currentIsLastFromMac(context: Context): Boolean {

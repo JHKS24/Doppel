@@ -36,7 +36,7 @@ internal class V4DoppTurns(activity: Activity, ui: ProductComponents, private va
             is HelperTurnBody.Working -> Unit
             is HelperTurnBody.Answer -> add(answers.view(turn.id, body.answer), side = SIDE)
             is HelperTurnBody.Failed -> {
-                val notice = if (state.turnAtPlanLimit?.id == turn.id) words(HelperWords.failure(body.failure).first)
+                val notice = if (state.turnAtPlanLimit?.id == turn.id) words(HelperWords.failure(body.failure, twentyFour).first)
                     else failed(turn.id, body.failure)
                 add(notice, side = SIDE)
             }
@@ -145,7 +145,7 @@ internal class V4DoppTurns(activity: Activity, ui: ProductComponents, private va
             actions?.retryPlan()
             actions?.retry(turnId)
         }
-        val (line, action) = HelperWords.failure(failure)
+        val (line, action) = HelperWords.failure(failure, twentyFour)
         return stack(12) {
             add(words(line, color = if (failure == HelperFailure.Stopped) theme.secondary else theme.label))
             if (action != null) add(ui.enabled(ui.smallButton(action) { act(turnId, failure) },

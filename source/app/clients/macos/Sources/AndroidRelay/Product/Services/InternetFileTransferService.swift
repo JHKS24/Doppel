@@ -15,12 +15,14 @@ import Foundation
         state: @escaping BulkFileTransferWorker.State = { _, _ in }
     ) async throws {
         let session = try await session(device)
-        if newSend {
-            do { try await session.startNewUpload(source: source, folderToken: folderToken) } catch BulkTransferError
-                .checking
-            {}
+        try await FileTransferSession.upload(
+            newSend: newSend,
+            startNew: {
+                try await session.startNewUpload(source: source, folderToken: folderToken)
+            }
+        ) {
+            try await session.send(source, folderToken: folderToken, progress: progress, state: state)
         }
-        try await session.send(source, folderToken: folderToken, progress: progress, state: state)
     }
     func receive(
         _ file: ProductFile, into directory: URL, device: String, feature: ProductFeature = .files,
@@ -54,6 +56,21 @@ import Foundation
 }
 
 extension FileTransferSession {
+    private func internetState(_ attempt: FileTransferAttempt, generation: UUID) -> BulkFileTransferWorker.State {
+        { id, phase in
+            await MainActor.run {
+                if phase == .paused && attempt.backendID == id {
+                    guard (try? self.validatePublishedOwner()) != nil else { return }
+                } else {
+                    guard (try? self.validate()) != nil, self.root.mobileData.connectionGeneration == generation else {
+                        return
+                    }
+                }
+                attempt.observed(id: id, phase: phase)
+            }
+        }
+    }
+
     func sendInternet(_ url: URL, attempt: FileTransferAttempt) async throws {
         try validate()
         let generation = root.mobileData.connectionGeneration
@@ -67,14 +84,7 @@ extension FileTransferSession {
                     attempt.sent(update.completedBytes, of: update.totalBytes)
                 }
             },
-            state: { id, phase in
-                await MainActor.run {
-                    guard (try? self.validate()) != nil, self.root.mobileData.connectionGeneration == generation else {
-                        return
-                    }
-                    attempt.observed(id: id, phase: phase)
-                }
-            })
+            state: internetState(attempt, generation: generation))
         try validatePublishedOwner()
     }
     func receiveInternet(_ file: ProductFile, into directory: URL, attempt: FileTransferAttempt) async throws -> URL {
@@ -90,16 +100,9 @@ extension FileTransferSession {
                     attempt.progress(update.completedBytes)
                 }
             },
-            state: { id, phase in
-                await MainActor.run {
-                    guard (try? self.validate()) != nil, self.root.mobileData.connectionGeneration == generation else {
-                        return
-                    }
-                    attempt.observed(id: id, phase: phase)
-                }
-            })
+            state: internetState(attempt, generation: generation))
         try validatePublishedOwner()
-        if file.mime.hasPrefix("image/") || file.mime.hasPrefix("video/") {
+        if file.mime.isPhotoOrVideoMIMEType {
             attempt.registration = await root.savedPhotos.recordAndWait(
                 result.savedURL, mime: file.mime, deviceID: peer.deviceID)
         }
